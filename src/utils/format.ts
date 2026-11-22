@@ -1,3 +1,5 @@
+import { resolveApiUrl } from '../services/cloudinary';
+
 export function formatFileSize(bytes: number): string {
   if (!bytes || bytes <= 0) return '1.4 MB';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -42,7 +44,7 @@ export function formatPlaybackTime(totalSeconds: number): string {
 export function triggerMovieDownload(movieId: string, quality?: string): void {
   const link = document.createElement('a');
   const query = quality ? `?quality=${encodeURIComponent(quality)}` : '';
-  link.href = `/api/movies/${encodeURIComponent(movieId)}/download${query}`;
+  link.href = resolveApiUrl(`/api/movies/${encodeURIComponent(movieId)}/download${query}`);
   link.download = '';
   document.body.appendChild(link);
   link.click();

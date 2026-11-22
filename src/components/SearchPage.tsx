@@ -91,6 +91,8 @@ const QUALITY_OPTIONS: Array<'All' | MovieQuality> = [
   '4K UHD',
   '1080p HD',
   '720p HD',
+  '480p HD',
+  '360p HD',
 ];
 
 const IMDB_THRESHOLD_OPTIONS = [0, 6, 7, 7.5, 8, 8.5] as const;

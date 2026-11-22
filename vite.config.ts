@@ -1,14 +1,40 @@
+import fs from 'fs';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+
+const APP_CACHE_VERSION = 'v13';
+const APP_BUILD_ID = `v13-${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 12)}`;
+
+function templeVersionManifestPlugin(): Plugin {
+  return {
+    name: 'temple-version-manifest',
+    apply: 'build',
+    closeBundle() {
+      const distDir = path.resolve(import.meta.dirname, 'dist');
+      if (!fs.existsSync(distDir)) return;
+      const manifest = {
+        version: APP_BUILD_ID,
+        cacheVersion: APP_CACHE_VERSION,
+        builtAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(path.join(distDir, 'version.json'), JSON.stringify(manifest, null, 2));
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(APP_BUILD_ID),
+      __APP_CACHE_VERSION__: JSON.stringify(APP_CACHE_VERSION),
+    },
     plugins: [
       react(),
       tailwindcss(),
+      templeVersionManifestPlugin(),
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
@@ -16,6 +42,8 @@ export default defineConfig(() => {
           'offline.html',
           'favicon.ico',
           'favicon-32.png',
+          'app-icon.jpg',
+          'app-icon-full.png',
           'icons/icon-192.png',
           'icons/icon-512.png',
           'icons/icon-512-maskable.png',
@@ -23,18 +51,20 @@ export default defineConfig(() => {
         ],
         manifest: false,
         workbox: {
-          cacheId: 'temple-cinema-v12',
+          cacheId: 'temple-cinema-v13',
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: [
-            'assets/**/*.{js,css,woff,woff2}',
+            'assets/**/*.{js,css,woff,woff2,png,jpg,jpeg,webp,svg}',
             'index.html',
             'offline.html',
             'manifest.webmanifest',
             'favicon.ico',
             'favicon-32.png',
+            'app-icon.jpg',
+            'app-icon-full.png',
             'icons/icon-192.png',
             'icons/icon-512.png',
             'icons/icon-512-maskable.png',
@@ -43,13 +73,17 @@ export default defineConfig(() => {
           navigateFallback: null,
           runtimeCaching: [
             {
+              urlPattern: /\/version\.json(\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
+            {
               urlPattern: ({ request, url }) =>
                 request.mode === 'navigate' &&
                 !url.searchParams.has('__aistudio_auth_token') &&
                 !/^\/(?:api|auth|storage|ws|socket\.io|downloads|__)/.test(url.pathname),
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'temple-cinema-pages-v12',
+                cacheName: 'temple-cinema-pages-v13',
                 networkTimeoutSeconds: 3,
                 expiration: {
                   maxEntries: 8,
@@ -91,7 +125,7 @@ export default defineConfig(() => {
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'cinema-api-catalog-cache',
-                networkTimeoutSeconds: 3,
+                networkTimeoutSeconds: 2,
                 expiration: {
                   maxEntries: 12,
                   maxAgeSeconds: 60 * 60 * 24,

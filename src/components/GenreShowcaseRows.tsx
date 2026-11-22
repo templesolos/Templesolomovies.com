@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Bookmark, Film, Play, Star } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { getOptimizedPosterUrl } from '../services/cloudinary';
 import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { Movie, MovieGenre } from '../types/cinema';
@@ -53,7 +54,7 @@ function ShowcasePosterImage({ posterUrl, title }: { posterUrl: string; title: s
 
   return (
     <img
-      src={resolvedSrc}
+      src={getOptimizedPosterUrl(resolvedSrc, 360)}
       alt={`${title} poster`}
       loading="lazy"
       decoding="async"
@@ -122,7 +123,7 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
   }, [hasMoreGenres, activeGenres.length]);
 
   return (
-    <section aria-label="Curated Genre Rows" className="perf-section border-b border-[#27272A]/80 bg-[#09090B]">
+    <section aria-label="Curated Genre Rows" className="perf-section perf-row border-b border-[#27272A]/80 bg-[#09090B]">
       <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 space-y-8">
         {visibleGenres.map((genre) => {
           const items = groupedByGenre.get(genre) || [];

@@ -12,7 +12,7 @@ export type HomeCategoryChip =
   | 'Nollywood'
   | 'K-Drama';
 
-export type MovieQuality = '4K UHD' | '1080p HD' | '720p HD';
+export type MovieQuality = '4K UHD' | '1080p HD' | '720p HD' | '480p HD' | '360p HD';
 
 export interface MusicTrack {
   id: string;
@@ -85,6 +85,9 @@ export interface MovieMetadata {
   trailerUrl?: string;
   videoUrl: string;
   ageRating?: string;
+  mediaKind?: 'video' | 'music';
+  artist?: string;
+  musicGenre?: string;
 }
 
 export interface Movie extends MovieMetadata {

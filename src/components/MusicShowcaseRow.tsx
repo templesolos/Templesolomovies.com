@@ -39,7 +39,7 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow() {
     <section
       id="music-soundtracks"
       aria-labelledby="music-soundtracks-heading"
-      className="perf-section border-b border-[#27272A] bg-[#09090B]"
+      className="perf-section perf-row border-b border-[#27272A] bg-[#09090B]"
     >
       <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 lg:px-8 space-y-5">
         {/* Header & Spotify Login */}

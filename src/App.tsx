@@ -80,6 +80,9 @@ const CommunityChat = lazy(() =>
 const MusicShowcaseRow = lazy(() =>
   import('./components/MusicShowcaseRow').then((m) => ({ default: m.MusicShowcaseRow }))
 );
+const PhoneMediaSection = lazy(() =>
+  import('./components/PhoneMediaSection').then((m) => ({ default: m.PhoneMediaSection }))
+);
 const UploadMovieModal = lazy(() =>
   import('./components/UploadMovieModal').then((m) => ({ default: m.UploadMovieModal }))
 );
@@ -636,22 +639,30 @@ export default function App() {
     let retryTimer: number | null = null;
     let activeController: AbortController | null = null;
 
+    const applyOfflineFallback = () => {
+      if (!active) return;
+      setMovies((prev) => {
+        const base =
+          prev.length > 0 ? normalizeMoviesForStaticHost(prev) : STATIC_SHOWCASE_MOVIES;
+        return mergeMoviesWithLocalPersistence(base);
+      });
+      setIsLoading(false);
+    };
+
     const loadMovies = async (attempt: number) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        applyOfflineFallback();
+        return;
+      }
       const controller = new AbortController();
       activeController = controller;
-      const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+      const timeoutMs = loadCachedMovies().length > 0 ? 5000 : 7000;
+      const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
       try {
         const res = await fetch(resolveApiUrl('/api/movies'), { signal: controller.signal });
         const contentType = (res.headers.get('content-type') || '').toLowerCase();
         if (res.status === 404 || !contentType.includes('application/json')) {
-          if (active) {
-            setMovies((prev) => {
-              const base =
-                prev.length > 0 ? normalizeMoviesForStaticHost(prev) : STATIC_SHOWCASE_MOVIES;
-              return mergeMoviesWithLocalPersistence(base);
-            });
-            setIsLoading(false);
-          }
+          applyOfflineFallback();
           return;
         }
         if (!res.ok) {
@@ -676,17 +687,13 @@ export default function App() {
         if (active) setIsLoading(false);
       } catch {
         if (!active) return;
-        if (attempt < 1) {
+        if (attempt < 1 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
           retryTimer = window.setTimeout(() => {
             void loadMovies(attempt + 1);
-          }, 800);
+          }, 600);
         } else {
-          // Static host fallback (Vercel / Netlify / crawlers without backend): ensure all posters use Vite-bundled images
-          setMovies((prev) => {
-            const base = prev.length > 0 ? normalizeMoviesForStaticHost(prev) : STATIC_SHOWCASE_MOVIES;
-            return mergeMoviesWithLocalPersistence(base);
-          });
-          setIsLoading(false);
+          // Static host / offline fallback: ensure all posters use Vite-bundled images
+          applyOfflineFallback();
         }
       } finally {
         window.clearTimeout(timeoutId);
@@ -695,10 +702,49 @@ export default function App() {
 
     void loadMovies(0);
 
+    const handleOnlineSync = () => {
+      if (active) {
+        void loadMovies(0);
+      }
+    };
+    window.addEventListener('online', handleOnlineSync);
+
+    // Warm up top interactive views during browser idle time on fast connections
+    let idleHandle: number | null = null;
+    let fallbackTimer: number | null = null;
+    if (
+      typeof window !== 'undefined' &&
+      !detectLowNetwork() &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
+      const prefetchCoreViews = () => {
+        void import('./components/MovieDetailModal');
+        void import('./components/SearchPage');
+        void import('./components/DownloadsManagerPanel');
+        void import('./components/SettingsModal');
+      };
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      };
+      if (typeof win.requestIdleCallback === 'function') {
+        idleHandle = win.requestIdleCallback(prefetchCoreViews, { timeout: 2500 });
+      } else {
+        fallbackTimer = window.setTimeout(prefetchCoreViews, 1400);
+      }
+    }
+
     return () => {
       active = false;
       activeController?.abort();
       if (retryTimer) window.clearTimeout(retryTimer);
+      window.removeEventListener('online', handleOnlineSync);
+      if (idleHandle !== null) {
+        (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(
+          idleHandle
+        );
+      }
+      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
     };
   }, []);
 
@@ -1849,18 +1895,25 @@ export default function App() {
         ? 'text-[#E6A93C]'
         : 'text-[#71717A]';
 
+  const isBatteryPulseActive =
+    batterySaver.isThrottlingActive && mainView === 'lounge' && !batterySaver.isBackground;
+
   const batteryTooltip =
     batteryPercent !== null
-      ? batterySaver.isThrottlingActive
-        ? `Battery ${batteryPercent}% — Battery Saver active (triggers at 25% or below when unplugged)`
-        : batterySaver.isCharging
-          ? `Battery ${batteryPercent}% (charging) — Battery Saver triggers at 25% or below when unplugged`
-          : `Battery ${batteryPercent}% — Battery Saver ${
-              settings.batterySaverEnabled ? 'triggers at 25% or below' : 'is turned off'
-            }`
-      : `Battery level unavailable — Battery Saver ${
-          settings.batterySaverEnabled ? 'enabled (uses system low-power signals)' : 'disabled'
-        }`;
+      ? isBatteryPulseActive
+        ? `Battery ${batteryPercent}% — Battery Saver throttling active in Community Chat`
+        : batterySaver.isThrottlingActive
+          ? `Battery ${batteryPercent}% — Battery Saver active (triggers at 25% or below when unplugged)`
+          : batterySaver.isCharging
+            ? `Battery ${batteryPercent}% (charging) — Battery Saver triggers at 25% or below when unplugged`
+            : `Battery ${batteryPercent}% — Battery Saver ${
+                settings.batterySaverEnabled ? 'triggers at 25% or below' : 'is turned off'
+              }`
+      : isBatteryPulseActive
+        ? 'Battery Saver throttling active in Community Chat (low-power signal detected)'
+        : `Battery level unavailable — Battery Saver ${
+            settings.batterySaverEnabled ? 'enabled (uses system low-power signals)' : 'disabled'
+          }`;
 
   return (
     <div className="min-h-screen w-full max-w-full bg-[#0A0A0C] text-[#FAFAFA] flex flex-col">
@@ -1906,9 +1959,34 @@ export default function App() {
       {isOffline && (
         <div
           role="status"
-          className="border-b border-[#E5A93B]/30 bg-[#18181B] px-4 py-2 text-center text-xs font-medium text-[#E5A93B]"
+          className="border-b border-[#E5A93B]/30 bg-[#18181B] px-4 py-2 text-xs font-medium text-[#E5A93B]"
         >
-          {t('offlineBanner')}
+          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-center gap-2.5 text-center">
+            <span>{t('offlineBanner')}</span>
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => navigateToView('downloads', 'downloads-manager')}
+                className="rounded-lg border border-[#E5A93B]/45 bg-[#E5A93B]/15 px-2.5 py-1 text-[11px] font-bold text-[#E5A93B] hover:bg-[#E5A93B]/25 cursor-pointer"
+              >
+                Saved Downloads ({downloadedMovieIds.size})
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToView('downloads', 'phone-media')}
+                className="rounded-lg border border-[#27272A] bg-[#09090B] px-2.5 py-1 text-[11px] font-semibold text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
+              >
+                Phone Storage
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToView('search', 'search-page')}
+                className="rounded-lg border border-[#27272A] bg-[#09090B] px-2.5 py-1 text-[11px] font-semibold text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
+              >
+                Offline Search
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1963,11 +2041,18 @@ export default function App() {
                 />
 
                 {homeCategory === 'Music' && (
-                  <ErrorBoundary sectionName="Music" compact>
-                    <Suspense fallback={null}>
-                      <MusicShowcaseRow />
-                    </Suspense>
-                  </ErrorBoundary>
+                  <>
+                    <ErrorBoundary sectionName="Music" compact>
+                      <Suspense fallback={null}>
+                        <MusicShowcaseRow />
+                      </Suspense>
+                    </ErrorBoundary>
+                    <ErrorBoundary sectionName="Phone Storage Media" compact>
+                      <Suspense fallback={null}>
+                        <PhoneMediaSection onNotify={showNotice} />
+                      </Suspense>
+                    </ErrorBoundary>
+                  </>
                 )}
 
                 {categoryFilteredMovies.length === 0 ? (
@@ -2027,11 +2112,18 @@ export default function App() {
                     />
 
                     {homeCategory !== 'Music' && (
-                      <ErrorBoundary sectionName="Music" compact>
-                        <Suspense fallback={null}>
-                          <MusicShowcaseRow />
-                        </Suspense>
-                      </ErrorBoundary>
+                      <>
+                        <ErrorBoundary sectionName="Music" compact>
+                          <Suspense fallback={null}>
+                            <MusicShowcaseRow />
+                          </Suspense>
+                        </ErrorBoundary>
+                        <ErrorBoundary sectionName="Phone Storage Media" compact>
+                          <Suspense fallback={null}>
+                            <PhoneMediaSection onNotify={showNotice} />
+                          </Suspense>
+                        </ErrorBoundary>
+                      </>
                     )}
                   </>
                 )}
@@ -2145,6 +2237,12 @@ export default function App() {
                   }}
                   onOpenMovieById={handleOpenById}
                 />
+              </Suspense>
+            </ErrorBoundary>
+
+            <ErrorBoundary sectionName="Phone Storage Media" compact>
+              <Suspense fallback={null}>
+                <PhoneMediaSection onNotify={showNotice} compactHeader />
               </Suspense>
             </ErrorBoundary>
 
@@ -2432,7 +2530,10 @@ export default function App() {
                 aria-label={batteryTooltip}
                 className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 transition-colors hover:bg-[#18181B] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E6A93C] ${batteryColorClass}`}
               >
-                <BatteryStatusIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <BatteryStatusIcon
+                  className={`h-4 w-4 shrink-0 ${isBatteryPulseActive ? 'animate-pulse' : ''}`}
+                  aria-hidden="true"
+                />
                 {batteryPercent !== null && (
                   <span className="font-mono text-[11px] tabular-nums">{batteryPercent}%</span>
                 )}
@@ -2648,7 +2749,7 @@ export default function App() {
             )}
             isOffline={isOffline}
             isPendingRatingSync={Boolean(pendingRatingsByMovie[selectedMovie.id])}
-            isLowNetwork={isLowNetwork}
+            isLowNetwork={isLowNetwork || settings.videoQuality === '360p'}
             videoQuality={settings.videoQuality}
             downloadQuality={settings.downloadQuality}
             onSaveProgress={(id, pos, dur) => void saveProgress(id, pos, dur)}

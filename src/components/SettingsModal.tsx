@@ -8,12 +8,18 @@ import {
   Globe,
   Info,
   MessageCircle,
+  RefreshCw,
   RotateCcw,
   Settings,
   Trash2,
   Wifi,
   X,
 } from 'lucide-react';
+import {
+  CURRENT_APP_BUILD_ID,
+  checkForAppUpdate,
+  forceRefreshToLatestVersion,
+} from '../utils/appUpdater';
 import { LANGUAGES, useLanguage, type AppLanguage } from '../contexts/LanguageContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import {
@@ -56,6 +62,7 @@ export function SettingsModal({
   const { apkUrl, apkMimeType, hasApkFile, install, notifyDownloadStarted } = usePWAInstall();
   const [isClearingCache, setIsClearingCache] = useState(false);
   const [justClearedCache, setJustClearedCache] = useState(false);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const onCloseRef = useRef(onClose);
   const onRefreshCacheSummaryRef = useRef(onRefreshCacheSummary);
   onCloseRef.current = onClose;
@@ -151,6 +158,59 @@ export function SettingsModal({
 
         {/* Ordered Settings Rows 1 - 8 */}
         <div className="divide-y divide-[#27272A] px-6 max-h-[72vh] overflow-y-auto">
+          {/* Quick 1-Tap Mobile Data Saver Bar */}
+          {(() => {
+            const isMaxDataSaver =
+              settings.videoQuality === '360p' &&
+              settings.downloadQuality === '360p' &&
+              settings.downloadWifiOnly &&
+              settings.batterySaverEnabled;
+            return (
+              <div className="py-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#E5A93B]/35 bg-[#09090B] p-3.5">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#FAFAFA] flex items-center gap-1.5">
+                      <Wifi className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
+                      <span>1-Tap Mobile Data Saver</span>
+                    </p>
+                    <p className="text-[11px] text-[#A1A1AA] mt-0.5">
+                      {isMaxDataSaver
+                        ? 'Active: 360p streaming, 360p downloads, Wi-Fi only & Battery Saver.'
+                        : 'Cuts mobile data up to 75% (360p streams, Wi-Fi-only downloads & Battery Saver).'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isMaxDataSaver) {
+                        onUpdateSettings({
+                          videoQuality: 'auto',
+                          downloadQuality: '480p',
+                        });
+                        onNotify('Switched back to balanced Auto / 480p quality.');
+                      } else {
+                        onUpdateSettings({
+                          videoQuality: '360p',
+                          downloadQuality: '360p',
+                          downloadWifiOnly: true,
+                          batterySaverEnabled: true,
+                        });
+                        onNotify('Data Saver enabled (360p streaming & downloads + Wi-Fi only).');
+                      }
+                    }}
+                    className={`min-h-[40px] rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      isMaxDataSaver
+                        ? 'border border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                        : 'bg-[#E5A93B] text-[#09090B] hover:bg-[#F5C563]'
+                    }`}
+                  >
+                    {isMaxDataSaver ? 'Data Saver Active' : 'Enable Data Saver'}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* 1. Video Quality */}
           <div className="py-5 space-y-3">
             <div className="flex items-center justify-between gap-3">
@@ -511,11 +571,44 @@ export function SettingsModal({
                       <span className="font-mono text-[#A1A1AA]">
                         templesolosmovies.com
                       </span>
+                      <span className="rounded bg-[#18181B] border border-[#27272A] px-1.5 py-0.5 font-mono text-[10px] text-[#E5A93B]">
+                        {CURRENT_APP_BUILD_ID}
+                      </span>
                     </div>
                     <p className="text-xs text-[#A1A1AA] leading-relaxed">
                       {t('settingsAboutDesc')}
                     </p>
                     <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        disabled={isCheckingUpdate}
+                        onClick={() => {
+                          if (isCheckingUpdate) return;
+                          setIsCheckingUpdate(true);
+                          void checkForAppUpdate({ forceReloadIfChanged: true })
+                            .then(async (res) => {
+                              if (res.status === 'offline') {
+                                onNotify('You are offline. Reconnect to check for a newer app version.');
+                                return;
+                              }
+                              if (res.status === 'updated') {
+                                onNotify('New Temple Cinema update found! Reloading...');
+                                return;
+                              }
+                              await forceRefreshToLatestVersion();
+                            })
+                            .finally(() => {
+                              setIsCheckingUpdate(false);
+                            });
+                        }}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-[#E5A93B]/40 bg-[#18181B] px-3.5 py-1.5 text-xs font-semibold text-[#E5A93B] hover:bg-[#E5A93B]/15 transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>{isCheckingUpdate ? 'Updating...' : 'Update to Latest Version'}</span>
+                      </button>
                       {hasApkFile ? (
                         <a
                           href={apkUrl}

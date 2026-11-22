@@ -9,7 +9,20 @@ import {
   type ReactNode,
 } from 'react';
 import type { MusicTrack, SpotifySessionStatus } from '../types/music';
+import { resolveOfflineMovieUrl } from '../hooks/useDownloadManager';
 import { resolveApiUrl } from '../services/cloudinary';
+import {
+  applyAudioBoostToElement,
+  attachMediaBoostGraph,
+  isCorsSafeMediaUrl,
+  loadAudioBoostSettings,
+  needsAnonymousCorsAttribute,
+  resumeAudioBoostContext,
+  saveAudioBoostSettings,
+  subscribeAudioBoostSettings,
+  type AudioBoostSettings,
+  type BeatMode,
+} from '../utils/audioBoostEngine';
 import {
   searchItunesPreviewsDirect,
   STATIC_CURATED_MUSIC_TRACKS,
@@ -21,6 +34,7 @@ interface SpotifySdkPlayer {
   pause: () => Promise<void>;
   resume: () => Promise<void>;
   seek: (positionMs: number) => Promise<void>;
+  setVolume?: (volume: number) => Promise<void>;
   addListener: (event: string, cb: (payload: unknown) => void) => void;
   getCurrentState: () => Promise<{
     paused: boolean;
@@ -45,7 +59,7 @@ declare global {
   }
 }
 
-export type ActivePlaybackMode = 'preview' | 'spotify-sdk';
+export type ActivePlaybackMode = 'preview' | 'spotify-sdk' | 'local-audio' | 'temple-upload';
 
 interface MusicPlayerContextValue {
   tracks: MusicTrack[];
@@ -61,6 +75,11 @@ interface MusicPlayerContextValue {
   isMiniDismissed: boolean;
   spotifyStatus: SpotifySessionStatus;
   sdkReady: boolean;
+  volumePct: number;
+  beatMode: BeatMode;
+  activeAudioElement: HTMLAudioElement | null;
+  setVolumeBoost: (pct: number) => void;
+  setBeatMode: (mode: BeatMode) => void;
   searchTracks: (query: string, genre?: string) => Promise<void>;
   selectGenre: (genre: string, query?: string) => Promise<void>;
   playTrack: (track: MusicTrack, nextQueue?: MusicTrack[]) => Promise<void>;
@@ -176,6 +195,10 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const [durationSec, setDurationSec] = useState(PREVIEW_MAX_SECONDS);
   const [isExpanded, setExpanded] = useState(false);
   const [isMiniDismissed, setIsMiniDismissed] = useState(false);
+  const [boostSettings, setBoostSettings] = useState<AudioBoostSettings>(() =>
+    loadAudioBoostSettings()
+  );
+  const [activeAudioElement, setActiveAudioElement] = useState<HTMLAudioElement | null>(null);
 
   const [spotifySid, setSpotifySid] = useState<string>(() => getStoredSpotifySid());
   const [spotifyStatus, setSpotifyStatus] = useState<SpotifySessionStatus>({
@@ -188,6 +211,8 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const [spotifyDeviceId, setSpotifyDeviceId] = useState<string | null>(null);
   const [sdkReady, setSdkReady] = useState(false);
 
+  const corsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const plainAudioRef = useRef<HTMLAudioElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const spotifyPlayerRef = useRef<SpotifySdkPlayer | null>(null);
   const isPlayingRef = useRef(isPlaying);
@@ -196,8 +221,11 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const tracksRef = useRef(tracks);
   const spotifySidRef = useRef(spotifySid);
   const selectedGenreRef = useRef(selectedGenre);
+  const boostSettingsRef = useRef(boostSettings);
   const trackQueryCacheRef = useRef<Map<string, MusicTrack[]>>(new Map());
   const searchAbortRef = useRef<AbortController | null>(null);
+  const nextTrackRef = useRef<() => Promise<void>>(async () => {});
+  const activeOfflineBlobUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -217,6 +245,59 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     selectedGenreRef.current = selectedGenre;
   }, [selectedGenre]);
+  useEffect(() => {
+    boostSettingsRef.current = boostSettings;
+    if (corsAudioRef.current) {
+      applyAudioBoostToElement(corsAudioRef.current, boostSettings);
+    }
+    if (plainAudioRef.current) {
+      try {
+        plainAudioRef.current.volume = Math.min(1, Math.max(0, boostSettings.volumePct / 100));
+      } catch {
+        // Ignore volume error
+      }
+    }
+    if (spotifyPlayerRef.current && typeof spotifyPlayerRef.current.setVolume === 'function') {
+      void spotifyPlayerRef.current
+        .setVolume(Math.min(1, Math.max(0, boostSettings.volumePct / 100)))
+        .catch(() => {});
+    }
+  }, [boostSettings]);
+
+  useEffect(() => {
+    return subscribeAudioBoostSettings((next) => {
+      setBoostSettings(next);
+    });
+  }, []);
+
+  const setVolumeBoost = useCallback((pct: number) => {
+    const clamped = Math.min(200, Math.max(0, Math.round(pct)));
+    const next: AudioBoostSettings = {
+      ...boostSettingsRef.current,
+      volumePct: clamped,
+    };
+    boostSettingsRef.current = next;
+    setBoostSettings(next);
+    saveAudioBoostSettings(next);
+    if (corsAudioRef.current) {
+      attachMediaBoostGraph(corsAudioRef.current, next);
+      resumeAudioBoostContext(corsAudioRef.current);
+    }
+  }, []);
+
+  const setBeatMode = useCallback((mode: BeatMode) => {
+    const next: AudioBoostSettings = {
+      ...boostSettingsRef.current,
+      beatMode: mode,
+    };
+    boostSettingsRef.current = next;
+    setBoostSettings(next);
+    saveAudioBoostSettings(next);
+    if (corsAudioRef.current) {
+      attachMediaBoostGraph(corsAudioRef.current, next);
+      resumeAudioBoostContext(corsAudioRef.current);
+    }
+  }, []);
 
   const showNotice = useCallback((msg: string) => {
     setNoticeMessage(msg);
@@ -231,8 +312,11 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const pauseMusic = useCallback(() => {
-    if (audioRef.current && !audioRef.current.paused) {
-      audioRef.current.pause();
+    if (corsAudioRef.current && !corsAudioRef.current.paused) {
+      corsAudioRef.current.pause();
+    }
+    if (plainAudioRef.current && !plainAudioRef.current.paused) {
+      plainAudioRef.current.pause();
     }
     if (spotifyPlayerRef.current && playbackModeRef.current === 'spotify-sdk') {
       void spotifyPlayerRef.current.pause().catch(() => {});
@@ -256,66 +340,134 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     return () => document.removeEventListener('play', handleAnyVideoPlay, true);
   }, [pauseMusic, showNotice]);
 
-  // Initialize HTML5 Audio element once (never triggers playback until explicit user tap)
+  // Initialize dual HTML5 Audio elements:
+  // - corsAudio: Web Audio API 200% boost + Cool Beat EQ + Analyser (same-origin, blob, Cloudinary, Vault)
+  // - plainAudio: safe fallback for un-CORSed 3rd-party previews so audio never goes silent
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const audio = new Audio();
-    audio.preload = 'none';
-    audioRef.current = audio;
+    const corsAudio = new Audio();
+    corsAudio.preload = 'none';
+    corsAudio.crossOrigin = 'anonymous';
 
-    const handleTimeUpdate = () => {
-      if (playbackModeRef.current !== 'preview') return;
-      const clamped = Math.min(PREVIEW_MAX_SECONDS, audio.currentTime || 0);
-      setCurrentTimeSec(clamped);
-      const rawDur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : PREVIEW_MAX_SECONDS;
-      setDurationSec(Math.min(PREVIEW_MAX_SECONDS, rawDur));
-      if (audio.currentTime >= PREVIEW_MAX_SECONDS) {
-        audio.pause();
-        audio.currentTime = 0;
+    const plainAudio = new Audio();
+    plainAudio.preload = 'none';
+
+    corsAudioRef.current = corsAudio;
+    plainAudioRef.current = plainAudio;
+    audioRef.current = corsAudio;
+    setActiveAudioElement(corsAudio);
+
+    const bindListeners = (audio: HTMLAudioElement) => {
+      const handleTimeUpdate = () => {
+        if (audioRef.current !== audio) return;
+        if (playbackModeRef.current === 'local-audio' || playbackModeRef.current === 'temple-upload') {
+          setCurrentTimeSec(audio.currentTime || 0);
+          if (Number.isFinite(audio.duration) && audio.duration > 0) {
+            setDurationSec(audio.duration);
+          }
+          return;
+        }
+        if (playbackModeRef.current !== 'preview') return;
+        const clamped = Math.min(PREVIEW_MAX_SECONDS, audio.currentTime || 0);
+        setCurrentTimeSec(clamped);
+        const rawDur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : PREVIEW_MAX_SECONDS;
+        setDurationSec(Math.min(PREVIEW_MAX_SECONDS, rawDur));
+        if (audio.currentTime >= PREVIEW_MAX_SECONDS) {
+          audio.pause();
+          audio.currentTime = 0;
+          setCurrentTimeSec(0);
+          setIsPlaying(false);
+        }
+      };
+
+      const handleEnded = () => {
+        if (audioRef.current !== audio) return;
+        if (playbackModeRef.current === 'local-audio' || playbackModeRef.current === 'temple-upload') {
+          setCurrentTimeSec(0);
+          setIsPlaying(false);
+          if (tracksRef.current.length > 1) {
+            void nextTrackRef.current();
+          }
+          return;
+        }
+        if (playbackModeRef.current !== 'preview') return;
         setCurrentTimeSec(0);
         setIsPlaying(false);
-      }
+      };
+
+      const handlePause = () => {
+        if (audioRef.current !== audio) return;
+        if (
+          playbackModeRef.current === 'preview' ||
+          playbackModeRef.current === 'local-audio' ||
+          playbackModeRef.current === 'temple-upload'
+        ) {
+          setIsPlaying(false);
+        }
+      };
+
+      const handlePlay = () => {
+        if (audioRef.current !== audio) return;
+        if (
+          playbackModeRef.current === 'preview' ||
+          playbackModeRef.current === 'local-audio' ||
+          playbackModeRef.current === 'temple-upload'
+        ) {
+          setIsPlaying(true);
+        }
+      };
+
+      const handleError = () => {
+        if (audioRef.current !== audio) return;
+        if (playbackModeRef.current === 'temple-upload') {
+          setIsPlaying(false);
+          showNotice(
+            typeof navigator !== 'undefined' && navigator.onLine === false
+              ? 'Song not cached offline yet — tap Download on the track to listen offline.'
+              : 'Could not stream this uploaded song right now. Try downloading or replaying.'
+          );
+          return;
+        }
+        if (playbackModeRef.current === 'local-audio') {
+          setIsPlaying(false);
+          showNotice('Could not play that phone audio file. Re-select it or pick another song.');
+          return;
+        }
+        if (playbackModeRef.current === 'preview') {
+          setIsPlaying(false);
+          showNotice('Preview audio could not load. Use Open in Spotify or Boomplay below.');
+        }
+      };
+
+      audio.addEventListener('timeupdate', handleTimeUpdate);
+      audio.addEventListener('ended', handleEnded);
+      audio.addEventListener('pause', handlePause);
+      audio.addEventListener('play', handlePlay);
+      audio.addEventListener('error', handleError);
+
+      return () => {
+        audio.pause();
+        audio.src = '';
+        audio.removeEventListener('timeupdate', handleTimeUpdate);
+        audio.removeEventListener('ended', handleEnded);
+        audio.removeEventListener('pause', handlePause);
+        audio.removeEventListener('play', handlePlay);
+        audio.removeEventListener('error', handleError);
+      };
     };
 
-    const handleEnded = () => {
-      if (playbackModeRef.current !== 'preview') return;
-      setCurrentTimeSec(0);
-      setIsPlaying(false);
-    };
-
-    const handlePause = () => {
-      if (playbackModeRef.current === 'preview') {
-        setIsPlaying(false);
-      }
-    };
-
-    const handlePlay = () => {
-      if (playbackModeRef.current === 'preview') {
-        setIsPlaying(true);
-      }
-    };
-
-    const handleError = () => {
-      if (playbackModeRef.current === 'preview') {
-        setIsPlaying(false);
-        showNotice('Preview audio could not load. Use Open in Spotify or Boomplay below.');
-      }
-    };
-
-    audio.addEventListener('timeupdate', handleTimeUpdate);
-    audio.addEventListener('ended', handleEnded);
-    audio.addEventListener('pause', handlePause);
-    audio.addEventListener('play', handlePlay);
-    audio.addEventListener('error', handleError);
+    const cleanupCors = bindListeners(corsAudio);
+    const cleanupPlain = bindListeners(plainAudio);
 
     return () => {
-      audio.pause();
-      audio.src = '';
-      audio.removeEventListener('timeupdate', handleTimeUpdate);
-      audio.removeEventListener('ended', handleEnded);
-      audio.removeEventListener('pause', handlePause);
-      audio.removeEventListener('play', handlePlay);
-      audio.removeEventListener('error', handleError);
+      cleanupCors();
+      cleanupPlain();
+      if (activeOfflineBlobUrlRef.current) {
+        URL.revokeObjectURL(activeOfflineBlobUrlRef.current);
+        activeOfflineBlobUrlRef.current = null;
+      }
+      corsAudioRef.current = null;
+      plainAudioRef.current = null;
       audioRef.current = null;
     };
   }, [showNotice]);
@@ -347,6 +499,16 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
         selectedGenreRef.current = genreOverride;
       }
       setTrackError(null);
+
+      // Temple Music strictly pulls live uploaded tracks directly in showcase/search components
+      if (activeGenre === 'Temple Music') {
+        if (searchAbortRef.current) {
+          searchAbortRef.current.abort();
+          searchAbortRef.current = null;
+        }
+        setIsLoadingTracks(false);
+        return;
+      }
 
       // 0ms client-side memory cache hit
       const memCached = trackQueryCacheRef.current.get(cacheKey);
@@ -557,7 +719,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       if (cancelled || !window.Spotify || spotifyPlayerRef.current) return;
       const player = new window.Spotify.Player({
         name: 'Temple Cinema',
-        volume: 0.85,
+        volume: Math.min(1, Math.max(0, boostSettingsRef.current.volumePct / 100)),
         getOAuthToken: (cb) => {
           void fetch(resolveApiUrl('/api/spotify/token'), {
             credentials: 'include',
@@ -649,6 +811,31 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     }
   }, [authHeaders]);
 
+  const prepareAudioTarget = useCallback((url: string): HTMLAudioElement | null => {
+    const corsSafe = isCorsSafeMediaUrl(url);
+    const targetAudio = corsSafe ? corsAudioRef.current : plainAudioRef.current;
+    const otherAudio = corsSafe ? plainAudioRef.current : corsAudioRef.current;
+    if (otherAudio && !otherAudio.paused) {
+      otherAudio.pause();
+    }
+    if (!targetAudio) return null;
+    audioRef.current = targetAudio;
+    setActiveAudioElement(targetAudio);
+
+    if (corsSafe) {
+      targetAudio.crossOrigin = needsAnonymousCorsAttribute(url) ? 'anonymous' : null;
+      attachMediaBoostGraph(targetAudio, boostSettingsRef.current);
+      resumeAudioBoostContext(targetAudio);
+    } else {
+      try {
+        targetAudio.volume = Math.min(1, Math.max(0, boostSettingsRef.current.volumePct / 100));
+      } catch {
+        // Ignore read-only volume errors
+      }
+    }
+    return targetAudio;
+  }, []);
+
   const playTrack = useCallback(
     async (track: MusicTrack, nextQueue?: MusicTrack[]) => {
       setIsMiniDismissed(false);
@@ -658,10 +845,79 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       setCurrentTrack(track);
       setCurrentTimeSec(0);
 
+      // Engine 0: Direct full-length local phone storage audio or uploaded Temple Music
+      if (track.source === 'local-device' || track.source === 'temple-upload') {
+        if (spotifyPlayerRef.current && playbackModeRef.current === 'spotify-sdk') {
+          void spotifyPlayerRef.current.pause().catch(() => {});
+        }
+
+        let playableUrl = track.previewUrl
+          ? track.previewUrl.startsWith('/')
+            ? resolveApiUrl(track.previewUrl)
+            : track.previewUrl
+          : '';
+
+        if (track.source === 'temple-upload') {
+          const offlineUrl = await resolveOfflineMovieUrl(track.id);
+          if (activeOfflineBlobUrlRef.current) {
+            URL.revokeObjectURL(activeOfflineBlobUrlRef.current);
+            activeOfflineBlobUrlRef.current = null;
+          }
+          if (offlineUrl) {
+            activeOfflineBlobUrlRef.current = offlineUrl;
+            playableUrl = offlineUrl;
+          }
+        }
+
+        if (!playableUrl) {
+          setPlaybackMode(track.source === 'temple-upload' ? 'temple-upload' : 'local-audio');
+          setIsPlaying(false);
+          showNotice(
+            track.source === 'temple-upload'
+              ? 'This uploaded track does not have a playable audio URL yet.'
+              : 'Phone audio file reference expired — re-pick the file from Phone Media.'
+          );
+          return;
+        }
+
+        const audio = prepareAudioTarget(playableUrl);
+        if (!audio) return;
+
+        const nextMode: ActivePlaybackMode =
+          track.source === 'temple-upload' ? 'temple-upload' : 'local-audio';
+        try {
+          setPlaybackMode(nextMode);
+          setDurationSec(track.fullDurationSec > 0 ? track.fullDurationSec : 180);
+          if (audio.src !== playableUrl) {
+            audio.src = playableUrl;
+          }
+          audio.currentTime = 0;
+          await audio.play();
+          resumeAudioBoostContext(audio);
+          setIsPlaying(true);
+          if ('mediaSession' in navigator && typeof MediaMetadata !== 'undefined') {
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: track.title,
+              artist:
+                track.artist || (track.source === 'temple-upload' ? 'Temple Music' : 'Phone Storage'),
+              album: track.album || (track.source === 'temple-upload' ? 'Temple Music' : 'Local Audio'),
+              ...(track.artworkUrl ? { artwork: [{ src: track.artworkUrl }] } : {}),
+            });
+          }
+        } catch {
+          setIsPlaying(false);
+          showNotice('Tap Play to start audio playback.');
+        }
+        return;
+      }
+
       // Legal Engine 1: Spotify Premium Full Song via Web Playback SDK
       if (spotifyStatus.connected && spotifyStatus.isPremium && spotifyDeviceId && track.spotifyUri) {
-        if (audioRef.current && !audioRef.current.paused) {
-          audioRef.current.pause();
+        if (corsAudioRef.current && !corsAudioRef.current.paused) {
+          corsAudioRef.current.pause();
+        }
+        if (plainAudioRef.current && !plainAudioRef.current.paused) {
+          plainAudioRef.current.pause();
         }
         const token = await fetchFreshToken();
         if (token) {
@@ -703,7 +959,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const audio = audioRef.current;
+      const audio = prepareAudioTarget(track.previewUrl);
       if (!audio) return;
 
       try {
@@ -714,13 +970,21 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
         }
         audio.currentTime = 0;
         await audio.play();
+        resumeAudioBoostContext(audio);
         setIsPlaying(true);
       } catch {
         setIsPlaying(false);
         showNotice('Tap Play to start the 30-second audio preview.');
       }
     },
-    [spotifyStatus.connected, spotifyStatus.isPremium, spotifyDeviceId, fetchFreshToken, showNotice]
+    [
+      spotifyStatus.connected,
+      spotifyStatus.isPremium,
+      spotifyDeviceId,
+      fetchFreshToken,
+      showNotice,
+      prepareAudioTarget,
+    ]
   );
 
   const togglePlayPause = useCallback(async () => {
@@ -743,29 +1007,53 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    if (isPlayingRef.current) {
-      audio.pause();
+    const currentEl = audioRef.current;
+    if (isPlayingRef.current && currentEl) {
+      currentEl.pause();
       setIsPlaying(false);
     } else {
-      if (!active.previewUrl) {
-        showNotice('30s preview unavailable — use Open in Spotify or Boomplay.');
+      if (!active.previewUrl && active.source !== 'temple-upload') {
+        showNotice(
+          active.source === 'local-device'
+            ? 'Phone audio handle needs re-selection in Phone Media.'
+            : '30s preview unavailable — use Open in Spotify or Boomplay.'
+        );
         setExpanded(true);
         return;
       }
-      if (audio.src !== active.previewUrl) {
-        audio.src = active.previewUrl;
+      let targetSrc = active.previewUrl
+        ? active.previewUrl.startsWith('/')
+          ? resolveApiUrl(active.previewUrl)
+          : active.previewUrl
+        : '';
+      if (active.source === 'temple-upload') {
+        const cachedUrl = await resolveOfflineMovieUrl(active.id);
+        if (cachedUrl) {
+          if (activeOfflineBlobUrlRef.current) {
+            URL.revokeObjectURL(activeOfflineBlobUrlRef.current);
+          }
+          activeOfflineBlobUrlRef.current = cachedUrl;
+          targetSrc = cachedUrl;
+        }
+      }
+      if (!targetSrc) {
+        showNotice('No audio source available for this track.');
+        return;
+      }
+      const audio = prepareAudioTarget(targetSrc);
+      if (!audio) return;
+      if (audio.src !== targetSrc) {
+        audio.src = targetSrc;
       }
       try {
         await audio.play();
+        resumeAudioBoostContext(audio);
         setIsPlaying(true);
       } catch {
         setIsPlaying(false);
       }
     }
-  }, [playTrack, showNotice]);
+  }, [playTrack, showNotice, prepareAudioTarget]);
 
   const nextTrack = useCallback(async () => {
     const list = tracksRef.current;
@@ -776,6 +1064,10 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     const nextIdx = currIdx >= 0 ? (currIdx + 1) % list.length : 0;
     await playTrack(list[nextIdx]);
   }, [playTrack]);
+
+  useEffect(() => {
+    nextTrackRef.current = nextTrack;
+  }, [nextTrack]);
 
   const prevTrack = useCallback(async () => {
     const list = tracksRef.current;
@@ -795,7 +1087,10 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (audioRef.current) {
-      audioRef.current.currentTime = Math.min(PREVIEW_MAX_SECONDS, clamped);
+      audioRef.current.currentTime =
+        playbackModeRef.current === 'local-audio' || playbackModeRef.current === 'temple-upload'
+          ? clamped
+          : Math.min(PREVIEW_MAX_SECONDS, clamped);
     }
   }, [durationSec]);
 

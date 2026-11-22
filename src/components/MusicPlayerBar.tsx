@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useMusicPlayer, useMusicProgress } from '../contexts/MusicPlayerContext';
+import { BeatVisualizerBars, CoolBeatVolumePanel } from './CoolBeatControls';
 
 function formatClock(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -30,6 +31,11 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
     isExpanded,
     isMiniDismissed,
     spotifyStatus,
+    volumePct,
+    beatMode,
+    activeAudioElement,
+    setVolumeBoost,
+    setBeatMode,
     playTrack,
     togglePlayPause,
     nextTrack,
@@ -54,7 +60,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
       {/* Fixed Mini Player above mobile BottomNavBar with env(safe-area-inset-bottom) */}
       <aside
         aria-label="Music Mini Player"
-        className="fixed left-2 right-2 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] lg:left-auto lg:right-5 lg:bottom-5 lg:w-[410px] z-30 rounded-2xl border border-[#E5A93B]/45 bg-[#09090B] shadow-md lg:shadow-2xl overflow-hidden touch-manipulation"
+        className="fixed left-2 right-2 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] lg:left-auto lg:right-5 lg:bottom-5 lg:w-[430px] z-30 rounded-2xl border border-[#E5A93B]/45 bg-[#09090B] shadow-md lg:shadow-2xl overflow-hidden touch-manipulation"
       >
         {/* Top Progress Line */}
         <div className="h-1 w-full bg-[#27272A]">
@@ -91,14 +97,33 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
               <p className="text-[11px] text-[#A1A1AA] truncate">
                 {currentTrack.artist} ·{' '}
                 <span className="text-[#E5A93B]">
-                  {playbackMode === 'spotify-sdk' ? 'Spotify Full' : '30s Preview'}
+                  {playbackMode === 'spotify-sdk'
+                    ? 'Spotify Full'
+                    : playbackMode === 'temple-upload'
+                    ? 'Temple Music'
+                    : playbackMode === 'local-audio'
+                    ? 'Phone Audio'
+                    : '30s Preview'}
                 </span>
+                {volumePct > 100 && (
+                  <span className="ml-1 text-emerald-300 font-mono">· {volumePct}%</span>
+                )}
               </p>
             </div>
           </button>
 
-          {/* Mini Player Transport Controls */}
+          {/* Mini Beat Visualizer + Transport Controls */}
           <div className="flex items-center gap-1 shrink-0">
+            <div className="hidden sm:flex items-center mr-1">
+              <BeatVisualizerBars
+                mediaElement={activeAudioElement}
+                isPlaying={isPlaying}
+                beatMode={beatMode}
+                barCount={5}
+                heightClass="h-5"
+              />
+            </div>
+
             <button
               type="button"
               onClick={() => void togglePlayPause()}
@@ -170,6 +195,10 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                 <p className="text-[11px] font-mono uppercase tracking-wider text-[#E5A93B]">
                   {playbackMode === 'spotify-sdk'
                     ? 'Spotify Premium · Full Song'
+                    : playbackMode === 'temple-upload'
+                    ? 'Temple Music · Full Uploaded Track'
+                    : playbackMode === 'local-audio'
+                    ? 'Phone Storage · Full Local Audio'
                     : '30-Second Legal Preview · HTML5 Audio'}
                 </p>
               </div>
@@ -192,17 +221,27 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
 
             {/* Cover Art & Track Metadata */}
             <div className="flex flex-col items-center text-center space-y-3">
-              {currentTrack.artworkUrl ? (
-                <img
-                  src={currentTrack.artworkUrl}
-                  alt={`${currentTrack.title} album art`}
-                  className="h-44 w-44 sm:h-52 sm:w-52 rounded-2xl border border-[#E5A93B]/40 object-cover shadow-2xl"
-                />
-              ) : (
-                <div className="flex h-44 w-44 items-center justify-center rounded-2xl border border-[#27272A] bg-[#18181B]">
-                  <Music2 className="h-12 w-12 text-[#E5A93B]" aria-hidden="true" />
-                </div>
-              )}
+              <div
+                className={`relative rounded-2xl p-1 transition-all duration-300 ${
+                  isPlaying && beatMode !== 'off'
+                    ? beatMode === 'club'
+                      ? 'ring-2 ring-emerald-400/65 shadow-[0_0_28px_rgba(52,211,153,0.28)]'
+                      : 'ring-2 ring-[#E5A93B]/65 shadow-[0_0_24px_rgba(229,169,59,0.25)]'
+                    : ''
+                }`}
+              >
+                {currentTrack.artworkUrl ? (
+                  <img
+                    src={currentTrack.artworkUrl}
+                    alt={`${currentTrack.title} album art`}
+                    className="h-40 w-40 sm:h-48 sm:w-48 rounded-2xl border border-[#E5A93B]/40 object-cover shadow-2xl"
+                  />
+                ) : (
+                  <div className="flex h-40 w-40 sm:h-48 sm:w-48 items-center justify-center rounded-2xl border border-[#27272A] bg-[#18181B]">
+                    <Music2 className="h-12 w-12 text-[#E5A93B]" aria-hidden="true" />
+                  </div>
+                )}
+              </div>
 
               <div className="min-w-0 max-w-full px-2">
                 <h2 className="font-display text-lg sm:text-xl font-bold text-[#FAFAFA] truncate">
@@ -268,72 +307,86 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
               </button>
             </div>
 
-            {/* Open Full Track in Spotify / Boomplay */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <a
-                href={currentTrack.spotifyUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors"
-              >
-                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Open in Spotify</span>
-              </a>
+            {/* 200% Volume Booster + Cool Beat Visualizer & EQ */}
+            <CoolBeatVolumePanel
+              volumePct={volumePct}
+              beatMode={beatMode}
+              isPlaying={isPlaying}
+              mediaElement={activeAudioElement}
+              onChangeVolume={setVolumeBoost}
+              onChangeBeatMode={setBeatMode}
+            />
 
-              <a
-                href={currentTrack.boomplayUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#E5A93B]/45 bg-[#E5A93B]/10 px-4 py-2.5 text-xs font-semibold text-[#E5A93B] hover:bg-[#E5A93B]/20 transition-colors"
-              >
-                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Open in Boomplay</span>
-              </a>
-            </div>
+            {/* Open Full Track in Spotify / Boomplay (external streaming tracks only) */}
+            {currentTrack.source !== 'local-device' && currentTrack.source !== 'temple-upload' && (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <a
+                    href={currentTrack.spotifyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Open in Spotify</span>
+                  </a>
 
-            {/* Spotify Premium Web Playback SDK Account Box */}
-            <div className="rounded-xl border border-[#27272A] bg-[#111114] p-3.5 space-y-2">
-              {spotifyStatus.connected ? (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#FAFAFA] truncate">
-                      {spotifyStatus.displayName || 'Spotify User'}
-                    </p>
-                    <p className="text-[11px] text-[#A1A1AA]">
-                      {spotifyStatus.isPremium
-                        ? 'Spotify Premium · Full-track Web Playback SDK enabled'
-                        : 'Non-Premium account · 30s previews + Open in Spotify / Boomplay'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void disconnectSpotify()}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] px-3 py-1.5 text-xs text-[#D4D4D8] hover:border-red-400 hover:text-red-300 cursor-pointer"
+                  <a
+                    href={currentTrack.boomplayUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#E5A93B]/45 bg-[#E5A93B]/10 px-4 py-2.5 text-xs font-semibold text-[#E5A93B] hover:bg-[#E5A93B]/20 transition-colors"
                   >
-                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Log out</span>
-                  </button>
+                    <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Open in Boomplay</span>
+                  </a>
                 </div>
-              ) : (
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#FAFAFA]">
-                      Spotify Premium Full Songs
-                    </p>
-                    <p className="text-[11px] text-[#A1A1AA]">
-                      Log in with Spotify Premium for full streams via Web Playback SDK. Free users listen via legal 30s previews.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void connectSpotify()}
-                    className="min-h-[44px] inline-flex items-center justify-center rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Log in with Spotify
-                  </button>
+
+                {/* Spotify Premium Web Playback SDK Account Box */}
+                <div className="rounded-xl border border-[#27272A] bg-[#111114] p-3.5 space-y-2">
+                  {spotifyStatus.connected ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#FAFAFA] truncate">
+                          {spotifyStatus.displayName || 'Spotify User'}
+                        </p>
+                        <p className="text-[11px] text-[#A1A1AA]">
+                          {spotifyStatus.isPremium
+                            ? 'Spotify Premium · Full-track Web Playback SDK enabled'
+                            : 'Non-Premium account · 30s previews + Open in Spotify / Boomplay'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void disconnectSpotify()}
+                        className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] px-3 py-1.5 text-xs text-[#D4D4D8] hover:border-red-400 hover:text-red-300 cursor-pointer"
+                      >
+                        <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Log out</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#FAFAFA]">
+                          Spotify Premium Full Songs
+                        </p>
+                        <p className="text-[11px] text-[#A1A1AA]">
+                          Log in with Spotify Premium for full streams via Web Playback SDK. Free users listen via legal 30s previews.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void connectSpotify()}
+                        className="min-h-[44px] inline-flex items-center justify-center rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Log in with Spotify
+                      </button>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              </>
+            )}
 
             {/* Up Next Queue */}
             {tracks.length > 1 && (
@@ -373,7 +426,15 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                           </div>
                         </div>
                         <span className="font-mono text-[11px] tabular-nums text-[#A1A1AA] shrink-0">
-                          {active && isPlaying ? 'Playing' : '0:30'}
+                          {active && isPlaying
+                            ? 'Playing'
+                            : item.source === 'local-device' || item.source === 'temple-upload'
+                            ? item.fullDurationSec > 0
+                              ? formatClock(item.fullDurationSec)
+                              : item.source === 'temple-upload'
+                              ? 'Full'
+                              : 'Phone'
+                            : '0:30'}
                         </span>
                       </button>
                     );

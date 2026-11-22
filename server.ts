@@ -90,7 +90,7 @@ interface VerifiedFirebaseUser {
   idToken: string;
 }
 
-const AUTH_CACHE_TTL_MS = 2 * 60 * 1000;
+const AUTH_CACHE_TTL_MS = 5 * 60 * 1000;
 const tokenVerifyCache = new Map<string, { user: VerifiedFirebaseUser; expiresAt: number }>();
 const adminRoleCache = new Map<string, { isAdmin: boolean; expiresAt: number }>();
 
@@ -974,6 +974,7 @@ const VALID_GENRES: MovieGenre[] = [
   'Nollywood',
   'Sci-Fi',
   'Music',
+  'Temple Music',
   'Thriller',
   'Drama',
   'Mystery',
@@ -983,7 +984,7 @@ const VALID_GENRES: MovieGenre[] = [
   'Horror',
 ];
 
-const VALID_QUALITIES: MovieQuality[] = ['4K UHD', '1080p HD', '720p HD'];
+const VALID_QUALITIES: MovieQuality[] = ['4K UHD', '1080p HD', '720p HD', '480p HD', '360p HD'];
 
 function sanitizeFilename(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -1793,6 +1794,24 @@ async function startServer() {
     'video/x-flv',
     'video/x-ms-wmv',
   ]);
+  const ALLOWED_AUDIO_EXTS = /\.(mp3|m4a|aac|wav|ogg|flac|opus|wma)$/i;
+  const ALLOWED_AUDIO_MIMES = new Set([
+    'audio/mpeg',
+    'audio/mp3',
+    'audio/mp4',
+    'audio/x-m4a',
+    'audio/m4a',
+    'audio/aac',
+    'audio/wav',
+    'audio/x-wav',
+    'audio/wave',
+    'audio/ogg',
+    'audio/flac',
+    'audio/x-flac',
+    'audio/opus',
+    'audio/webm',
+    'audio/x-ms-wma',
+  ]);
   const ALLOWED_POSTER_EXTS = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i;
   const ALLOWED_POSTER_MIMES = new Set([
     'image/jpeg',
@@ -1806,10 +1825,20 @@ async function startServer() {
     'image/heif',
   ]);
 
+  function isAudioMediaUpload(fileName: string, mimeType: string): boolean {
+    const mime = (mimeType || '').toLowerCase();
+    return mime.startsWith('audio/') || ALLOWED_AUDIO_MIMES.has(mime) || ALLOWED_AUDIO_EXTS.test(fileName || '');
+  }
+
   function isValidVideoUpload(fileName: string, mimeType: string): boolean {
     const mime = (mimeType || '').toLowerCase();
     if (mime.startsWith('image/')) return false;
-    return mime.startsWith('video/') || ALLOWED_VIDEO_MIMES.has(mime) || ALLOWED_VIDEO_EXTS.test(fileName || '');
+    return (
+      mime.startsWith('video/') ||
+      ALLOWED_VIDEO_MIMES.has(mime) ||
+      ALLOWED_VIDEO_EXTS.test(fileName || '') ||
+      isAudioMediaUpload(fileName, mimeType)
+    );
   }
 
   function sanitizeHttpUrl(raw: unknown): string | undefined {
@@ -1844,7 +1873,7 @@ async function startServer() {
     fileFilter: (_req, file, cb) => {
       if (file.fieldname === 'video') {
         if (!isValidVideoUpload(file.originalname, file.mimetype)) {
-          const err = new Error('Please choose a video file (MP4, WEBM, MKV, MOV, M4V, 3GP, or AVI).') as Error & {
+          const err = new Error('Please choose a valid video or audio file (MP4, WEBM, MKV, MOV, MP3, M4A, WAV, FLAC, or OGG).') as Error & {
             status?: number;
           };
           err.status = 400;
@@ -1931,12 +1960,17 @@ async function startServer() {
     return null;
   }
 
+  const CHUNK_STREAM_BUFFER_BYTES = 4 * 1024 * 1024;
+  const MAX_CHUNK_PART_BYTES = 25 * 1024 * 1024;
+
   function appendChunkFileToStream(
     partPath: string,
     outStream: fs.WriteStream
   ): Promise<void> {
     return new Promise<void>((resolve, reject) => {
-      const readStream = fs.createReadStream(partPath);
+      const readStream = fs.createReadStream(partPath, {
+        highWaterMark: CHUNK_STREAM_BUFFER_BYTES,
+      });
       let settled = false;
 
       const fail = (err: Error) => {
@@ -2003,11 +2037,14 @@ async function startServer() {
       String(body.synopsis || '').trim() ||
       `${title} uploaded to templesolosmovies.com by ${uploader}. Ready for instant streaming preview and direct file download.`;
 
-    let posterUrl = '/storage/posters/midnight_meridian_poster.jpg';
+    const isAudio = isAudioMediaUpload(originalFileName || videoUrlFilename, mimeType);
+    let posterUrl = isAudio
+      ? '/app-icon.jpg'
+      : '/storage/posters/midnight_meridian_poster.jpg';
     if (posterFile) {
       const optimizedPath = await compressPosterImage(posterFile.path, 540);
       posterUrl = `/storage/posters/${path.basename(optimizedPath)}`;
-    } else {
+    } else if (!isAudio) {
       const extractedPosterName = `poster-${Date.now()}.jpg`;
       const extractedPosterPath = path.join(POSTERS_DIR, extractedPosterName);
       try {
@@ -2048,6 +2085,17 @@ async function startServer() {
       : undefined;
     const ageRating = String(body.ageRating || '').trim().slice(0, 12) || undefined;
     const trailerUrl = sanitizeHttpUrl(body.trailerUrl);
+    const rawMediaKind = String(body.mediaKind || '').trim().toLowerCase();
+    const mediaKind: Movie['mediaKind'] =
+      rawMediaKind === 'music' ||
+      genre === 'Temple Music' ||
+      genre === 'Music' ||
+      category === 'Music' ||
+      isAudio
+        ? 'music'
+        : 'video';
+    const artist = String(body.artist || '').trim().slice(0, 100) || undefined;
+    const musicGenre = String(body.musicGenre || '').trim().slice(0, 60) || undefined;
 
     const movie: Movie = {
       id: `movie-${randomUUID().slice(0, 8)}`,
@@ -2056,10 +2104,13 @@ async function startServer() {
       ...(category ? { category } : {}),
       ...(country ? { country } : {}),
       ...(ageRating ? { ageRating } : {}),
+      mediaKind,
+      ...(artist ? { artist } : {}),
+      ...(musicGenre ? { musicGenre } : {}),
       year,
       duration,
       quality,
-      director,
+      director: artist || director,
       uploader,
       synopsis,
       imdbRating,
@@ -2068,7 +2119,7 @@ async function startServer() {
       videoUrl: `/storage/movies/${videoUrlFilename}`,
       fileName: originalFileName || videoUrlFilename,
       fileSizeBytes,
-      mimeType: mimeType || 'video/mp4',
+      mimeType: mimeType || (isAudio ? 'audio/mpeg' : 'video/mp4'),
       downloads: 0,
       featured: Boolean(body.featured === 'true' || body.featured === true),
       isSeeded: false,
@@ -2215,7 +2266,7 @@ async function startServer() {
       const totalChunks = Number(req.body?.totalChunks || 0);
 
       if (!fileName || !isValidVideoUpload(fileName, mimeType)) {
-        res.status(400).json({ error: 'Please choose a video file (MP4, WEBM, MKV, MOV, or M4V).' });
+        res.status(400).json({ error: 'Please choose a valid video or music file (MP4, WEBM, MKV, MOV, MP3, M4A, WAV, FLAC, or OGG).' });
         return;
       }
       if (!Number.isFinite(fileSizeBytes) || fileSizeBytes <= 0) {
@@ -2226,7 +2277,7 @@ async function startServer() {
         res.status(413).json({ error: 'Video file exceeds the 2 GB upload limit.' });
         return;
       }
-      if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 4096) {
+      if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 16384) {
         res.status(400).json({ error: 'Invalid upload chunk configuration.' });
         return;
       }
@@ -2257,10 +2308,126 @@ async function startServer() {
     }
   });
 
+  app.get('/api/movies/chunked/:uploadId/status', requireAdmin, (req, res) => {
+    const uploadId = sanitizeFilename(String(req.params.uploadId || '').trim()).slice(0, 64);
+    const session = loadChunkSession(uploadId);
+    if (!session) {
+      res.status(404).json({ error: 'Upload session not found or expired.' });
+      return;
+    }
+
+    const uploadDir = path.join(CHUNKS_DIR, uploadId);
+    const uploadedIndices: number[] = [];
+    if (fs.existsSync(uploadDir)) {
+      for (let i = 0; i < session.totalChunks; i += 1) {
+        const partPath = path.join(uploadDir, `part-${String(i).padStart(6, '0')}`);
+        try {
+          if (fs.existsSync(partPath) && fs.statSync(partPath).size > 0) {
+            uploadedIndices.push(i);
+          }
+        } catch {
+          // Ignore unreadable chunk stat
+        }
+      }
+    }
+
+    res.json({
+      uploadId: session.uploadId,
+      fileName: session.fileName,
+      fileSizeBytes: session.fileSizeBytes,
+      totalChunks: session.totalChunks,
+      uploadedIndices,
+    });
+  });
+
   app.post(
     '/api/movies/chunked/:uploadId/part',
     requireAdmin,
-    chunkUpload.single('chunk'),
+    (req, res, next) => {
+      const contentType = String(req.headers['content-type'] || '').toLowerCase();
+      if (contentType.includes('multipart/form-data')) {
+        chunkUpload.single('chunk')(req, res, next);
+        return;
+      }
+
+      // Fast-path: raw binary application/octet-stream without multipart parsing overhead
+      const uploadId = sanitizeFilename(String(req.params.uploadId || '').trim()).slice(0, 64);
+      const session = loadChunkSession(uploadId);
+      if (!session) {
+        console.warn(`[Upload] Raw chunk part rejected — unknown session ${uploadId}`);
+        res.status(404).json({ error: 'Upload session not found or expired. Please retry upload.' });
+        return;
+      }
+
+      const chunkIndex = Number(req.query?.chunkIndex ?? -1);
+      if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= session.totalChunks) {
+        res.status(400).json({ error: `Invalid chunk index (${chunkIndex}).` });
+        return;
+      }
+
+      const uploadDir = path.join(CHUNKS_DIR, uploadId);
+      if (!fs.existsSync(uploadDir)) {
+        fs.mkdirSync(uploadDir, { recursive: true });
+      }
+      const partPath = path.join(uploadDir, `part-${String(chunkIndex).padStart(6, '0')}`);
+      const writeStream = fs.createWriteStream(partPath, {
+        highWaterMark: CHUNK_STREAM_BUFFER_BYTES,
+      });
+
+      let receivedBytes = 0;
+      let settled = false;
+
+      const failAndCleanup = (status: number, message: string) => {
+        if (settled) return;
+        settled = true;
+        req.unpipe(writeStream);
+        writeStream.destroy();
+        try {
+          if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+        } catch {
+          // Ignore cleanup errors
+        }
+        if (!res.headersSent) {
+          res.status(status).json({ error: message });
+        }
+      };
+
+      req.on('data', (chunk: Buffer) => {
+        receivedBytes += chunk.length;
+        if (receivedBytes > MAX_CHUNK_PART_BYTES) {
+          failAndCleanup(413, 'Upload chunk exceeds the 25 MB part limit.');
+        }
+      });
+
+      req.on('aborted', () => {
+        failAndCleanup(499, 'Client aborted chunk upload.');
+      });
+
+      req.on('error', (err) => {
+        failAndCleanup(500, `Failed reading chunk stream: ${err.message}`);
+      });
+
+      writeStream.on('error', (err) => {
+        failAndCleanup(500, `Failed storing upload chunk: ${err.message}`);
+      });
+
+      writeStream.on('finish', () => {
+        if (settled) return;
+        if (receivedBytes <= 0) {
+          failAndCleanup(400, 'Chunk binary payload is missing.');
+          return;
+        }
+        settled = true;
+        if (chunkIndex === 0 || chunkIndex + 1 === session.totalChunks || (chunkIndex + 1) % 10 === 0) {
+          console.log(
+            `[Upload] Raw chunk ${chunkIndex + 1}/${session.totalChunks} stored for ${uploadId} (${receivedBytes} bytes)`
+          );
+        }
+        res.json({ received: true, chunkIndex });
+      });
+
+      req.pipe(writeStream);
+    },
     (req, res) => {
       const uploadId = sanitizeFilename(String(req.params.uploadId || '').trim()).slice(0, 64);
       const session = loadChunkSession(uploadId);
@@ -2339,7 +2506,9 @@ async function startServer() {
         }
 
         console.log(`[Upload] Merging ${session.totalChunks} chunks for "${title}" (${uploadId})...`);
-        const outStream = fs.createWriteStream(finalFilePath);
+        const outStream = fs.createWriteStream(finalFilePath, {
+          highWaterMark: CHUNK_STREAM_BUFFER_BYTES,
+        });
         for (let i = 0; i < session.totalChunks; i += 1) {
           const partPath = path.join(uploadDir, `part-${String(i).padStart(6, '0')}`);
           await appendChunkFileToStream(partPath, outStream);
@@ -2430,6 +2599,24 @@ async function startServer() {
       const trailerUrl = sanitizeHttpUrl(body.trailerUrl);
       const fileSizeBytes = Math.max(0, Number(body.fileSizeBytes) || 0);
 
+      const cldFileName = String(body.fileName || `${title}.mp4`).trim();
+      const cldMime = String(body.mimeType || 'video/mp4').trim();
+      const cldIsAudio = isAudioMediaUpload(cldFileName, cldMime);
+      const cldPosterUrl =
+        sanitizeHttpUrl(body.posterUrl) ||
+        (cldIsAudio ? '/app-icon.jpg' : '/storage/posters/midnight_meridian_poster.jpg');
+      const rawCldMediaKind = String(body.mediaKind || '').trim().toLowerCase();
+      const cldMediaKind: Movie['mediaKind'] =
+        rawCldMediaKind === 'music' ||
+        genre === 'Temple Music' ||
+        genre === 'Music' ||
+        category === 'Music' ||
+        cldIsAudio
+          ? 'music'
+          : 'video';
+      const cldArtist = String(body.artist || '').trim().slice(0, 100) || undefined;
+      const cldMusicGenre = String(body.musicGenre || '').trim().slice(0, 60) || undefined;
+
       const movie: Movie = {
         id:
           typeof body.id === 'string' && body.id.trim()
@@ -2438,23 +2625,26 @@ async function startServer() {
         title,
         genre,
         category,
+        mediaKind: cldMediaKind,
+        ...(cldArtist ? { artist: cldArtist } : {}),
+        ...(cldMusicGenre ? { musicGenre: cldMusicGenre } : {}),
         year,
         duration,
         quality,
-        director: String(body.director || uploader).trim() || uploader,
+        director: cldArtist || String(body.director || uploader).trim() || uploader,
         uploader,
         synopsis,
         imdbRating: Number.isFinite(Number(body.imdbRating))
           ? Math.round(Math.min(10, Math.max(1, Number(body.imdbRating))) * 10) / 10
           : 8.2,
         ageRating,
-        posterUrl,
-        backdropUrl: posterUrl,
+        posterUrl: cldPosterUrl,
+        backdropUrl: cldPosterUrl,
         ...(trailerUrl ? { trailerUrl } : {}),
         videoUrl,
-        fileName: String(body.fileName || `${title}.mp4`).trim(),
+        fileName: cldFileName,
         fileSizeBytes,
-        mimeType: String(body.mimeType || 'video/mp4').trim(),
+        mimeType: cldMime,
         downloads: 0,
         featured: false,
         isSeeded: false,
@@ -4285,6 +4475,8 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
           if (
             base === 'index.html' ||
             base === 'sw.js' ||
+            base === 'version.json' ||
+            base.startsWith('workbox-') ||
             base === 'manifest.webmanifest' ||
             base === 'manifest.json'
           ) {

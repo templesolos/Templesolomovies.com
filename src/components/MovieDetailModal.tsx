@@ -24,7 +24,11 @@ import {
   X,
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
-import { resolveApiUrl } from '../services/cloudinary';
+import {
+  getOptimizedPosterUrl,
+  getOptimizedVideoUrl,
+  resolveApiUrl,
+} from '../services/cloudinary';
 import { resolveOfflineMovieUrl } from '../hooks/useDownloadManager';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { SubmitReviewInput } from '../hooks/useMovieReviews';
@@ -109,7 +113,7 @@ const GENRES: MovieGenre[] = [
   'Horror',
 ];
 
-const QUALITIES: MovieQuality[] = ['4K UHD', '1080p HD', '720p HD'];
+const QUALITIES: MovieQuality[] = ['4K UHD', '1080p HD', '720p HD', '480p HD', '360p HD'];
 
 const REPORT_REASONS = [
   'Stream won’t play or buffers endlessly',
@@ -628,7 +632,13 @@ export function MovieDetailModal({
 
   if (!movie) return null;
 
-  const baseVideoUrl = !activeEpisode && offlineBlobUrl ? offlineBlobUrl : activeEpisode?.videoUrl || movie.videoUrl;
+  const isOfflineLocalBlob = Boolean(!activeEpisode && offlineBlobUrl);
+  const rawBaseVideoUrl = isOfflineLocalBlob
+    ? offlineBlobUrl || movie.videoUrl
+    : activeEpisode?.videoUrl || movie.videoUrl;
+  const baseVideoUrl = isOfflineLocalBlob
+    ? rawBaseVideoUrl
+    : getOptimizedVideoUrl(rawBaseVideoUrl, videoQuality, isLowNetwork);
   const youtubeEmbedUrl = getYouTubeEmbedUrl(movie.trailerUrl);
   const youtubeAutoplayEmbedUrl = getYouTubeEmbedUrl(movie.trailerUrl, { autoplay: true });
   const effectiveVideoUrl = isTrailerMode && !youtubeEmbedUrl ? movie.trailerUrl || baseVideoUrl : baseVideoUrl;
@@ -844,7 +854,7 @@ export function MovieDetailModal({
               ref={videoRef}
               key={`${effectiveVideoUrl}-${isTrailerMode ? 'trailer' : 'full'}`}
               src={effectiveVideoUrl}
-              poster={movie.backdropUrl || movie.posterUrl}
+              poster={getOptimizedPosterUrl(movie.backdropUrl || movie.posterUrl, 720, isLowNetwork)}
               controls
               playsInline
               autoPlay={isTrailerMode}

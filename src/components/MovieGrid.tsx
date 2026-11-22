@@ -12,6 +12,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { getOptimizedPosterUrl } from '../services/cloudinary';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { Movie, MovieGenre, WatchProgressEntry } from '../types/cinema';
 import { formatFileSize, formatPlaybackTime } from '../utils/format';
@@ -79,7 +80,7 @@ function MoviePosterImage({ posterUrl, title }: { posterUrl: string; title: stri
 
   return (
     <img
-      src={posterUrl}
+      src={getOptimizedPosterUrl(posterUrl, 420)}
       alt={`${title} poster`}
       loading="lazy"
       decoding="async"

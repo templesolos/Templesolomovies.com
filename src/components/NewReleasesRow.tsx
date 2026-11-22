@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from 'react';
 import { ArrowRight, Bookmark, Download, Film, Play, Sparkles, Star } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { getOptimizedPosterUrl } from '../services/cloudinary';
 import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { Movie } from '../types/cinema';
@@ -37,7 +38,7 @@ function NewReleasePoster({ posterUrl, title }: { posterUrl: string; title: stri
 
   return (
     <img
-      src={resolvedSrc}
+      src={getOptimizedPosterUrl(resolvedSrc, 360)}
       alt={`${title} poster`}
       loading="lazy"
       decoding="async"
@@ -79,7 +80,7 @@ export const NewReleasesRow = memo(function NewReleasesRow({
     <section
       id="new-releases"
       aria-labelledby="new-releases-heading"
-      className="perf-section border-b border-[#27272A]/80 bg-[#0A0A0C]"
+      className="perf-section perf-row border-b border-[#27272A]/80 bg-[#0A0A0C]"
     >
       <div className="mx-auto max-w-[1440px] px-4 py-7 sm:px-6 lg:px-8">
         <div className="flex items-end justify-between gap-4 mb-5">

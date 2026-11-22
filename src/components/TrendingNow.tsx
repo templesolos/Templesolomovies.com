@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from 'react';
 import { Download, Film, Play, TrendingUp } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { getOptimizedPosterUrl } from '../services/cloudinary';
 import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
 import type { Movie } from '../types/cinema';
 
@@ -32,7 +33,7 @@ function TrendingPoster({ posterUrl, title }: { posterUrl: string; title: string
 
   return (
     <img
-      src={resolvedSrc}
+      src={getOptimizedPosterUrl(resolvedSrc, 360)}
       alt={`${title} poster`}
       loading="lazy"
       decoding="async"
@@ -66,7 +67,7 @@ export const TrendingNow = memo(function TrendingNow({ movies, onDownload, onSel
     <section
       id="trending-now"
       aria-labelledby="trending-heading"
-      className="perf-section border-b border-[#27272A] bg-[#09090B]"
+      className="perf-section perf-row border-b border-[#27272A] bg-[#09090B]"
     >
       <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 lg:px-8">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-6">

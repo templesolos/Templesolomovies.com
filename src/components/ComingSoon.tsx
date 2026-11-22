@@ -52,7 +52,7 @@ const GENRE_OPTIONS: MovieGenre[] = [
   'Horror',
 ];
 
-const QUALITY_OPTIONS: MovieQuality[] = ['4K UHD', '1080p HD', '720p HD'];
+const QUALITY_OPTIONS: MovieQuality[] = ['4K UHD', '1080p HD', '720p HD', '480p HD', '360p HD'];
 
 function formatReleaseDate(dateStr: string): string {
   const parsed = new Date(`${dateStr}T00:00:00`);

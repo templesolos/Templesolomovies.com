@@ -10,6 +10,7 @@ import {
   Tv,
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { getOptimizedPosterUrl } from '../services/cloudinary';
 import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
 import type { Movie } from '../types/cinema';
 
@@ -116,15 +117,17 @@ export const HeroSpotlight = memo(function HeroSpotlight({
     };
   }, [slides.length, isPaused, isInViewport]);
 
-  // Preload next slide image only while hero is visible
+  // Preload next slide image only while hero is visible and not on cellular Save-Data
   useEffect(() => {
     if (slides.length <= 1 || !isInViewport) return;
+    const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (conn?.saveData) return;
     const nextMovie = slides[(safeIndex + 1) % slides.length];
     const nextSrc = nextMovie?.backdropUrl || nextMovie?.posterUrl;
     if (!nextSrc) return;
     const img = new Image();
     img.referrerPolicy = 'no-referrer';
-    img.src = nextSrc;
+    img.src = getOptimizedPosterUrl(nextSrc, 960);
   }, [slides, safeIndex, isInViewport]);
 
   const goPrev = () => {
@@ -162,10 +165,14 @@ export const HeroSpotlight = memo(function HeroSpotlight({
     }
   };
 
-  const primaryHeroImage = currentMovie?.backdropUrl || currentMovie?.posterUrl || '';
+  const primaryHeroImage = getOptimizedPosterUrl(
+    currentMovie?.backdropUrl || currentMovie?.posterUrl || '',
+    960
+  );
   const hasPrimaryError = currentMovie ? Boolean(failedImages[currentMovie.id]) : false;
   const fallbackHeroImage = currentMovie
-    ? resolveStaticPosterAsset(primaryHeroImage, currentMovie.title) || getFallbackPosterByKey(currentMovie.title)
+    ? resolveStaticPosterAsset(currentMovie?.backdropUrl || currentMovie?.posterUrl || '', currentMovie.title) ||
+      getFallbackPosterByKey(currentMovie.title)
     : '';
   const heroImage =
     hasPrimaryError && fallbackHeroImage && fallbackHeroImage !== primaryHeroImage

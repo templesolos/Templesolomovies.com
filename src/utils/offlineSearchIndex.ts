@@ -62,6 +62,10 @@ export interface OfflineIndexedDoc {
   mimeType: string;
   downloads: number;
   featured: boolean;
+  isSeeded?: boolean;
+  mediaKind?: 'video' | 'music';
+  artist?: string;
+  musicGenre?: string;
   uploader: string;
   imdbRating: number;
   ageRating?: string;
@@ -127,6 +131,10 @@ function toIndexedDoc(movie: Movie): OfflineIndexedDoc {
     mimeType: movie.mimeType || 'video/mp4',
     downloads: Number(movie.downloads) || 0,
     featured: Boolean(movie.featured),
+    isSeeded: movie.isSeeded,
+    mediaKind: movie.mediaKind,
+    artist: movie.artist,
+    musicGenre: movie.musicGenre,
     uploader: movie.uploader || 'TempleSolo',
     imdbRating: Number(movie.imdbRating) || 7.8,
     ageRating: movie.ageRating,
@@ -147,12 +155,15 @@ export function buildAndSaveOfflineSearchIndex(movies: Movie[]): OfflineSearchIn
 
     const searchableText = [
       doc.title,
+      doc.artist || '',
+      doc.musicGenre || '',
       doc.director,
       doc.genre,
       ...(doc.genres || []),
       doc.language || '',
       doc.category,
       doc.country,
+      doc.uploader,
       String(doc.year),
       doc.quality,
       doc.synopsis,
@@ -286,6 +297,10 @@ export function hydrateMoviesFromOfflineIndex(): Movie[] {
       mimeType: doc.mimeType,
       downloads: doc.downloads,
       featured: doc.featured,
+      isSeeded: doc.isSeeded,
+      mediaKind: doc.mediaKind,
+      artist: doc.artist,
+      musicGenre: doc.musicGenre,
       createdAt: doc.createdAt,
     })
   );
@@ -339,8 +354,8 @@ export function searchOfflineIndex(
         const doc = storedIndex.docs[id];
         if (!doc) continue;
         const normTitle = normalizeText(doc.title);
-        const normDirector = normalizeText(doc.director);
-        const normGenre = normalizeText(`${doc.genre} ${doc.category} ${doc.country}`);
+        const normDirector = normalizeText(`${doc.director} ${doc.artist || ''} ${doc.uploader}`);
+        const normGenre = normalizeText(`${doc.genre} ${doc.musicGenre || ''} ${doc.category} ${doc.country}`);
         const normSynopsis = normalizeText(doc.synopsis);
 
         // Verify full substring match when a term > 8 chars
@@ -370,7 +385,7 @@ export function searchOfflineIndex(
     const normalizedQuery = normalizeText(cleanQuery);
     for (const m of liveMovies) {
       const haystack = normalizeText(
-        `${m.title} ${m.director} ${m.genre} ${m.category || ''} ${m.country || ''} ${m.year} ${m.synopsis}`
+        `${m.title} ${m.artist || ''} ${m.musicGenre || ''} ${m.director} ${m.genre} ${m.category || ''} ${m.country || ''} ${m.uploader} ${m.year} ${m.synopsis}`
       );
       const allMatch =
         terms.length > 0
@@ -399,7 +414,7 @@ export function searchOfflineIndex(
 
 const KNOWN_GENRES: MovieGenre[] = ALL_GENRE_NAMES;
 
-const KNOWN_QUALITIES: MovieQuality[] = ['4K UHD', '1080p HD', '720p HD'];
+const KNOWN_QUALITIES: MovieQuality[] = ['4K UHD', '1080p HD', '720p HD', '480p HD', '360p HD'];
 
 function matchesGenreFilter(movie: Movie, genre: 'All' | MovieGenre): boolean {
   return movieHasGenre(movie, genre);

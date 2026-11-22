@@ -78,7 +78,7 @@ export const ContinueWatchingRow = memo(function ContinueWatchingRow({
     <section
       id="continue-watching"
       aria-label={t('continueWatchingTitle')}
-      className="perf-section border-b border-[#27272A]/80 bg-[#09090B]"
+      className="perf-section perf-row border-b border-[#27272A]/80 bg-[#09090B]"
     >
       <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
         <div className="flex items-end justify-between gap-4 mb-4">

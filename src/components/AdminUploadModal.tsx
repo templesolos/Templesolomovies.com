@@ -7,6 +7,9 @@ import {
   Image as ImageIcon,
   Layers,
   Link as LinkIcon,
+  Music2,
+  Pause,
+  Play,
   ShieldCheck,
   Smartphone,
   Trash2,
@@ -15,7 +18,16 @@ import {
   X,
 } from 'lucide-react';
 import {
+  isAudioMediaFile,
+  TEMPLE_MUSIC_SUBGENRES,
+} from '../constants/musicGenres';
+import {
+  clearCloudinaryResumeState,
   clearLocalCloudinaryConfig,
+  CLOUDINARY_FREE_VIDEO_LIMIT_BYTES,
+  CloudinaryFileTooLargeError,
+  CloudinaryStorageRejectedError,
+  CloudinaryUploadPausedError,
   compressPosterIfNeeded,
   getCloudinaryConfig,
   resolveApiUrl,
@@ -28,6 +40,20 @@ import { useAuth } from '../contexts/AuthContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { HomeCategoryChip, Movie, MovieGenre, MovieQuality } from '../types/cinema';
 import { formatDurationSeconds, formatFileSize } from '../utils/format';
+import {
+  discardSavedVaultUpload,
+  formatUploadTelemetry,
+  readVaultResumeState,
+  StaticHostUploadError,
+  uploadMovieToVaultServer,
+  UploadPausedError,
+} from '../utils/vaultUpload';
+import {
+  compressVideoInBrowser,
+  isBrowserVideoCompressionSupported,
+  type VideoCompressionPreset,
+} from '../utils/videoCompressor';
+import { VideoCompressPanel } from './VideoCompressPanel';
 
 export interface AdminMovieUpdatePayload {
   title: string;
@@ -59,6 +85,7 @@ const GENRES: MovieGenre[] = [
   'Nollywood',
   'Sci-Fi',
   'Music',
+  'Temple Music',
   'Drama',
   'Thriller',
   'Comedy',
@@ -99,7 +126,10 @@ export function AdminUploadModal({
   const [activeTab, setActiveTab] = useState<AdminTab>('upload');
 
   // Upload form fields
+  const [uploadMediaKind, setUploadMediaKind] = useState<'video' | 'music'>('video');
   const [title, setTitle] = useState('');
+  const [artist, setArtist] = useState('');
+  const [musicSubGenre, setMusicSubGenre] = useState<string>('Afrobeats');
   const [description, setDescription] = useState('');
   const [year, setYear] = useState(String(new Date().getFullYear()));
   const [genre, setGenre] = useState<MovieGenre>('Action');
@@ -114,14 +144,22 @@ export function AdminUploadModal({
   const [posterPreviewUrl, setPosterPreviewUrl] = useState('');
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState('');
+  const [videoDurationSec, setVideoDurationSec] = useState(0);
 
   // Upload state & per-file XHR progress
   const [isUploading, setIsUploading] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const [hasSavedResume, setHasSavedResume] = useState(false);
+  const [isQuickCompressing, setIsQuickCompressing] = useState(false);
+  const [quickCompressPct, setQuickCompressPct] = useState(0);
   const [posterProgress, setPosterProgress] = useState(0);
   const [videoProgress, setVideoProgress] = useState(0);
   const [uploadStatusNote, setUploadStatusNote] = useState('');
+  const [uploadSpeedText, setUploadSpeedText] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const pauseControllerRef = useRef<AbortController | null>(null);
+  const compressAbortRef = useRef<AbortController | null>(null);
 
   const posterInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
@@ -197,6 +235,21 @@ export function AdminUploadModal({
     setPosterProgress(0);
   };
 
+  const isAudioSelected = videoFile
+    ? isAudioMediaFile(videoFile.type, videoFile.name)
+    : false;
+
+  const handleSelectUploadMediaKind = (kind: 'video' | 'music') => {
+    setUploadMediaKind(kind);
+    if (kind === 'music') {
+      setCategory('Music');
+      setGenre('Temple Music');
+    } else {
+      if (category === 'Music') setCategory('Movies');
+      if (genre === 'Temple Music' || genre === 'Music') setGenre('Action');
+    }
+  };
+
   const handleSelectVideo = (file: File | undefined) => {
     if (!file) return;
     const err = validateVideoFile(file);
@@ -204,12 +257,22 @@ export function AdminUploadModal({
       setFormError(err);
       return;
     }
+    const detectedAudio = isAudioMediaFile(file.type, file.name);
+    if (detectedAudio && uploadMediaKind !== 'music') {
+      setUploadMediaKind('music');
+      setCategory('Music');
+      setGenre('Temple Music');
+    }
+
     setFormError(null);
     if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
     const objUrl = URL.createObjectURL(file);
     setVideoFile(file);
     setVideoPreviewUrl(objUrl);
     setVideoProgress(0);
+    setIsPaused(false);
+    setHasSavedResume(Boolean(readVaultResumeState(file)));
+    setVideoDurationSec(0);
 
     if (!title.trim()) {
       const cleanName = file.name
@@ -219,20 +282,43 @@ export function AdminUploadModal({
       setTitle(cleanName);
     }
 
-    const probe = document.createElement('video');
+    const probe = document.createElement(detectedAudio ? 'audio' : 'video');
     probe.preload = 'metadata';
     probe.src = objUrl;
     probe.onloadedmetadata = () => {
       if (probe.duration && Number.isFinite(probe.duration)) {
+        setVideoDurationSec(probe.duration);
         setRuntime((prev) => prev || formatDurationSeconds(probe.duration));
       }
     };
+
+    if (file.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES) {
+      setUploadTarget('server');
+      setUploadStatusNote(
+        `${formatFileSize(file.size)} is over 100 MB — automatically directed to Temple Vault Server (up to 2 GB, pause & resume supported).`
+      );
+      void fetch(resolveApiUrl('/api/health'))
+        .then(async (res) => {
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (res.ok && ct.includes('application/json')) {
+            onNotify(
+              `${formatFileSize(file.size)} is over 100 MB — automatically routed to Temple Vault Server.`
+            );
+          }
+        })
+        .catch(() => {
+          // Static host notice appears only if upload itself hits StaticHostUploadError
+        });
+    }
   };
 
   const resetUploadForm = () => {
     if (posterPreviewUrl) URL.revokeObjectURL(posterPreviewUrl);
     if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
+    setUploadMediaKind('video');
     setTitle('');
+    setArtist('');
+    setMusicSubGenre('Afrobeats');
     setDescription('');
     setYear(String(new Date().getFullYear()));
     setGenre('Action');
@@ -245,15 +331,87 @@ export function AdminUploadModal({
     setPosterPreviewUrl('');
     setVideoFile(null);
     setVideoPreviewUrl('');
+    setVideoDurationSec(0);
     setPosterProgress(0);
     setVideoProgress(0);
+    setIsPaused(false);
+    setHasSavedResume(false);
+    setUploadStatusNote('');
+    setUploadSpeedText('');
     setFormError(null);
+  };
+
+  const handlePauseUpload = () => {
+    pauseControllerRef.current?.abort();
+    setIsPaused(true);
+    setHasSavedResume(true);
+    setIsUploading(false);
+    setUploadSpeedText('');
+    setUploadStatusNote('Upload paused — saved progress ready to resume anytime.');
   };
 
   const handleCancelUpload = () => {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    pauseControllerRef.current = null;
+    compressAbortRef.current?.abort();
+    compressAbortRef.current = null;
     setIsUploading(false);
+    setIsPaused(false);
+    setIsQuickCompressing(false);
+    setQuickCompressPct(0);
+    setHasSavedResume(false);
+    setPosterProgress(0);
+    setVideoProgress(0);
+    setUploadSpeedText('');
+    setUploadStatusNote('');
+    if (videoFile) {
+      clearCloudinaryResumeState(videoFile);
+      void getIdToken()
+        .then((token) => discardSavedVaultUpload(videoFile, token))
+        .catch(() => {});
+    }
+  };
+
+  const handleQuickCompressAndReupload = async (preset: VideoCompressionPreset) => {
+    if (!videoFile || isQuickCompressing) return;
+    handleCancelUpload();
+    setFormError(null);
+    setIsQuickCompressing(true);
+    setQuickCompressPct(0);
+    setUploadStatusNote(`Compressing video (${preset}) for faster upload...`);
+
+    const compController = new AbortController();
+    compressAbortRef.current = compController;
+
+    try {
+      const result = await compressVideoInBrowser({
+        file: videoFile,
+        preset,
+        signal: compController.signal,
+        onProgress: (pct) => setQuickCompressPct(pct),
+        onStatus: (msg) => setUploadStatusNote(msg),
+      });
+      const recQuality: MovieQuality =
+        result.height <= 360 ? '360p HD' : result.height <= 480 ? '480p HD' : '720p HD';
+      if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
+      setVideoFile(result.file);
+      setVideoPreviewUrl(URL.createObjectURL(result.file));
+      setQuality(recQuality);
+      setIsQuickCompressing(false);
+      compressAbortRef.current = null;
+      onNotify(
+        `Compressed ${formatFileSize(videoFile.size)} → ${formatFileSize(result.compressedSizeBytes)} (${recQuality}) — restarting fast upload!`
+      );
+      void startAdminUpload(result.file, recQuality);
+    } catch (err) {
+      setIsQuickCompressing(false);
+      compressAbortRef.current = null;
+      setUploadStatusNote('');
+      if (!compController.signal.aborted) {
+        setFormError(err instanceof Error ? err.message : 'Could not compress video.');
+      }
+    }
   };
 
   const handleSaveCloudSettings = () => {
@@ -288,325 +446,86 @@ export function AdminUploadModal({
     parsedYear: number;
     cleanRuntime: string;
     cleanTrailer: string;
+    activeQuality: MovieQuality;
     video: File;
     poster: File | null;
     signal: AbortSignal;
+    pauseSignal?: AbortSignal;
   }): Promise<Movie> => {
     const token = await getIdToken();
     if (!token) {
       throw new Error('Administrator sign-in required for Temple Vault Server uploads.');
     }
 
-    const DEFAULT_CHUNK = 512 * 1024;
-    const FALLBACK_CHUNK = 256 * 1024;
     const preparedPoster = params.poster
-      ? await compressPosterIfNeeded(params.poster, 380 * 1024, true)
+      ? await compressPosterIfNeeded(params.poster, 280 * 1024, true)
       : null;
 
-    class ServerHttpError extends Error {
-      status: number;
-      constructor(status: number, message: string) {
-        super(message);
-        this.status = status;
-      }
-    }
-
-    const appendFields = (fd: FormData) => {
-      fd.append('title', params.cleanTitle);
-      fd.append('genre', genre);
-      fd.append('category', category);
-      fd.append('ageRating', ageRating);
-      fd.append('year', String(params.parsedYear));
-      fd.append('duration', params.cleanRuntime);
-      fd.append('quality', quality);
-      fd.append('uploader', defaultUploader || 'TempleSolo Admin');
-      fd.append('synopsis', params.cleanDescription);
-      if (params.cleanTrailer) fd.append('trailerUrl', params.cleanTrailer);
-    };
-
-    const isStaticSpaResponse = (status: number, contentType: string, bodyText: string) => {
-      if (!contentType.includes('text/html')) {
-        return status === 404 || status === 405;
-      }
-      if (status === 413 || status >= 500) return false;
-      return status === 200 || status === 404 || status === 405 || bodyText.includes('<div id="root">');
-    };
-
-    const sendXhr = <T,>(
-      endpointPath: string,
-      fd: FormData,
-      bearer: string,
-      onProg?: (l: number, tot: number) => void
-    ) =>
-      new Promise<T>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        let done = false;
-        const onAb = () => {
-          try {
-            xhr.abort();
-          } catch {
-            // ignore
-          }
-          if (!done) {
-            done = true;
-            reject(new Error('Upload cancelled.'));
-          }
-        };
-        if (params.signal.aborted) {
-          onAb();
-          return;
+    const movie = await uploadMovieToVaultServer({
+      videoFile: params.video,
+      posterFile: preparedPoster,
+      appendMetadata: (fd) => {
+        const isMusicMode = uploadMediaKind === 'music';
+        fd.append('title', params.cleanTitle);
+        fd.append('genre', isMusicMode ? 'Temple Music' : genre);
+        fd.append('category', isMusicMode ? 'Music' : category);
+        fd.append('mediaKind', isMusicMode ? 'music' : 'video');
+        if (isMusicMode) {
+          if (artist.trim()) fd.append('artist', artist.trim());
+          if (musicSubGenre.trim()) fd.append('musicGenre', musicSubGenre.trim());
+          fd.append('director', artist.trim() || defaultUploader || 'TempleSolo');
         }
-        params.signal.addEventListener('abort', onAb, { once: true });
-        xhr.open('POST', resolveApiUrl(endpointPath), true);
-        xhr.timeout = 120_000;
-        xhr.setRequestHeader('Authorization', `Bearer ${bearer}`);
-        xhr.upload.onprogress = (ev) => {
-          if (ev.lengthComputable && onProg) onProg(ev.loaded, ev.total);
-        };
-        xhr.onload = () => {
-          if (done) return;
-          done = true;
-          params.signal.removeEventListener('abort', onAb);
-          const ct = (xhr.getResponseHeader('content-type') || '').toLowerCase();
-          const rawText = xhr.responseText || '';
-          if (!ct.includes('application/json')) {
-            if (isStaticSpaResponse(xhr.status, ct, rawText)) {
-              reject(
-                new ServerHttpError(
-                  xhr.status,
-                  'This site host has no active Node upload server at /api/movies. Switch to Cloudinary Direct above and enter your Cloud Name + Unsigned Preset.'
-                )
-              );
-              return;
-            }
-            const snippet = rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
-            reject(
-              new ServerHttpError(
-                xhr.status || 500,
-                snippet
-                  ? `Server error (HTTP ${xhr.status}): ${snippet}`
-                  : `Upload server returned HTTP ${xhr.status || 500}.`
-              )
-            );
-            return;
-          }
-          try {
-            const parsed = JSON.parse(rawText || '{}') as T & { error?: string };
-            if (xhr.status >= 200 && xhr.status < 300) {
-              resolve(parsed);
-            } else {
-              reject(
-                new ServerHttpError(
-                  xhr.status,
-                  parsed.error || `Server upload failed (HTTP ${xhr.status}).`
-                )
-              );
-            }
-          } catch {
-            reject(new ServerHttpError(xhr.status, `Invalid server JSON response (HTTP ${xhr.status}).`));
-          }
-        };
-        xhr.onerror = () => {
-          if (!done) {
-            done = true;
-            params.signal.removeEventListener('abort', onAb);
-            reject(new Error('Network error reaching upload server. Check your connection and retry.'));
-          }
-        };
-        xhr.ontimeout = () => {
-          if (!done) {
-            done = true;
-            params.signal.removeEventListener('abort', onAb);
-            reject(new Error('Upload request timed out (120s). Please retry.'));
-          }
-        };
-        xhr.send(fd);
-      });
+        fd.append('ageRating', ageRating);
+        fd.append('year', String(params.parsedYear));
+        fd.append('duration', params.cleanRuntime);
+        fd.append('quality', params.activeQuality);
+        fd.append('uploader', defaultUploader || 'TempleSolo Admin');
+        fd.append('synopsis', params.cleanDescription);
+        if (params.cleanTrailer) fd.append('trailerUrl', params.cleanTrailer);
+      },
+      initialToken: token,
+      refreshToken: () => getIdToken(true),
+      signal: params.signal,
+      pauseSignal: params.pauseSignal,
+      onProgress: (pct) => setVideoProgress(pct),
+      onStatus: (note) => setUploadStatusNote(note),
+      onStats: (stats) => setUploadSpeedText(formatUploadTelemetry(stats)),
+    });
 
-    const runChunked = async (chunkSize: number): Promise<Movie> => {
-      const totalChunks = Math.ceil(params.video.size / chunkSize);
-      setUploadStatusNote(`Starting chunked transfer (${totalChunks} parts)...`);
-      const initRes = await fetch(resolveApiUrl('/api/movies/chunked/init'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        signal: params.signal,
-        body: JSON.stringify({
-          fileName: params.video.name,
-          mimeType: params.video.type || 'video/mp4',
-          fileSizeBytes: params.video.size,
-          totalChunks,
-        }),
-      });
-      const initCt = (initRes.headers.get('content-type') || '').toLowerCase();
-      const initRaw = await initRes.text();
-      if (!initCt.includes('application/json')) {
-        if (isStaticSpaResponse(initRes.status, initCt, initRaw)) {
-          throw new Error(
-            'This host is serving static files only (no Node upload backend). Select Cloudinary Direct above and enter your Cloud Name + Unsigned Upload Preset.'
-          );
-        }
-        throw new ServerHttpError(
-          initRes.status,
-          `Could not initialize chunked upload (HTTP ${initRes.status}).`
-        );
-      }
-      const initJson = JSON.parse(initRaw || '{}') as { uploadId?: string; error?: string };
-      if (!initRes.ok || !initJson.uploadId) {
-        throw new ServerHttpError(
-          initRes.status,
-          initJson.error || `Could not start chunked upload (HTTP ${initRes.status}).`
-        );
-      }
-      const uploadId = initJson.uploadId;
-
-      try {
-        const partBytes = new Array<number>(totalChunks).fill(0);
-        let doneChunks = 0;
-        let nextIdx = 0;
-        let bearerToken = token;
-
-        const updateProgress = () => {
-          const loaded = partBytes.reduce((sum, b) => sum + b, 0);
-          const frac = params.video.size > 0 ? loaded / params.video.size : 0;
-          setVideoProgress(Math.min(95, Math.round(frac * 95)));
-        };
-
-        const worker = async () => {
-          while (true) {
-            if (params.signal.aborted) throw new Error('Upload cancelled.');
-            const i = nextIdx;
-            if (i >= totalChunks) return;
-            nextIdx += 1;
-
-            const chunkBlob = params.video.slice(
-              i * chunkSize,
-              Math.min(params.video.size, (i + 1) * chunkSize)
-            );
-
-            let uploaded = false;
-            let lastErr: Error | null = null;
-            for (let attempt = 1; attempt <= 3; attempt += 1) {
-              try {
-                if (attempt > 1) {
-                  setUploadStatusNote(`Retrying chunk ${i + 1} of ${totalChunks} (attempt ${attempt})...`);
-                }
-                const fd = new FormData();
-                fd.append('chunkIndex', String(i));
-                fd.append('chunk', chunkBlob, `${params.video.name}.part${i}`);
-                await sendXhr<{ received: boolean }>(
-                  `/api/movies/chunked/${encodeURIComponent(uploadId)}/part?chunkIndex=${i}`,
-                  fd,
-                  bearerToken,
-                  (l) => {
-                    partBytes[i] = Math.min(chunkBlob.size, l);
-                    updateProgress();
-                  }
-                );
-                partBytes[i] = chunkBlob.size;
-                doneChunks += 1;
-                setUploadStatusNote(`Uploading (${doneChunks}/${totalChunks} chunks)...`);
-                updateProgress();
-                uploaded = true;
-                break;
-              } catch (err) {
-                if (params.signal.aborted) throw err;
-                if (err instanceof ServerHttpError && err.status === 413 && chunkSize > FALLBACK_CHUNK) {
-                  throw err;
-                }
-                if (err instanceof ServerHttpError && err.status === 401) {
-                  const refreshed = await getIdToken(true);
-                  if (refreshed) bearerToken = refreshed;
-                }
-                partBytes[i] = 0;
-                lastErr = err instanceof Error ? err : new Error('Chunk upload failed.');
-                await new Promise((r) => setTimeout(r, 500 * attempt));
-              }
-            }
-            if (!uploaded) {
-              throw lastErr || new Error(`Failed uploading chunk ${i + 1} of ${totalChunks}.`);
-            }
-          }
-        };
-
-        const concurrency = Math.min(3, totalChunks);
-        await Promise.all(Array.from({ length: concurrency }, () => worker()));
-
-        setUploadStatusNote('Finalizing movie on server...');
-        const completeFd = new FormData();
-        if (preparedPoster) completeFd.append('poster', preparedPoster);
-        appendFields(completeFd);
-        const finalToken = (await getIdToken(true)) || token;
-        const done = await sendXhr<{ movie: Movie }>(
-          `/api/movies/chunked/${encodeURIComponent(uploadId)}/complete`,
-          completeFd,
-          finalToken
-        );
-        setPosterProgress(100);
-        setVideoProgress(100);
-        return done.movie;
-      } catch (err) {
-        void fetch(resolveApiUrl(`/api/movies/chunked/${encodeURIComponent(uploadId)}/abort`), {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-        }).catch(() => {});
-        throw err;
-      }
-    };
-
-    if (params.video.size <= DEFAULT_CHUNK) {
-      try {
-        setUploadStatusNote('Uploading movie to Temple Vault Server...');
-        const fd = new FormData();
-        fd.append('video', params.video);
-        if (preparedPoster) fd.append('poster', preparedPoster);
-        appendFields(fd);
-        const res = await sendXhr<{ movie: Movie }>('/api/movies', fd, token, (l, tot) => {
-          if (tot > 0) setVideoProgress(Math.min(99, Math.round((l / tot) * 100)));
-        });
-        setPosterProgress(100);
-        setVideoProgress(100);
-        return res.movie;
-      } catch (err) {
-        if (err instanceof ServerHttpError && err.status === 413) {
-          return runChunked(FALLBACK_CHUNK);
-        }
-        throw err;
-      }
-    }
-
-    try {
-      return await runChunked(DEFAULT_CHUNK);
-    } catch (err) {
-      if (err instanceof ServerHttpError && err.status === 413) {
-        setVideoProgress(0);
-        setUploadStatusNote('Proxy rejected 512 KB chunk — retrying with 256 KB chunks...');
-        return runChunked(FALLBACK_CHUNK);
-      }
-      throw err;
-    }
+    setPosterProgress(100);
+    setVideoProgress(100);
+    return movie;
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const startAdminUpload = async (overrideVideo?: File, overrideQuality?: MovieQuality) => {
     setFormError(null);
+    const activeVideo = overrideVideo || videoFile;
+    const activeQuality = overrideQuality || quality;
+    const isMusicMode = uploadMediaKind === 'music';
 
     const cleanTitle = title.trim();
     if (!cleanTitle) {
-      setFormError('Please enter a movie title.');
+      setFormError(isMusicMode ? 'Please enter a song title.' : 'Please enter a movie title.');
       return;
     }
 
-    if (uploadTarget === 'cloudinary' && !cloudinaryConfig.isConfigured) {
+    const isOverCloudinaryFreeLimit = activeVideo
+      ? activeVideo.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES
+      : false;
+    const useVaultServer = uploadTarget === 'server' || isOverCloudinaryFreeLimit;
+
+    if (isOverCloudinaryFreeLimit && uploadTarget !== 'server') {
+      setUploadTarget('server');
+    }
+
+    if (!useVaultServer && !cloudinaryConfig.isConfigured) {
       setFormError(
         'Enter your public Cloudinary Cloud Name & Unsigned Upload Preset above and click Save Preset, or switch to Temple Vault Server.'
       );
       return;
     }
 
-    if (uploadTarget === 'cloudinary' && !posterFile) {
+    if (!useVaultServer && !posterFile && !isMusicMode) {
       setFormError('Please select a poster image (JPG, PNG, or WEBP, max 10 MB).');
       return;
     }
@@ -618,21 +537,27 @@ export function AdminUploadModal({
       }
     }
 
-    if (!videoFile) {
-      setFormError('Please select a video file (MP4, WEBM, MKV, or MOV, up to 2 GB).');
+    if (!activeVideo) {
+      setFormError(
+        isMusicMode
+          ? 'Please select a song or music video file (MP3, M4A, WAV, FLAC, OGG, or MP4).'
+          : 'Please select a video file (MP4, WEBM, MKV, or MOV, up to 2 GB).'
+      );
       return;
     }
-    const videoValidationError = validateVideoFile(videoFile);
+    const videoValidationError = validateVideoFile(activeVideo);
     if (videoValidationError) {
       setFormError(videoValidationError);
       return;
     }
 
     const parsedYear = Math.min(2035, Math.max(1900, Number(year) || new Date().getFullYear()));
-    const cleanRuntime = runtime.trim() || '1h 45m';
+    const cleanRuntime = runtime.trim() || (isMusicMode ? '3m 30s' : '1h 45m');
     const cleanDescription =
       description.trim() ||
-      `${cleanTitle} (${parsedYear}) — uploaded to Temple Cinema vault.`;
+      (isMusicMode
+        ? `${cleanTitle} by ${artist.trim() || defaultUploader || 'TempleSolo'} — uploaded to Temple Music.`
+        : `${cleanTitle} (${parsedYear}) — uploaded to Temple Cinema vault.`);
     const cleanTrailer = trailerUrl.trim();
     if (cleanTrailer && !/^https?:\/\//i.test(cleanTrailer)) {
       setFormError('Trailer URL must start with http:// or https://.');
@@ -640,44 +565,147 @@ export function AdminUploadModal({
     }
 
     const controller = new AbortController();
+    const pauseController = new AbortController();
     abortControllerRef.current = controller;
+    pauseControllerRef.current = pauseController;
+
+    const resuming = !overrideVideo && (isPaused || hasSavedResume);
     setIsUploading(true);
-    setPosterProgress(0);
-    setVideoProgress(0);
-    setUploadStatusNote('');
+    setIsPaused(false);
+    if (!resuming) {
+      setPosterProgress(0);
+      setVideoProgress(0);
+    }
+    setUploadStatusNote(resuming ? 'Resuming upload from saved parts...' : '');
+    setUploadSpeedText('');
 
     try {
-      if (uploadTarget === 'server') {
-        const uploadedMovie = await uploadViaVaultServer({
-          cleanTitle,
-          cleanDescription,
-          parsedYear,
-          cleanRuntime,
-          cleanTrailer,
-          video: videoFile,
-          poster: posterFile,
-          signal: controller.signal,
-        });
-        onCreateMovie(uploadedMovie);
-        onNotify(`"${uploadedMovie.title}" uploaded and published to Home, Trending, and Search!`);
-        resetUploadForm();
-        setActiveTab('manage');
-        return;
+      if (useVaultServer) {
+        if (isOverCloudinaryFreeLimit) {
+          setUploadStatusNote(
+            resuming
+              ? 'Resuming >100 MB upload on Temple Vault Server...'
+              : 'Over 100 MB detected — automatically uploading directly to Temple Vault Server...'
+          );
+        }
+        try {
+          const uploadedMovie = await uploadViaVaultServer({
+            cleanTitle,
+            cleanDescription,
+            parsedYear,
+            cleanRuntime,
+            cleanTrailer,
+            activeQuality,
+            video: activeVideo,
+            poster: posterFile,
+            signal: controller.signal,
+            pauseSignal: pauseController.signal,
+          });
+          onCreateMovie(uploadedMovie);
+          onNotify(
+            isMusicMode
+              ? `"${uploadedMovie.title}" published to Temple Music!`
+              : `"${uploadedMovie.title}" uploaded and published to Home, Trending, and Search!`
+          );
+          resetUploadForm();
+          setActiveTab('manage');
+          return;
+        } catch (vaultErr) {
+          if (vaultErr instanceof StaticHostUploadError && isOverCloudinaryFreeLimit) {
+            throw new Error(
+              'Files over 100 MB are automatically directed to Temple Vault Server, but this static host has no backend configured. Use "Compress Movie (Fit < 95 MB)" below for fast browser compression or set VITE_API_BASE_URL.'
+            );
+          }
+          throw vaultErr;
+        }
       }
 
-      setUploadStatusNote('Uploading poster and video to Cloudinary...');
-      const [posterRes, videoRes] = await Promise.all([
-        uploadToCloudinaryUnsigned(posterFile!, {
-          folder: 'temple-cinema/posters',
-          onProgress: (pct) => setPosterProgress(pct),
-          signal: controller.signal,
-        }),
-        uploadToCloudinaryUnsigned(videoFile, {
-          folder: 'temple-cinema/videos',
-          onProgress: (pct) => setVideoProgress(pct),
-          signal: controller.signal,
-        }),
-      ]);
+      setUploadStatusNote(
+        resuming
+          ? 'Resuming upload to Cloudinary...'
+          : isMusicMode
+          ? 'Uploading Temple Music to Cloudinary...'
+          : 'Uploading poster and video to Cloudinary...'
+      );
+      const compressedPoster = posterFile
+        ? await compressPosterIfNeeded(posterFile, 280 * 1024, true)
+        : null;
+      let posterRes: { secure_url: string; public_id: string } | null = null;
+      let videoRes;
+      try {
+        [posterRes, videoRes] = await Promise.all([
+          compressedPoster
+            ? uploadToCloudinaryUnsigned(compressedPoster, {
+                folder: isMusicMode ? 'temple-cinema/music-covers' : 'temple-cinema/posters',
+                onProgress: (pct) => setPosterProgress(pct),
+                signal: controller.signal,
+                pauseSignal: pauseController.signal,
+              })
+            : Promise.resolve(null),
+          uploadToCloudinaryUnsigned(activeVideo, {
+            folder: isMusicMode ? 'temple-cinema/music' : 'temple-cinema/videos',
+            onProgress: (pct) => setVideoProgress(pct),
+            onStats: (stats) => setUploadSpeedText(formatUploadTelemetry(stats)),
+            signal: controller.signal,
+            pauseSignal: pauseController.signal,
+          }),
+        ]);
+      } catch (cloudErr) {
+        if (
+          cloudErr instanceof CloudinaryUploadPausedError ||
+          pauseController.signal.aborted
+        ) {
+          throw cloudErr;
+        }
+        if (
+          cloudErr instanceof CloudinaryStorageRejectedError &&
+          !controller.signal.aborted
+        ) {
+          const reasonLabel =
+            cloudErr instanceof CloudinaryFileTooLargeError
+              ? 'size limit'
+              : 'storage/quota limit';
+          setUploadTarget('server');
+          setPosterProgress(0);
+          setVideoProgress(0);
+          setUploadSpeedText('');
+          setUploadStatusNote(
+            `Cloudinary rejected (${reasonLabel}) — automatically uploading to Temple Vault Server...`
+          );
+          onNotify(
+            `Cloudinary rejected upload (${reasonLabel}) — automatically switched to Temple Vault Server.`
+          );
+          try {
+            const fallbackMovie = await uploadViaVaultServer({
+              cleanTitle,
+              cleanDescription,
+              parsedYear,
+              cleanRuntime,
+              cleanTrailer,
+              activeQuality,
+              video: activeVideo,
+              poster: posterFile,
+              signal: controller.signal,
+              pauseSignal: pauseController.signal,
+            });
+            onCreateMovie(fallbackMovie);
+            onNotify(
+              `"${fallbackMovie.title}" was automatically saved to Temple Vault Server after Cloudinary rejection!`
+            );
+            resetUploadForm();
+            setActiveTab('manage');
+            return;
+          } catch (fallbackErr) {
+            if (fallbackErr instanceof StaticHostUploadError) {
+              throw new Error(
+                `${cloudErr.message} Configure VITE_API_BASE_URL to enable automatic Temple Vault Server fallback on static hosts.`
+              );
+            }
+            throw fallbackErr;
+          }
+        }
+        throw cloudErr;
+      }
 
       const derivedRuntime =
         runtime.trim() ||
@@ -685,32 +713,39 @@ export function AdminUploadModal({
           ? formatDurationSeconds(videoRes.duration)
           : cleanRuntime);
 
+      const finalPosterUrl =
+        posterRes?.secure_url ||
+        (isMusicMode ? '/app-icon.jpg' : '/storage/posters/midnight_meridian_poster.jpg');
+
       const movieId = `movie-cld-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const newMovie: Movie = {
         id: movieId,
         title: cleanTitle,
-        genre,
-        category,
+        genre: isMusicMode ? 'Temple Music' : genre,
+        category: isMusicMode ? 'Music' : category,
+        mediaKind: isMusicMode ? 'music' : 'video',
+        ...(isMusicMode && artist.trim() ? { artist: artist.trim() } : {}),
+        ...(isMusicMode && musicSubGenre.trim() ? { musicGenre: musicSubGenre.trim() } : {}),
         year: parsedYear,
         duration: derivedRuntime,
-        quality,
-        director: defaultUploader || 'TempleSolo Admin',
+        quality: activeQuality,
+        director: (isMusicMode ? artist.trim() : '') || defaultUploader || 'TempleSolo Admin',
         uploader: defaultUploader || 'TempleSolo Admin',
         synopsis: cleanDescription,
         imdbRating: 8.2,
         ageRating,
-        posterUrl: posterRes.secure_url,
-        backdropUrl: posterRes.secure_url,
+        posterUrl: finalPosterUrl,
+        backdropUrl: finalPosterUrl,
         ...(cleanTrailer ? { trailerUrl: cleanTrailer } : {}),
         videoUrl: videoRes.secure_url,
-        fileName: videoFile.name || `${cleanTitle}.mp4`,
-        fileSizeBytes: videoRes.bytes || videoFile.size,
-        mimeType: videoFile.type || 'video/mp4',
+        fileName: activeVideo.name || `${cleanTitle}.${isMusicMode ? 'mp3' : 'mp4'}`,
+        fileSizeBytes: videoRes.bytes || activeVideo.size,
+        mimeType: activeVideo.type || (isMusicMode ? 'audio/mpeg' : 'video/mp4'),
         downloads: 0,
         featured: false,
         isSeeded: false,
         cloudinaryPublicId: videoRes.public_id,
-        posterPublicId: posterRes.public_id,
+        ...(posterRes?.public_id ? { posterPublicId: posterRes.public_id } : {}),
         videoPublicId: videoRes.public_id,
         cloudinaryUploaded: true,
         createdAt: new Date().toISOString(),
@@ -734,17 +769,48 @@ export function AdminUploadModal({
       }
 
       onCreateMovie(newMovie);
-      onNotify(`"${newMovie.title}" uploaded via Cloudinary and published to Home, Trending, and Search!`);
+      onNotify(
+        isMusicMode
+          ? `"${newMovie.title}" published to Temple Music!`
+          : `"${newMovie.title}" uploaded via Cloudinary and published to Home, Trending, and Search!`
+      );
       resetUploadForm();
       setActiveTab('manage');
     } catch (err) {
+      if (
+        err instanceof UploadPausedError ||
+        err instanceof CloudinaryUploadPausedError ||
+        pauseController.signal.aborted
+      ) {
+        setIsPaused(true);
+        setHasSavedResume(true);
+        setFormError(null);
+        setUploadStatusNote(
+          `Upload paused at ${videoProgress}% — parts saved. Tap Resume Upload anytime.`
+        );
+        return;
+      }
+      if (controller.signal.aborted) {
+        setFormError(null);
+        setUploadStatusNote('');
+        return;
+      }
       console.error('[AdminUploadModal] Upload failed:', err);
       setFormError(err instanceof Error ? err.message : 'Upload failed. Please try again.');
     } finally {
       setIsUploading(false);
-      setUploadStatusNote('');
+      setUploadSpeedText('');
+      if (!pauseController.signal.aborted) {
+        setUploadStatusNote('');
+      }
       abortControllerRef.current = null;
+      pauseControllerRef.current = null;
     }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void startAdminUpload();
   };
 
   const beginEdit = (movie: Movie) => {
@@ -914,12 +980,52 @@ export function AdminUploadModal({
           </button>
         </div>
 
-        {/* Tab 1: Upload Movie */}
+        {/* Tab 1: Upload Movie / Temple Music */}
         {activeTab === 'upload' && (
           <form
             onSubmit={handleSubmit}
             className="p-5 sm:p-6 space-y-5 max-h-[78vh] overflow-y-auto"
           >
+            {/* Upload Media Selection: Movie / Video vs Temple Music */}
+            <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-semibold text-[#FAFAFA]">Upload Type</span>
+                  <p className="text-[11px] text-[#71717A]">
+                    Select Temple Music to publish songs (MP3, M4A, WAV, FLAC) or music videos
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#27272A] bg-[#111114] p-1">
+                  <button
+                    type="button"
+                    disabled={isUploading}
+                    onClick={() => handleSelectUploadMediaKind('video')}
+                    className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      uploadMediaKind === 'video'
+                        ? 'bg-[#E6A93C] text-[#0A0A0C]'
+                        : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
+                    }`}
+                  >
+                    <Film className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Movie / Video</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isUploading}
+                    onClick={() => handleSelectUploadMediaKind('music')}
+                    className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      uploadMediaKind === 'music'
+                        ? 'bg-[#E6A93C] text-[#0A0A0C]'
+                        : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
+                    }`}
+                  >
+                    <Music2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Temple Music</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
             {/* Upload Destination Switcher + Optional Public Cloudinary Unsigned Preset */}
             <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1008,6 +1114,25 @@ export function AdminUploadModal({
                   )}
                 </div>
               )}
+
+              {videoFile &&
+                videoFile.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-100">
+                    <span>
+                      Selected file is <strong>{formatFileSize(videoFile.size)}</strong> (&gt;100 MB) — automatically directed to <strong>Temple Vault Server</strong> (up to 2 GB, pause &amp; resume anytime).
+                    </span>
+                    {uploadTarget !== 'server' && (
+                      <button
+                        type="button"
+                        disabled={isUploading}
+                        onClick={() => setUploadTarget('server')}
+                        className="min-h-[34px] rounded-md bg-[#E6A93C] px-2.5 py-1 text-[11px] font-bold text-[#0A0A0C] hover:bg-[#F5C563] whitespace-nowrap cursor-pointer"
+                      >
+                        Use Temple Vault Server
+                      </button>
+                    )}
+                  </div>
+                )}
             </div>
 
             {formError && (
@@ -1020,14 +1145,14 @@ export function AdminUploadModal({
               </div>
             )}
 
-            {/* Poster & Video Upload Pickers */}
+            {/* Poster & Media File Upload Pickers */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Poster Image Upload (JPG/PNG/WEBP, max 5 MB) */}
+              {/* Poster Image Upload */}
               <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#FAFAFA] flex items-center gap-1.5">
                     <ImageIcon className="h-4 w-4 text-[#E6A93C]" aria-hidden="true" />
-                    Poster Image
+                    {uploadMediaKind === 'music' ? 'Cover Art (Optional)' : 'Poster Image'}
                   </span>
                   <span className="font-mono text-[10px] text-[#71717A]">
                     JPG / PNG / WEBP · Max 10 MB
@@ -1068,7 +1193,9 @@ export function AdminUploadModal({
                     <div className="p-4 text-center">
                       <ImageIcon className="mx-auto h-6 w-6 text-[#E6A93C] mb-1.5" aria-hidden="true" />
                       <p className="text-xs font-medium text-[#FAFAFA]">
-                        {uploadTarget === 'server' ? 'Optional poster cover' : 'Tap to select poster'}
+                        {uploadMediaKind === 'music' || uploadTarget === 'server'
+                          ? 'Optional cover art'
+                          : 'Tap to select poster'}
                       </p>
                       <p className="text-[11px] text-[#71717A] mt-0.5">Up to 10 MB</p>
                     </div>
@@ -1098,22 +1225,28 @@ export function AdminUploadModal({
                 )}
               </div>
 
-              {/* Video File Upload (MP4/WEBM/MKV/MOV, up to 2 GB) */}
+              {/* Media File Upload (Video or Music) */}
               <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#FAFAFA] flex items-center gap-1.5">
-                    <Video className="h-4 w-4 text-[#E6A93C]" aria-hidden="true" />
-                    Video File
+                    {uploadMediaKind === 'music' ? (
+                      <Music2 className="h-4 w-4 text-[#E6A93C]" aria-hidden="true" />
+                    ) : (
+                      <Video className="h-4 w-4 text-[#E6A93C]" aria-hidden="true" />
+                    )}
+                    {uploadMediaKind === 'music' ? 'Music / Audio File' : 'Video File'}
                   </span>
                   <span className="font-mono text-[10px] text-[#71717A]">
-                    MP4 / WEBM / MKV / MOV · Max 2 GB
+                    {uploadMediaKind === 'music'
+                      ? 'MP3 / M4A / WAV / MP4 · Max 2 GB'
+                      : 'MP4 / WEBM / MKV / MOV · Max 2 GB'}
                   </span>
                 </div>
 
                 <input
                   ref={videoInputRef}
                   type="file"
-                  accept="video/*,.mp4,.webm,.mkv,.mov,.m4v,.3gp,.avi,.mpeg,.mpg,.ts"
+                  accept="video/*,audio/*,.mp4,.webm,.mkv,.mov,.m4v,.3gp,.avi,.mpeg,.mpg,.ts,.mp3,.m4a,.wav,.aac,.ogg,.flac,.opus,.wma"
                   className="hidden"
                   onChange={(e) => {
                     const selected = e.target.files?.[0];
@@ -1124,21 +1257,28 @@ export function AdminUploadModal({
 
                 {videoPreviewUrl ? (
                   <div className="space-y-2">
-                    <div className="aspect-[16/10] w-full overflow-hidden rounded-lg border border-[#27272A] bg-black">
-                      <video
-                        src={videoPreviewUrl}
-                        controls
-                        playsInline
-                        className="h-full w-full object-contain"
-                      />
-                    </div>
+                    {isAudioSelected ? (
+                      <div className="flex aspect-[16/10] w-full flex-col items-center justify-center gap-3 rounded-lg border border-[#E6A93C]/40 bg-[#111114] p-4">
+                        <Music2 className="h-8 w-8 text-[#E6A93C]" aria-hidden="true" />
+                        <audio src={videoPreviewUrl} controls className="w-full" />
+                      </div>
+                    ) : (
+                      <div className="aspect-[16/10] w-full overflow-hidden rounded-lg border border-[#27272A] bg-black">
+                        <video
+                          src={videoPreviewUrl}
+                          controls
+                          playsInline
+                          className="h-full w-full object-contain"
+                        />
+                      </div>
+                    )}
                     <button
                       type="button"
                       disabled={isUploading}
                       onClick={() => videoInputRef.current?.click()}
                       className="text-[11px] font-medium text-[#E6A93C] hover:underline disabled:opacity-40 cursor-pointer"
                     >
-                      Choose a different video file
+                      Choose a different {isAudioSelected ? 'song or media file' : 'video file'}
                     </button>
                   </div>
                 ) : (
@@ -1154,26 +1294,79 @@ export function AdminUploadModal({
                     }}
                     className="flex aspect-[16/10] w-full flex-col items-center justify-center rounded-lg border border-dashed border-[#3F3F46] bg-[#111114] hover:border-[#E6A93C] transition-colors cursor-pointer"
                   >
-                    <Film className="h-6 w-6 text-[#E6A93C] mb-1.5" aria-hidden="true" />
-                    <p className="text-xs font-medium text-[#FAFAFA]">Tap to select video</p>
+                    {uploadMediaKind === 'music' ? (
+                      <Music2 className="h-6 w-6 text-[#E6A93C] mb-1.5" aria-hidden="true" />
+                    ) : (
+                      <Film className="h-6 w-6 text-[#E6A93C] mb-1.5" aria-hidden="true" />
+                    )}
+                    <p className="text-xs font-medium text-[#FAFAFA]">
+                      {uploadMediaKind === 'music' ? 'Tap to select song or music video' : 'Tap to select video'}
+                    </p>
                     <p className="text-[11px] text-[#71717A] mt-0.5">
-                      MP4, WEBM, MKV, MOV · Up to 2 GB
+                      {uploadMediaKind === 'music'
+                        ? 'MP3, M4A, WAV, FLAC, OGG, or MP4 · Up to 2 GB'
+                        : 'MP4, WEBM, MKV, MOV · Up to 2 GB'}
                     </p>
                   </div>
                 )}
 
-                {videoFile && (
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-[#A1A1AA]">
-                    <span className="truncate">{videoFile.name}</span>
-                    <span className="shrink-0">{formatFileSize(videoFile.size)}</span>
-                  </div>
-                )}
+                {videoFile ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-[#A1A1AA]">
+                      <span className="truncate">{videoFile.name}</span>
+                      <span className="shrink-0">{formatFileSize(videoFile.size)}</span>
+                    </div>
+
+                    {!isAudioSelected && (
+                      <VideoCompressPanel
+                        videoFile={videoFile}
+                        durationSec={videoDurationSec}
+                        disabled={isUploading}
+                        isUploading={isUploading || isPaused}
+                        onPauseOrAbortForCompress={handleCancelUpload}
+                        onCompressedFile={(compressedFile, recommendedQuality, autoUpload) => {
+                          if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
+                          setVideoFile(compressedFile);
+                          setVideoPreviewUrl(URL.createObjectURL(compressedFile));
+                          setQuality(recommendedQuality);
+                          setVideoProgress(0);
+                          setHasSavedResume(false);
+                          setIsPaused(false);
+                          setFormError(null);
+                          if (autoUpload) {
+                            onNotify(
+                              `Compressed to ${formatFileSize(compressedFile.size)} (${recommendedQuality}) — restarting fast upload!`
+                            );
+                            void startAdminUpload(compressedFile, recommendedQuality);
+                          } else {
+                            onNotify(
+                              `Video compressed to ${formatFileSize(compressedFile.size)} (${recommendedQuality}). Ready to upload!`
+                            );
+                          }
+                        }}
+                        onRestoreOriginal={(originalFile) => {
+                          if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
+                          setVideoFile(originalFile);
+                          setVideoPreviewUrl(URL.createObjectURL(originalFile));
+                          setVideoProgress(0);
+                        }}
+                      />
+                    )}
+                  </>
+                ) : uploadMediaKind === 'video' ? (
+                  <p className="text-[11px] text-[#A1A1AA]">
+                    Built-in <strong className="text-[#E6A93C]">Compress Movie (360p / 480p / Fit &lt; 95 MB)</strong> lets you shrink file size before or while uploading for much faster transfer.
+                  </p>
+                ) : null}
 
                 {(isUploading || videoProgress > 0) && (
                   <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[#E6A93C]">
-                      <span>Video upload</span>
-                      <span>{videoProgress}%</span>
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#E6A93C]">
+                      <span>{uploadMediaKind === 'music' ? 'Music upload' : 'Video upload'}</span>
+                      <span>
+                        {uploadSpeedText ? `${uploadSpeedText} · ` : ''}
+                        {videoProgress}%
+                      </span>
                     </div>
                     <div className="h-2 w-full overflow-hidden rounded-full bg-[#27272A]">
                       <div
@@ -1193,7 +1386,7 @@ export function AdminUploadModal({
                   htmlFor="admin-movie-title"
                   className="block text-xs font-medium text-[#D4D4D8] mb-1.5"
                 >
-                  Title *
+                  {uploadMediaKind === 'music' ? 'Song Title *' : 'Title *'}
                 </label>
                 <input
                   id="admin-movie-title"
@@ -1201,10 +1394,29 @@ export function AdminUploadModal({
                   required
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Lagos Horizon"
+                  placeholder={uploadMediaKind === 'music' ? 'e.g. Temple Worship Anthem' : 'e.g. Lagos Horizon'}
                   className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                 />
               </div>
+
+              {uploadMediaKind === 'music' ? (
+                <div>
+                  <label
+                    htmlFor="admin-music-artist"
+                    className="block text-xs font-medium text-[#D4D4D8] mb-1.5"
+                  >
+                    Artist / Performer
+                  </label>
+                  <input
+                    id="admin-music-artist"
+                    type="text"
+                    value={artist}
+                    onChange={(e) => setArtist(e.target.value)}
+                    placeholder="e.g. TempleSolo"
+                    className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
+                  />
+                </div>
+              ) : null}
 
               <div>
                 <label
@@ -1266,47 +1478,72 @@ export function AdminUploadModal({
                 />
               </div>
 
-              <div>
-                <label
-                  htmlFor="admin-movie-genre"
-                  className="block text-xs font-medium text-[#D4D4D8] mb-1.5"
-                >
-                  Genre
-                </label>
-                <select
-                  id="admin-movie-genre"
-                  value={genre}
-                  onChange={(e) => setGenre(e.target.value as MovieGenre)}
-                  className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#09090B] px-2.5 py-2 text-sm text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none"
-                >
-                  {GENRES.map((g) => (
-                    <option key={g} value={g}>
-                      {g}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                {uploadMediaKind === 'music' ? (
+                  <div>
+                    <label
+                      htmlFor="admin-music-subgenre"
+                      className="block text-xs font-medium text-[#D4D4D8] mb-1.5"
+                    >
+                      Music Style
+                    </label>
+                    <select
+                      id="admin-music-subgenre"
+                      value={musicSubGenre}
+                      onChange={(e) => setMusicSubGenre(e.target.value)}
+                      className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#09090B] px-2.5 py-2 text-sm text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none"
+                    >
+                      {TEMPLE_MUSIC_SUBGENRES.map((sg) => (
+                        <option key={sg} value={sg}>
+                          {sg}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <>
+                    <div>
+                      <label
+                        htmlFor="admin-movie-genre"
+                        className="block text-xs font-medium text-[#D4D4D8] mb-1.5"
+                      >
+                        Genre
+                      </label>
+                      <select
+                        id="admin-movie-genre"
+                        value={genre}
+                        onChange={(e) => setGenre(e.target.value as MovieGenre)}
+                        className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#09090B] px-2.5 py-2 text-sm text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none"
+                      >
+                        {GENRES.map((g) => (
+                          <option key={g} value={g}>
+                            {g}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-              <div>
-                <label
-                  htmlFor="admin-movie-category"
-                  className="block text-xs font-medium text-[#D4D4D8] mb-1.5"
-                >
-                  Category
-                </label>
-                <select
-                  id="admin-movie-category"
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value as CategoryOption)}
-                  className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#09090B] px-2.5 py-2 text-sm text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none"
-                >
-                  {CATEGORY_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                    <div>
+                      <label
+                        htmlFor="admin-movie-category"
+                        className="block text-xs font-medium text-[#D4D4D8] mb-1.5"
+                      >
+                        Category
+                      </label>
+                      <select
+                        id="admin-movie-category"
+                        value={category}
+                        onChange={(e) => setCategory(e.target.value as CategoryOption)}
+                        className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#09090B] px-2.5 py-2 text-sm text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none"
+                      >
+                        {CATEGORY_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </>
+                )}
 
               <div>
                 <label
@@ -1341,7 +1578,7 @@ export function AdminUploadModal({
                   type="text"
                   value={runtime}
                   onChange={(e) => setRuntime(e.target.value)}
-                  placeholder="e.g. 2h 05m"
+                  placeholder={uploadMediaKind === 'music' ? 'e.g. 3m 45s' : 'e.g. 2h 05m'}
                   className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-sm font-mono text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                 />
               </div>
@@ -1362,23 +1599,100 @@ export function AdminUploadModal({
                   <option value="4K UHD">4K UHD</option>
                   <option value="1080p HD">1080p HD</option>
                   <option value="720p HD">720p HD</option>
+                  <option value="480p HD">480p HD</option>
+                  <option value="360p HD">360p HD</option>
                 </select>
               </div>
             </div>
 
-            {uploadStatusNote && isUploading && (
-              <p className="text-xs font-mono text-[#E6A93C]">{uploadStatusNote}</p>
+            {(isUploading || isPaused || isQuickCompressing) && (
+              <div className="rounded-xl border border-[#E6A93C]/30 bg-[#09090B] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-[#E6A93C]">
+                  <span>
+                    {isQuickCompressing
+                      ? `${uploadStatusNote || 'Compressing movie...'} (${quickCompressPct}%)`
+                      : uploadStatusNote || 'Uploading...'}
+                  </span>
+                  <span className="text-[#FAFAFA] font-bold">
+                    {isQuickCompressing
+                      ? `${quickCompressPct}%`
+                      : `${uploadSpeedText ? `${uploadSpeedText} · ` : ''}${videoProgress}%`}
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-[#27272A]">
+                  <div
+                    className="h-full bg-[#E6A93C] transition-all duration-150"
+                    style={{ width: `${isQuickCompressing ? quickCompressPct : videoProgress}%` }}
+                  />
+                </div>
+                {isBrowserVideoCompressionSupported() && videoFile && !isAudioSelected && !isQuickCompressing && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#27272A]/80">
+                    <span className="text-[11px] text-[#A1A1AA]">
+                      Upload slow? Compress movie to upload faster:
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleQuickCompressAndReupload('360p')}
+                        className="rounded-lg border border-[#E6A93C]/45 bg-[#E6A93C]/10 px-2.5 py-1 text-[11px] font-semibold text-[#F5C563] hover:bg-[#E6A93C]/20 cursor-pointer"
+                      >
+                        360p Fastest
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleQuickCompressAndReupload('480p')}
+                        className="rounded-lg border border-[#27272A] bg-[#111114] px-2.5 py-1 text-[11px] font-medium text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] cursor-pointer"
+                      >
+                        480p HD
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleQuickCompressAndReupload('fit-100mb')}
+                        className="rounded-lg border border-[#27272A] bg-[#111114] px-2.5 py-1 text-[11px] font-medium text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] cursor-pointer"
+                      >
+                        Fit &lt; 95 MB
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Footer Actions */}
             <div className="flex flex-wrap items-center justify-end gap-3 pt-3 border-t border-[#27272A]">
               {isUploading ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handlePauseUpload}
+                    className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#E6A93C]/45 bg-[#E6A93C]/10 px-4 py-2 text-xs sm:text-sm font-semibold text-[#F5C563] hover:bg-[#E6A93C]/20 cursor-pointer"
+                  >
+                    <Pause className="h-4 w-4" aria-hidden="true" />
+                    <span>Pause</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCancelUpload}
+                    className="min-h-[44px] rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs sm:text-sm font-semibold text-red-200 hover:bg-red-500/20 cursor-pointer"
+                  >
+                    Cancel Upload
+                  </button>
+                </>
+              ) : isQuickCompressing ? (
                 <button
                   type="button"
                   onClick={handleCancelUpload}
                   className="min-h-[44px] rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs sm:text-sm font-semibold text-red-200 hover:bg-red-500/20 cursor-pointer"
                 >
-                  Cancel Upload
+                  Stop Compressing
+                </button>
+              ) : isPaused ? (
+                <button
+                  type="button"
+                  onClick={handleCancelUpload}
+                  className="min-h-[44px] rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs sm:text-sm font-semibold text-red-200 hover:bg-red-500/20 cursor-pointer"
+                >
+                  Discard Saved Parts
                 </button>
               ) : (
                 <button
@@ -1392,16 +1706,24 @@ export function AdminUploadModal({
 
               <button
                 type="submit"
-                disabled={isUploading}
+                disabled={isUploading || isQuickCompressing}
                 className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E6A93C] px-5 py-2 text-xs sm:text-sm font-bold text-[#0A0A0C] hover:bg-[#F5C563] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
               >
-                <Upload className="h-4 w-4" aria-hidden="true" />
+                {isPaused || hasSavedResume ? (
+                  <Play className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Upload className="h-4 w-4" aria-hidden="true" />
+                )}
                 <span>
-                  {isUploading
-                    ? uploadTarget === 'cloudinary'
-                      ? 'Uploading to Cloudinary...'
-                      : `Uploading (${videoProgress}%)...`
-                    : 'Upload & Publish'}
+                  {isQuickCompressing
+                    ? `Compressing (${quickCompressPct}%)...`
+                    : isUploading
+                      ? `Uploading (${videoProgress}%)...`
+                      : isPaused
+                        ? `Resume Upload (${videoProgress}%)`
+                        : hasSavedResume
+                          ? 'Resume Upload'
+                          : 'Upload & Publish'}
                 </span>
               </button>
             </div>

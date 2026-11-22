@@ -126,6 +126,12 @@
     "tagline": "Live sessions, studio docs & rhythm"
   },
   {
+    "slug": "temple-music",
+    "name": "Temple Music",
+    "gradient": "from-amber-500/40 via-stone-900/40 to-[#111114]",
+    "tagline": "Uploaded songs & exclusive music by TempleSolo"
+  },
+  {
     "slug": "romantic-comedy",
     "name": "Romantic Comedy",
     "gradient": "from-rose-500/35 via-amber-900/25 to-[#111114]",

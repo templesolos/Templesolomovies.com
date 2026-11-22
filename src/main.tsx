@@ -6,6 +6,7 @@ import { AuthProvider } from './contexts/AuthContext.tsx';
 import { LanguageProvider } from './contexts/LanguageContext.tsx';
 import { MusicPlayerProvider } from './contexts/MusicPlayerContext.tsx';
 import { PWAInstallProvider } from './contexts/PWAInstallContext.tsx';
+import { checkForAppUpdate, clearAppShellCaches } from './utils/appUpdater.ts';
 import './index.css';
 
 (window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {
@@ -30,38 +31,18 @@ if (typeof window !== 'undefined') {
         }
       });
     }
-    if ('caches' in window) {
-      void window.caches.keys().then((keys) =>
-        Promise.all(
-          keys
-            .filter(
-              (key) =>
-                key.includes('precache') ||
-                key.includes('temple-cinema') ||
-                key.includes('workbox')
-            )
-            .map((key) => window.caches.delete(key))
-        )
-      );
-    }
+    void clearAppShellCaches(false);
   } else {
-    if ('caches' in window) {
-      void window.caches.keys().then((keys) =>
-        Promise.all(
-          keys
-            .filter((key) => !key.includes('v12'))
-            .filter((key) => key.includes('precache') || key.includes('temple-cinema'))
-            .map((key) => window.caches.delete(key))
-        )
-      );
-    }
+    void clearAppShellCaches(true);
     window.addEventListener('vite:preloadError', (event) => {
       event.preventDefault();
       try {
-        const reloadKey = 'tsm_preload_reload_v12';
+        const reloadKey = 'tsm_preload_reload_v13';
         if (!window.sessionStorage.getItem(reloadKey)) {
           window.sessionStorage.setItem(reloadKey, '1');
-          window.location.reload();
+          void clearAppShellCaches(false).finally(() => {
+            window.location.reload();
+          });
         }
       } catch {
         window.location.reload();
@@ -72,7 +53,7 @@ if (typeof window !== 'undefined') {
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (!initialController) return;
         try {
-          const reloadKey = 'tsm_sw_reload_v12';
+          const reloadKey = 'tsm_sw_reload_v13';
           if (!window.sessionStorage.getItem(reloadKey)) {
             window.sessionStorage.setItem(reloadKey, '1');
             window.location.reload();
@@ -93,6 +74,20 @@ if (typeof window !== 'undefined') {
         },
       });
     }
+
+    // Automatically upgrade any old installed PWA or cached browser tab across all domains
+    const runUpdateCheck = () => {
+      void checkForAppUpdate({ forceReloadIfChanged: true });
+    };
+    window.setTimeout(runUpdateCheck, 1500);
+    window.addEventListener('online', runUpdateCheck);
+    window.addEventListener('focus', runUpdateCheck);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        runUpdateCheck();
+      }
+    });
+    window.setInterval(runUpdateCheck, 5 * 60 * 1000);
   }
 }
 

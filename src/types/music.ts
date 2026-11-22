@@ -11,7 +11,10 @@ export interface MusicTrack {
   spotifyUri?: string;
   boomplayUrl: string;
   genre?: string;
-  source: 'spotify' | 'itunes-preview';
+  source: 'spotify' | 'itunes-preview' | 'local-device' | 'temple-upload';
+  isVideo?: boolean;
+  movieId?: string;
+  uploader?: string;
 }
 
 export interface SpotifySessionStatus {

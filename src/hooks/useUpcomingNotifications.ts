@@ -76,8 +76,19 @@ export function useUpcomingNotifications({
 
   const fetchUpcoming = useCallback(async () => {
     setError(null);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setUpcomingMovies((prev) => {
+        const list = prev.length > 0 ? prev : STATIC_SHOWCASE_UPCOMING;
+        return list.map((item) => ({
+          ...item,
+          posterUrl: resolveStaticPosterAsset(item.posterUrl),
+        }));
+      });
+      setIsLoading(false);
+      return;
+    }
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 7000);
+    const timer = window.setTimeout(() => controller.abort(), 5000);
     try {
       const resp = await fetch(resolveApiUrl('/api/upcoming'), { signal: controller.signal });
       const contentType = (resp.headers.get('content-type') || '').toLowerCase();
@@ -116,6 +127,13 @@ export function useUpcomingNotifications({
 
   useEffect(() => {
     void fetchUpcoming();
+    const onOnline = () => {
+      void fetchUpcoming();
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+    };
   }, [fetchUpcoming]);
 
   // Attach Firestore listener strictly when authReady && user is authenticated

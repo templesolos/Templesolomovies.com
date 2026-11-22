@@ -1,4 +1,5 @@
 import genresData from '../data/genres.json';
+import { isUploadedTempleMusic } from '../constants/musicGenres';
 import type { Movie } from '../types/cinema';
 
 export interface GenreDefinition {
@@ -44,12 +45,31 @@ export function getMovieGenres(movie: Pick<Movie, 'genre' | 'genres' | 'category
 }
 
 export function movieHasGenre(
-  movie: Pick<Movie, 'genre' | 'genres' | 'category' | 'country' | 'title' | 'synopsis' | 'episodes'>,
+  movie: Pick<
+    Movie,
+    | 'genre'
+    | 'genres'
+    | 'category'
+    | 'country'
+    | 'title'
+    | 'synopsis'
+    | 'episodes'
+    | 'isSeeded'
+    | 'mediaKind'
+    | 'mimeType'
+    | 'fileName'
+    | 'videoUrl'
+  >,
   targetGenre: string
 ): boolean {
   if (!targetGenre || targetGenre === 'All') return true;
   const target = targetGenre.trim();
   const targetLower = target.toLowerCase();
+
+  // Strict rule: Temple Music genre strictly shows only uploaded music (!isSeeded)
+  if (targetLower === 'temple music') {
+    return isUploadedTempleMusic(movie);
+  }
 
   if (movie.genre?.toLowerCase() === targetLower) return true;
   if (Array.isArray(movie.genres) && movie.genres.some((g) => g.toLowerCase() === targetLower)) {
@@ -79,7 +99,7 @@ export function movieHasGenre(
   if (target === 'Concerts' && (movie.genre === 'Music' || /\b(concert|live session|tour|symphony)\b/.test(text))) {
     return true;
   }
-  if (target === 'Music' && (movie.genre === 'Music' || movie.category === 'Music')) {
+  if (target === 'Music' && (movie.genre === 'Music' || movie.category === 'Music' || movie.genre === 'Temple Music' || movie.mediaKind === 'music')) {
     return true;
   }
   if (target === 'Adventure' && movie.genre === 'Action') {
