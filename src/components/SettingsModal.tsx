@@ -113,7 +113,7 @@ export function SettingsModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090B]/90 backdrop-blur-sm p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090B]/95 md:bg-[#09090B]/90 md:backdrop-blur-sm p-4 overflow-y-auto"
     >
       <div className="w-full max-w-2xl rounded-2xl border border-[#27272A] bg-[#111114] shadow-2xl overflow-hidden my-auto">
         {/* Header */}

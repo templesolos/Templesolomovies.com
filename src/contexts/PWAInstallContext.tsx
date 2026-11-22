@@ -357,7 +357,7 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="temple-install-sheet-title"
-          className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4 touch-manipulation overflow-y-auto"
+          className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/90 md:bg-black/75 md:backdrop-blur-sm p-0 sm:p-4 touch-manipulation overflow-y-auto"
           onClick={closeSheet}
         >
           <div

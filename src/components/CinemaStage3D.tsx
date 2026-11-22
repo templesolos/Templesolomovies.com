@@ -27,6 +27,14 @@ const CAMERA_PRESETS: Record<
   screen: { pos: [-0.55, 1.55, 2.25], target: [2.25, 1.42, 0] },
 };
 
+function isLowPowerMobile(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  const cores = navigator.hardwareConcurrency || 8;
+  return coarse && ((typeof mem === 'number' && mem <= 3) || cores <= 4);
+}
+
 function detectSoftwareWebGL(): boolean {
   try {
     const gl = document.createElement('canvas').getContext('webgl2');
@@ -44,8 +52,13 @@ function detectSoftwareWebGL(): boolean {
 export function CinemaStage3D() {
   const { t } = useLanguage();
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const isTouchDevice =
+    typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false);
 
   const [controlsCollapsed, setControlsCollapsed] = useState(false);
+  const [touchOrbitEnabled, setTouchOrbitEnabled] = useState(() => !isTouchDevice);
   const [explodeTarget, setExplodeTarget] = useState(0);
   const [reelSpeed, setReelSpeed] = useState(1);
   const [finish, setFinish] = useState<ProjectorFinish>('brass');
@@ -86,10 +99,24 @@ export function CinemaStage3D() {
   };
 
   useEffect(() => {
+    const controls = controlsRef.current;
+    const canvas = canvasRef.current;
+    if (!controls || !canvas) return;
+    if (touchOrbitEnabled) {
+      controls.enabled = true;
+      canvas.style.touchAction = 'none';
+    } else {
+      controls.enabled = false;
+      canvas.style.touchAction = 'pan-y';
+    }
+  }, [touchOrbitEnabled]);
+
+  useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
     const isSoftwareGl = detectSoftwareWebGL();
+    const lowPower = isSoftwareGl || isLowPowerMobile();
     const width = container.clientWidth || 960;
     const height = container.clientHeight || 480;
 
@@ -101,16 +128,17 @@ export function CinemaStage3D() {
     camera.position.set(...CAMERA_PRESETS.hero.pos);
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
+      antialias: !lowPower,
       powerPreference: 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(lowPower ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height);
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.enabled = !lowPower;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    canvasRef.current = renderer.domElement;
 
     container.appendChild(renderer.domElement);
 
@@ -125,7 +153,7 @@ export function CinemaStage3D() {
 
     const keyLight = new THREE.DirectionalLight('#ffd7a1', 2.4);
     keyLight.position.set(-4.5, 6.2, 4.8);
-    keyLight.castShadow = !isSoftwareGl;
+    keyLight.castShadow = !lowPower;
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.camera.left = -4;
     keyLight.shadow.camera.right = 4;
@@ -139,18 +167,23 @@ export function CinemaStage3D() {
     rimLight.position.set(4.8, 3.8, -4.2);
     scene.add(rimLight);
 
-    const built = buildProjectorStage(isSoftwareGl, renderer.capabilities.getMaxAnisotropy());
+    const built = buildProjectorStage(lowPower, renderer.capabilities.getMaxAnisotropy());
     built.applyFinish(finishRef.current);
     applyFinishFnRef.current = built.applyFinish;
     scene.add(built.root);
 
     const controls = new OrbitControls(camera, renderer.domElement);
+    controlsRef.current = controls;
     controls.target.set(...CAMERA_PRESETS.hero.target);
-    controls.enableDamping = !isSoftwareGl;
+    controls.enableDamping = !lowPower;
     controls.dampingFactor = 0.06;
     controls.minDistance = 1.6;
     controls.maxDistance = 9.5;
     controls.maxPolarAngle = Math.PI / 2 - 0.04;
+    if (isTouchDevice) {
+      controls.enabled = false;
+      renderer.domElement.style.touchAction = 'pan-y';
+    }
     controls.update();
 
     const cancelPresetTransition = () => {
@@ -158,7 +191,7 @@ export function CinemaStage3D() {
     };
     controls.addEventListener('start', cancelPresetTransition);
 
-    if (!isSoftwareGl) {
+    if (!lowPower) {
       renderer.compile(scene, camera);
     }
 
@@ -203,6 +236,7 @@ export function CinemaStage3D() {
     resizeObserver.observe(container);
 
     let disposed = false;
+    let isVisible = true;
     let frameId = 0;
     let lastTime = performance.now();
     let totalElapsed = 0;
@@ -214,7 +248,7 @@ export function CinemaStage3D() {
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
       const poll = () => {
-        if (disposed) {
+        if (disposed || !isVisible) {
           if (sync) gl.deleteSync(sync);
           return;
         }
@@ -223,14 +257,23 @@ export function CinemaStage3D() {
           frameId = window.setTimeout(poll, 5);
         } else {
           if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
+          frameId = window.setTimeout(cb, 90);
         }
       };
       frameId = window.setTimeout(poll, 5);
     };
 
+    const scheduleNextFrame = () => {
+      if (disposed || !isVisible || document.hidden) return;
+      if (isSoftwareGl) {
+        afterDraw(tick);
+      } else {
+        frameId = requestAnimationFrame(tick);
+      }
+    };
+
     const tick = () => {
-      if (disposed) return;
+      if (disposed || !isVisible || document.hidden) return;
       const now = performance.now();
       const delta = Math.min((now - lastTime) / 1000, 0.1);
       lastTime = now;
@@ -248,8 +291,8 @@ export function CinemaStage3D() {
         beamMat.opacity = 0.08 + Math.sin(totalElapsed * 18) * 0.012;
       }
 
-      // Redraw procedural screen texture at ~15Hz
-      if (now - lastScreenDraw > 66) {
+      // Redraw procedural screen texture at ~15Hz (or ~8Hz on low-power devices)
+      if (now - lastScreenDraw > (lowPower ? 120 : 66)) {
         built.drawScreenFrame(totalElapsed);
         lastScreenDraw = now;
       }
@@ -280,15 +323,40 @@ export function CinemaStage3D() {
         }
       }
 
-      controls.update();
+      if (controls.enabled) {
+        controls.update();
+      }
       renderer.render(scene, camera);
+      scheduleNextFrame();
+    };
 
-      if (isSoftwareGl) {
-        afterDraw(tick);
-      } else {
-        frameId = requestAnimationFrame(tick);
+    const visibilityObserver =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            ([entry]) => {
+              const nextVisible = entry.isIntersecting;
+              if (nextVisible === isVisible) return;
+              isVisible = nextVisible;
+              if (isVisible && !document.hidden) {
+                lastTime = performance.now();
+                scheduleNextFrame();
+              } else {
+                cancelAnimationFrame(frameId);
+                clearTimeout(frameId);
+              }
+            },
+            { rootMargin: '120px 0px' }
+          )
+        : null;
+    visibilityObserver?.observe(container);
+
+    const handleDocVisibility = () => {
+      if (!document.hidden && isVisible) {
+        lastTime = performance.now();
+        scheduleNextFrame();
       }
     };
+    document.addEventListener('visibilitychange', handleDocVisibility);
 
     if (isSoftwareGl) {
       renderer.render(scene, camera);
@@ -301,10 +369,14 @@ export function CinemaStage3D() {
       disposed = true;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
+      visibilityObserver?.disconnect();
+      document.removeEventListener('visibilitychange', handleDocVisibility);
       resizeObserver.disconnect();
       controls.removeEventListener('start', cancelPresetTransition);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       renderer.domElement.removeEventListener('pointerup', handlePointerUp);
+      controlsRef.current = null;
+      canvasRef.current = null;
       controls.dispose();
       built.dispose();
       roomEnvTexture.dispose();
@@ -313,7 +385,7 @@ export function CinemaStage3D() {
         container.removeChild(renderer.domElement);
       }
     };
-  }, []);
+  }, [isTouchDevice]);
 
   return (
     <section
@@ -344,8 +416,26 @@ export function CinemaStage3D() {
           <div ref={mountRef} className="h-full w-full" />
 
           {/* Top-left minimal spec label (solid background, zero backdrop-filter) */}
-          <div className="pointer-events-none absolute top-3 left-3 rounded-lg border border-[#27272A] bg-[#111114]/90 px-3 py-1.5 text-[11px] text-[#D4D4D8]">
-            Click any component to inspect · Drag to orbit · Scroll to zoom
+          <div className="absolute top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+            <div className="rounded-lg border border-[#27272A] bg-[#111114]/90 px-3 py-1.5 text-[11px] text-[#D4D4D8]">
+              {isTouchDevice && !touchOrbitEnabled
+                ? 'Tap a part to inspect · Swipe page normally'
+                : 'Click any component to inspect · Drag to orbit · Scroll to zoom'}
+            </div>
+
+            {isTouchDevice && (
+              <button
+                type="button"
+                onClick={() => setTouchOrbitEnabled((prev) => !prev)}
+                className={`pointer-events-auto rounded-lg border px-3 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  touchOrbitEnabled
+                    ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
+                    : 'border-[#27272A] bg-[#111114]/95 text-[#FAFAFA]'
+                }`}
+              >
+                {touchOrbitEnabled ? '3D Orbit: On (Tap to Scroll)' : 'Enable 3D Drag'}
+              </button>
+            )}
           </div>
 
           {/* Collapsible Bottom Control Dock (zero backdrop-filter over WebGL) */}

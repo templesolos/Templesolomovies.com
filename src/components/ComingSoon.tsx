@@ -541,7 +541,7 @@ export const ComingSoon = memo(function ComingSoon({
           role="dialog"
           aria-modal="true"
           aria-labelledby="add-upcoming-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 md:bg-black/80 p-4 md:backdrop-blur-sm overflow-y-auto"
         >
           <div className="w-full max-w-lg rounded-2xl border border-[#27272A] bg-[#111114] p-6 shadow-2xl my-auto max-h-[92dvh] overflow-y-auto">
             <div className="flex items-center justify-between gap-3 mb-5">

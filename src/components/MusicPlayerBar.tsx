@@ -54,7 +54,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
       {/* Fixed Mini Player above mobile BottomNavBar with env(safe-area-inset-bottom) */}
       <aside
         aria-label="Music Mini Player"
-        className="fixed left-2 right-2 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] lg:left-auto lg:right-5 lg:bottom-5 lg:w-[410px] z-30 rounded-2xl border border-[#E5A93B]/45 bg-[#09090B]/96 shadow-2xl overflow-hidden touch-manipulation"
+        className="fixed left-2 right-2 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] lg:left-auto lg:right-5 lg:bottom-5 lg:w-[410px] z-30 rounded-2xl border border-[#E5A93B]/45 bg-[#09090B] shadow-md lg:shadow-2xl overflow-hidden touch-manipulation"
       >
         {/* Top Progress Line */}
         <div className="h-1 w-full bg-[#27272A]">
@@ -148,7 +148,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
           role="dialog"
           aria-modal="true"
           aria-label="Full Music Player"
-          className="fixed inset-0 z-[65] flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-md p-0 sm:p-4 touch-manipulation"
+          className="fixed inset-0 z-[65] flex items-end sm:items-center justify-center bg-black/90 md:bg-black/80 md:backdrop-blur-md p-0 sm:p-4 touch-manipulation overflow-y-auto"
           onClick={() => setExpanded(false)}
         >
           <div

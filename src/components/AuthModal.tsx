@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
-import { X, Mail, Lock, User as UserIcon } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { X, Mail, Lock, User as UserIcon, ExternalLink, Loader2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import firebaseConfig from '../../firebase-applet-config.json';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -9,20 +10,59 @@ interface AuthModalProps {
   onSuccess?: (message: string) => void;
 }
 
-function formatAuthError(err: unknown): string {
+export function formatAuthError(
+  err: unknown,
+  provider: 'email' | 'google' = 'email'
+): string {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code?: unknown }).code)
       : '';
   const message = err instanceof Error ? err.message : String(err);
+  const currentHost =
+    typeof window !== 'undefined' ? window.location.hostname : 'this domain';
 
+  const suffix = code && !message.includes(code) ? ` (${code})` : '';
+
+  if (code === 'auth/unauthorized-domain' || message.includes('unauthorized-domain')) {
+    return `Domain "${currentHost}" is not authorized for Google Sign-In. Add "${currentHost}" in Firebase Console → Authentication → Settings → Authorized domains.${suffix}`;
+  }
   if (code === 'auth/operation-not-allowed' || message.includes('operation-not-allowed')) {
-    return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method → Email/Password). You can enable it there or sign in with Google below.';
+    if (provider === 'google') {
+      return `Google Sign-In is not enabled in Firebase Console (Authentication → Sign-in method → Google). Enable Google there and try again.${suffix}`;
+    }
+    return `Email/Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method → Email/Password). Enable it there or sign in with Google below.${suffix}`;
+  }
+  if (code === 'auth/popup-blocked' || message.includes('popup-blocked')) {
+    return `Your browser blocked the Google sign-in pop-up. Allow pop-ups for this site or try the alternate Google button below.${suffix}`;
+  }
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request'
+  ) {
+    return `Google sign-in pop-up closed before completing. Try Continue with Google again or use the alternate Google sign-in below.${suffix}`;
+  }
+  if (code === 'auth/network-request-failed') {
+    return `Network error while connecting to Google Sign-In. Check your internet connection and try again.${suffix}`;
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return `An account already exists with this email using another sign-in method. Sign in with your email and password above.${suffix}`;
+  }
+  if (
+    code === 'auth/web-storage-unsupported' ||
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    code === 'auth/internal-error'
+  ) {
+    return `Your browser or WebView blocked Google Sign-In pop-up storage/cookies. Open this site in Chrome or use the alternate Google sign-in below.${suffix}`;
   }
   if (code === 'auth/email-already-in-use') {
     return 'An account with this email already exists. Try logging in instead.';
   }
-  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
     return 'Invalid email or password. Please check your credentials and try again.';
   }
   if (code === 'auth/weak-password') {
@@ -31,10 +71,30 @@ function formatAuthError(err: unknown): string {
   if (code === 'auth/invalid-email') {
     return 'Please enter a valid email address.';
   }
-  if (code === 'auth/popup-closed-by-user') {
-    return 'Google sign-in window was closed before completing.';
-  }
-  return message || 'Authentication failed. Please try again.';
+  return message ? `${message}${suffix}` : 'Authentication failed. Please try again.';
+}
+
+function GoogleGlyph() {
+  return (
+    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#EA4335"
+        d="M12 5c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 1.09 14.97 0 12 0 7.31 0 3.26 2.69 1.29 6.61l3.66 2.84C5.82 6.86 8.66 5 12 5z"
+      />
+      <path
+        fill="#4285F4"
+        d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58l3.71 2.88c2.17-2 3.71-4.95 3.71-8.7z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M4.95 14.55A7.2 7.2 0 0 1 4.58 12c0-.88.15-1.74.37-2.55L1.29 6.61A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.29 5.39l3.66-2.84z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.71-2.88c-1.08.72-2.45 1.16-4.22 1.16-3.34 0-6.18-1.86-7.05-4.45l-3.66 2.84C3.26 21.31 7.31 24 12 24z"
+      />
+    </svg>
+  );
 }
 
 export function AuthModal({
@@ -43,7 +103,15 @@ export function AuthModal({
   onClose,
   onSuccess,
 }: AuthModalProps) {
-  const { signUpWithEmail, logInWithEmail, logInWithGoogle } = useAuth();
+  const {
+    user,
+    signUpWithEmail,
+    logInWithEmail,
+    logInWithGoogle,
+    logInWithGoogleCredential,
+    authRedirectError,
+    clearAuthRedirectError,
+  } = useAuth();
   const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
@@ -51,18 +119,139 @@ export function AuthModal({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
+  const [googlePopupStalled, setGooglePopupStalled] = useState(false);
+  const [googlePopupFailed, setGooglePopupFailed] = useState(false);
+  const gsiContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+  const isInAppWebView =
+    typeof navigator !== 'undefined' &&
+    /\b(FBAN|FBAV|Instagram|Line|WhatsApp|Telegram|TikTok|BytedanceWebview|wv)\b/i.test(
+      navigator.userAgent
+    );
+  const isBusy = isSubmitting || isGoogleSubmitting;
+  const showGoogleFallback = googlePopupStalled || googlePopupFailed;
 
   useEffect(() => {
     if (isOpen) {
       setMode(initialMode);
-      setError('');
+      setIsGoogleSubmitting(false);
+      setGooglePopupStalled(false);
+      if (authRedirectError) {
+        setError(formatAuthError(authRedirectError, 'google'));
+        setGooglePopupFailed(true);
+        clearAuthRedirectError();
+      } else {
+        setError('');
+        setGooglePopupFailed(false);
+      }
     }
-  }, [isOpen, initialMode]);
+  }, [isOpen, initialMode, authRedirectError, clearAuthRedirectError]);
+
+  useEffect(() => {
+    if (isOpen && user) {
+      setIsGoogleSubmitting(false);
+      setIsSubmitting(false);
+      onClose();
+    }
+  }, [isOpen, user, onClose]);
+
+  useEffect(() => {
+    if (!isGoogleSubmitting) {
+      setGooglePopupStalled(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setGooglePopupStalled(true);
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [isGoogleSubmitting]);
+
+  useEffect(() => {
+    if (!isOpen || !showGoogleFallback) return;
+    const clientId = firebaseConfig.oAuthClientId;
+    if (!clientId || !gsiContainerRef.current) return;
+
+    let cancelled = false;
+    type GoogleAccountsGlobal = {
+      accounts?: {
+        id?: {
+          initialize: (cfg: {
+            client_id: string;
+            callback: (resp: { credential?: string }) => void;
+            use_fedcm_for_prompt?: boolean;
+          }) => void;
+          renderButton: (
+            el: HTMLElement,
+            opts: { theme?: string; size?: string; width?: number; text?: string }
+          ) => void;
+        };
+      };
+    };
+
+    const renderGsi = () => {
+      if (cancelled || !gsiContainerRef.current) return;
+      const g = (window as unknown as { google?: GoogleAccountsGlobal }).google;
+      if (!g?.accounts?.id) return;
+      gsiContainerRef.current.innerHTML = '';
+      g.accounts.id.initialize({
+        client_id: clientId,
+        use_fedcm_for_prompt: true,
+        callback: (resp) => {
+          if (!resp.credential) return;
+          setError('');
+          setIsGoogleSubmitting(true);
+          void logInWithGoogleCredential(resp.credential)
+            .then(() => {
+              onSuccess?.('Signed in with Google.');
+              onClose();
+            })
+            .catch((err) => {
+              setError(formatAuthError(err, 'google'));
+            })
+            .finally(() => {
+              setIsGoogleSubmitting(false);
+            });
+        },
+      });
+      g.accounts.id.renderButton(gsiContainerRef.current, {
+        theme: 'filled_black',
+        size: 'large',
+        width: 280,
+        text: 'continue_with',
+      });
+    };
+
+    let targetScript = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]'
+    );
+    if ((window as unknown as { google?: GoogleAccountsGlobal }).google?.accounts?.id) {
+      renderGsi();
+    } else if (targetScript) {
+      targetScript.addEventListener('load', renderGsi);
+    } else {
+      targetScript = document.createElement('script');
+      targetScript.src = 'https://accounts.google.com/gsi/client';
+      targetScript.async = true;
+      targetScript.defer = true;
+      targetScript.addEventListener('load', renderGsi);
+      document.head.appendChild(targetScript);
+    }
+
+    return () => {
+      cancelled = true;
+      targetScript?.removeEventListener('load', renderGsi);
+    };
+  }, [isOpen, showGoogleFallback, logInWithGoogleCredential, onSuccess, onClose]);
 
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isSubmitting) onClose();
+      if (e.key === 'Escape' && !isSubmitting) {
+        setIsGoogleSubmitting(false);
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -100,29 +289,33 @@ export function AuthModal({
       }
       onClose();
     } catch (err) {
-      setError(formatAuthError(err));
+      setError(formatAuthError(err, 'email'));
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = async (preferRedirect = false) => {
     setError('');
-    setIsSubmitting(true);
+    setGooglePopupFailed(false);
+    setIsGoogleSubmitting(true);
     try {
-      await logInWithGoogle();
-      onSuccess?.('Signed in with Google.');
-      onClose();
+      const flow = await logInWithGoogle({ preferRedirect });
+      if (flow === 'popup') {
+        onSuccess?.('Signed in with Google.');
+        onClose();
+      }
     } catch (err) {
-      setError(formatAuthError(err));
+      setError(formatAuthError(err, 'google'));
+      setGooglePopupFailed(true);
     } finally {
-      setIsSubmitting(false);
+      setIsGoogleSubmitting(false);
     }
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090B]/85 backdrop-blur-sm p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090B]/95 md:bg-[#09090B]/85 md:backdrop-blur-sm p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
@@ -151,7 +344,10 @@ export function AuthModal({
           <button
             type="button"
             disabled={isSubmitting}
-            onClick={onClose}
+            onClick={() => {
+              setIsGoogleSubmitting(false);
+              onClose();
+            }}
             aria-label="Close authentication modal"
             className="rounded-lg p-2 text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA] cursor-pointer"
           >
@@ -307,7 +503,7 @@ export function AuthModal({
 
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isBusy}
               className="w-full rounded-lg bg-[#E5A93B] py-2.5 text-sm font-semibold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-50 cursor-pointer"
             >
               {isSubmitting
@@ -324,14 +520,75 @@ export function AuthModal({
             <div className="flex-grow border-t border-[#27272A]" />
           </div>
 
-          <button
-            type="button"
-            disabled={isSubmitting}
-            onClick={handleGoogleSignIn}
-            className="w-full rounded-lg border border-[#27272A] bg-[#18181B] py-2.5 text-sm font-medium text-[#FAFAFA] hover:bg-[#27272A] disabled:opacity-50 cursor-pointer"
-          >
-            Continue with Google
-          </button>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void handleGoogleSignIn(false)}
+              className="flex w-full items-center justify-center gap-2.5 rounded-lg border border-[#27272A] bg-[#18181B] py-2.5 text-sm font-medium text-[#FAFAFA] hover:bg-[#27272A] disabled:opacity-60 cursor-pointer"
+            >
+              {isGoogleSubmitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin text-[#E5A93B]" aria-hidden="true" />
+                  <span>Connecting to Google...</span>
+                </>
+              ) : (
+                <>
+                  <GoogleGlyph />
+                  <span>Continue with Google</span>
+                </>
+              )}
+            </button>
+
+            {isInAppWebView && (
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 leading-relaxed">
+                In-app browsers (WhatsApp, Facebook, Instagram, Telegram) block Google Sign-In.
+                Tap your browser menu and choose <strong>Open in Chrome</strong>, or sign in with
+                Email above.
+              </p>
+            )}
+
+            {showGoogleFallback && (
+              <div className="rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-3 text-[11px] text-[#A1A1AA] space-y-2.5">
+                <p>
+                  {isInIframe
+                    ? 'If the Google pop-up was blocked or stalled inside the preview:'
+                    : 'Having trouble with the Google pop-up on this device? Try an alternate sign-in method:'}
+                </p>
+                <div ref={gsiContainerRef} className="min-h-[40px] flex items-center" />
+                <div className="flex flex-wrap items-center gap-2">
+                  {!isInIframe ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleGoogleSignIn(true)}
+                      className="rounded-md bg-[#18181B] border border-[#3F3F46] px-2.5 py-1.5 text-[11px] font-medium text-[#E5A93B] hover:bg-[#27272A] cursor-pointer"
+                    >
+                      Use Google Redirect Sign-In
+                    </button>
+                  ) : (
+                    <a
+                      href={typeof window !== 'undefined' ? window.location.href : '/'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md bg-[#18181B] border border-[#3F3F46] px-2.5 py-1.5 text-[11px] font-medium text-[#E5A93B] hover:bg-[#27272A]"
+                    >
+                      <span>Open in full browser tab</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  )}
+                  {isGoogleSubmitting && (
+                    <button
+                      type="button"
+                      onClick={() => setIsGoogleSubmitting(false)}
+                      className="rounded-md px-2 py-1.5 text-[11px] text-[#71717A] hover:text-[#FAFAFA] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

@@ -47,8 +47,12 @@ export const HeroSpotlight = memo(function HeroSpotlight({
   const { t } = useLanguage();
   const [activeIndex, setActiveIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
+  const [isInViewport, setIsInViewport] = useState(true);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const touchPausedRef = useRef(false);
   const touchStartXRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
 
   // Pick up to 5 featured slides (prioritizing featured flag, then downloads)
   const slides = useMemo(() => {
@@ -69,13 +73,26 @@ export const HeroSpotlight = memo(function HeroSpotlight({
   }, [movies.length]);
 
   useEffect(() => {
-    if (slides.length <= 1 || isPaused) return;
+    const el = sectionRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setIsInViewport(entry.isIntersecting);
+      },
+      { threshold: 0.05 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (slides.length <= 1 || isPaused || !isInViewport) return;
     let timerId: number | null = null;
 
     const schedule = () => {
       if (document.hidden) return;
       timerId = window.setInterval(() => {
-        if (!document.hidden) {
+        if (!document.hidden && !touchPausedRef.current) {
           setActiveIndex((prev) => (prev + 1) % slides.length);
         }
       }, SLIDE_INTERVAL_MS);
@@ -97,18 +114,18 @@ export const HeroSpotlight = memo(function HeroSpotlight({
       if (timerId !== null) window.clearInterval(timerId);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [slides.length, isPaused]);
+  }, [slides.length, isPaused, isInViewport]);
 
-  // Preload next slide image so slide transitions render instantaneously
+  // Preload next slide image only while hero is visible
   useEffect(() => {
-    if (slides.length <= 1) return;
+    if (slides.length <= 1 || !isInViewport) return;
     const nextMovie = slides[(safeIndex + 1) % slides.length];
     const nextSrc = nextMovie?.backdropUrl || nextMovie?.posterUrl;
     if (!nextSrc) return;
     const img = new Image();
     img.referrerPolicy = 'no-referrer';
     img.src = nextSrc;
-  }, [slides, safeIndex]);
+  }, [slides, safeIndex, isInViewport]);
 
   const goPrev = () => {
     if (slides.length <= 1) return;
@@ -122,18 +139,23 @@ export const HeroSpotlight = memo(function HeroSpotlight({
 
   const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
     touchStartXRef.current = e.touches[0]?.clientX ?? null;
-    setIsPaused(true);
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+    touchPausedRef.current = true;
   };
 
   const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
     const startX = touchStartXRef.current;
+    const startY = touchStartYRef.current;
     const endX = e.changedTouches[0]?.clientX ?? null;
+    const endY = e.changedTouches[0]?.clientY ?? null;
     touchStartXRef.current = null;
-    setIsPaused(false);
+    touchStartYRef.current = null;
+    touchPausedRef.current = false;
     if (startX === null || endX === null) return;
-    const delta = startX - endX;
-    if (Math.abs(delta) < 40) return;
-    if (delta > 0) {
+    const dx = startX - endX;
+    const dy = startY !== null && endY !== null ? startY - endY : 0;
+    if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+    if (dx > 0) {
       goNext();
     } else {
       goPrev();
@@ -155,6 +177,7 @@ export const HeroSpotlight = memo(function HeroSpotlight({
 
   return (
     <section
+      ref={sectionRef}
       id="spotlight"
       aria-roledescription="carousel"
       aria-label="Featured releases carousel"
@@ -167,7 +190,7 @@ export const HeroSpotlight = memo(function HeroSpotlight({
             onMouseLeave={() => setIsPaused(false)}
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
-            className="relative overflow-hidden rounded-2xl border border-[#27272A] bg-[#111114] min-h-[340px] sm:min-h-[420px] lg:min-h-[460px] flex flex-col justify-between select-none"
+            className="relative overflow-hidden rounded-2xl border border-[#27272A] bg-[#111114] min-h-[340px] sm:min-h-[420px] lg:min-h-[460px] flex flex-col justify-between touch-pan-y"
           >
             {/* Full-bleed Cinema Still */}
             {heroImage ? (

@@ -8,9 +8,13 @@ import {
 } from 'react';
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
+  GoogleAuthProvider,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   type User,
@@ -56,9 +60,14 @@ interface AuthContextValue {
   savedMovies: SavedMovieEntry[];
   authReady: boolean;
   isAdmin: boolean;
+  authRedirectError: unknown | null;
+  redirectSignInSucceeded: boolean;
+  clearAuthRedirectError: () => void;
+  clearRedirectSignInSucceeded: () => void;
   signUpWithEmail: (email: string, password: string, displayName: string) => Promise<void>;
   logInWithEmail: (email: string, password: string) => Promise<void>;
-  logInWithGoogle: () => Promise<void>;
+  logInWithGoogle: (options?: { preferRedirect?: boolean }) => Promise<'popup' | 'redirect'>;
+  logInWithGoogleCredential: (idToken: string) => Promise<void>;
   logOut: () => Promise<void>;
   updateUserProfile: (displayName: string, favoriteGenre?: MovieGenre) => Promise<void>;
   toggleSaveMovie: (movie: Movie) => Promise<boolean>;
@@ -67,6 +76,7 @@ interface AuthContextValue {
 }
 
 const BOOTSTRAP_ADMIN_EMAIL = 'madubachigozie00@gmail.com';
+const REDIRECT_PENDING_KEY = 'tsm_google_redirect_pending';
 const AuthContext = createContext<AuthContextValue | null>(null);
 const pendingUserInit = new Map<string, Promise<void>>();
 
@@ -138,6 +148,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [savedMovies, setSavedMovies] = useState<SavedMovieEntry[]>([]);
   const [authReady, setAuthReady] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [authRedirectError, setAuthRedirectError] = useState<unknown | null>(null);
+  const [redirectSignInSucceeded, setRedirectSignInSucceeded] = useState(false);
+
+  const clearAuthRedirectError = useCallback(() => setAuthRedirectError(null), []);
+  const clearRedirectSignInSucceeded = useCallback(() => setRedirectSignInSucceeded(false), []);
+
+  useEffect(() => {
+    let active = true;
+    let hadPendingRedirect = false;
+    try {
+      hadPendingRedirect = sessionStorage.getItem(REDIRECT_PENDING_KEY) === '1';
+      if (hadPendingRedirect) {
+        sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+      }
+    } catch {
+      // Ignore sessionStorage read error
+    }
+
+    void getRedirectResult(auth)
+      .then((result) => {
+        if (!active) return;
+        if (result?.user) {
+          setRedirectSignInSucceeded(true);
+          void ensureUserDocuments(result.user).catch(() => {
+            // Error already logged by handleFirestoreError
+          });
+        } else if (hadPendingRedirect && !auth.currentUser) {
+          setAuthRedirectError(
+            new Error(
+              'Google redirect sign-in could not complete because your browser blocked cross-site cookies/storage. Try Continue with Google (pop-up) or Email/Password.'
+            )
+          );
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        console.warn('[Auth] Google redirect sign-in failed:', err);
+        setAuthRedirectError(err);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
@@ -194,7 +247,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             // Ignore cache write error
           }
         } catch (err) {
-          handleFirestoreError(err, OperationType.GET, adminPath);
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!msg.includes('client is offline')) {
+            try {
+              handleFirestoreError(err, OperationType.GET, adminPath);
+            } catch {
+              // Error already logged cleanly by handleFirestoreError; keep auth session alive
+            }
+          }
         }
       }
     });
@@ -284,9 +344,57 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await signInWithEmailAndPassword(auth, email.trim(), password);
   }, []);
 
-  const logInWithGoogle = useCallback(async () => {
-    const cred = await signInWithPopup(auth, googleProvider);
-    await ensureUserDocuments(cred.user);
+  const logInWithGoogle = useCallback(
+    async (options?: { preferRedirect?: boolean }): Promise<'popup' | 'redirect'> => {
+      setAuthRedirectError(null);
+      const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+
+      const startRedirect = async () => {
+        try {
+          sessionStorage.setItem(REDIRECT_PENDING_KEY, '1');
+        } catch {
+          // Ignore sessionStorage write error
+        }
+        await signInWithRedirect(auth, googleProvider);
+      };
+
+      if (options?.preferRedirect && !isInIframe) {
+        await startRedirect();
+        return 'redirect';
+      }
+
+      try {
+        const cred = await signInWithPopup(auth, googleProvider);
+        void ensureUserDocuments(cred.user).catch(() => {
+          // Already logged by handleFirestoreError; do not block completed Google sign-in
+        });
+        return 'popup';
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        if (
+          !isInIframe &&
+          (code === 'auth/popup-blocked' ||
+            code === 'auth/operation-not-supported-in-this-environment')
+        ) {
+          await startRedirect();
+          return 'redirect';
+        }
+        throw err;
+      }
+    },
+    []
+  );
+
+  const logInWithGoogleCredential = useCallback(async (idToken: string) => {
+    setAuthRedirectError(null);
+    const credential = GoogleAuthProvider.credential(idToken);
+    const cred = await signInWithCredential(auth, credential);
+    void ensureUserDocuments(cred.user).catch(() => {
+      // Already logged by handleFirestoreError; do not block completed Google sign-in
+    });
   }, []);
 
   const logOut = useCallback(async () => {
@@ -367,9 +475,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         savedMovies,
         authReady,
         isAdmin,
+        authRedirectError,
+        redirectSignInSucceeded,
+        clearAuthRedirectError,
+        clearRedirectSignInSucceeded,
         signUpWithEmail,
         logInWithEmail,
         logInWithGoogle,
+        logInWithGoogleCredential,
         logOut,
         updateUserProfile,
         toggleSaveMovie,

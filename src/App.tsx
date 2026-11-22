@@ -367,6 +367,9 @@ export default function App() {
     savedMovies,
     authReady,
     isAdmin,
+    authRedirectError,
+    redirectSignInSucceeded,
+    clearRedirectSignInSucceeded,
     toggleSaveMovie,
     isMovieSaved,
     updateUserProfile,
@@ -494,11 +497,11 @@ export default function App() {
     };
     if (typeof win.requestIdleCallback === 'function') {
       const id = win.requestIdleCallback(() => buildAndSaveOfflineSearchIndex(movies), {
-        timeout: 1200,
+        timeout: 2200,
       });
       return () => win.cancelIdleCallback?.(id);
     }
-    const timer = window.setTimeout(() => buildAndSaveOfflineSearchIndex(movies), 450);
+    const timer = window.setTimeout(() => buildAndSaveOfflineSearchIndex(movies), 900);
     return () => window.clearTimeout(timer);
   }, [movies]);
 
@@ -583,6 +586,19 @@ export default function App() {
     window.addEventListener('temple-app-notice', onAppNotice);
     return () => window.removeEventListener('temple-app-notice', onAppNotice);
   }, [showNotice]);
+
+  useEffect(() => {
+    if (redirectSignInSucceeded) {
+      showNotice('Signed in with Google.');
+      clearRedirectSignInSucceeded();
+    }
+  }, [redirectSignInSucceeded, clearRedirectSignInSucceeded, showNotice]);
+
+  useEffect(() => {
+    if (authRedirectError) {
+      setAuthModalState({ open: true, mode: 'login' });
+    }
+  }, [authRedirectError]);
 
   const tryDailyNotifyRef = useRef(tryDispatchDailyNotification);
   useEffect(() => {
@@ -1580,7 +1596,7 @@ export default function App() {
         document.getElementById(anchorId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 60);
     } else {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      window.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, []);
 

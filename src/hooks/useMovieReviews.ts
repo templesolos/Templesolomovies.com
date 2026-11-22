@@ -36,51 +36,63 @@ export function useMovieReviews(currentUserId?: string) {
   const [isLoadingReviews, setIsLoadingReviews] = useState(true);
 
   useEffect(() => {
-    const path = 'movieReviews';
-    const reviewsQuery = query(
-      collection(db, path),
-      where('rating', '>=', 1),
-      where('rating', '<=', 5)
-    );
+    let unsubscribe: (() => void) | null = null;
+    let cancelled = false;
 
-    const unsubscribe = onSnapshot(
-      reviewsQuery,
-      (snapshot) => {
-        const next: MovieReview[] = snapshot.docs.map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          const createdAtMs = toEpochMs(data.createdAt);
-          const updatedAtMs = toEpochMs(data.updatedAt);
-          return {
-            reviewId: typeof data.reviewId === 'string' ? data.reviewId : d.id,
-            movieId: typeof data.movieId === 'string' ? data.movieId : '',
-            userId: typeof data.userId === 'string' ? data.userId : '',
-            authorName:
-              typeof data.authorName === 'string' && data.authorName.trim()
-                ? data.authorName
-                : 'Member',
-            rating: Number(data.rating) || 0,
-            headline: typeof data.headline === 'string' ? data.headline : '',
-            body: typeof data.body === 'string' ? data.body : '',
-            containsSpoilers: Boolean(data.containsSpoilers),
-            createdAtMs,
-            updatedAtMs,
-          };
-        });
+    const attach = () => {
+      if (cancelled) return;
+      const path = 'movieReviews';
+      const reviewsQuery = query(
+        collection(db, path),
+        where('rating', '>=', 1),
+        where('rating', '<=', 5)
+      );
 
-        setReviews(
-          next
-            .filter((r) => r.movieId && r.userId && r.rating >= 1 && r.rating <= 5 && r.body)
-            .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-        );
-        setIsLoadingReviews(false);
-      },
-      (err) => {
-        setIsLoadingReviews(false);
-        handleFirestoreError(err, OperationType.LIST, path);
-      }
-    );
+      unsubscribe = onSnapshot(
+        reviewsQuery,
+        (snapshot) => {
+          const next: MovieReview[] = snapshot.docs.map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            const createdAtMs = toEpochMs(data.createdAt);
+            const updatedAtMs = toEpochMs(data.updatedAt);
+            return {
+              reviewId: typeof data.reviewId === 'string' ? data.reviewId : d.id,
+              movieId: typeof data.movieId === 'string' ? data.movieId : '',
+              userId: typeof data.userId === 'string' ? data.userId : '',
+              authorName:
+                typeof data.authorName === 'string' && data.authorName.trim()
+                  ? data.authorName
+                  : 'Member',
+              rating: Number(data.rating) || 0,
+              headline: typeof data.headline === 'string' ? data.headline : '',
+              body: typeof data.body === 'string' ? data.body : '',
+              containsSpoilers: Boolean(data.containsSpoilers),
+              createdAtMs,
+              updatedAtMs,
+            };
+          });
 
-    return () => unsubscribe();
+          setReviews(
+            next
+              .filter((r) => r.movieId && r.userId && r.rating >= 1 && r.rating <= 5 && r.body)
+              .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+          );
+          setIsLoadingReviews(false);
+        },
+        (err) => {
+          setIsLoadingReviews(false);
+          handleFirestoreError(err, OperationType.LIST, path);
+        }
+      );
+    };
+
+    const timer = window.setTimeout(attach, 1100);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      unsubscribe?.();
+    };
   }, []);
 
   const reviewsByMovie = useMemo(() => {

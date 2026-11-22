@@ -59,7 +59,7 @@ export function DownloadQualityModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="download-quality-title"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 p-0 sm:p-4 backdrop-blur-sm overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/90 md:bg-black/80 p-0 sm:p-4 md:backdrop-blur-sm overflow-y-auto"
     >
       <div className="w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-[#27272A] bg-[#111114] p-5 sm:p-6 shadow-2xl max-h-[92dvh] overflow-y-auto">
         <div className="flex items-start justify-between gap-3 border-b border-[#27272A] pb-4 mb-4">

@@ -162,10 +162,11 @@ function storeSpotifySid(sid: string) {
 
 export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const initialCachedTracks = useMemo(() => loadCachedMusicTracks(), []);
-  const [tracks, setTracks] = useState<MusicTrack[]>(initialCachedTracks);
-  const [currentTrack, setCurrentTrack] = useState<MusicTrack | null>(() => initialCachedTracks[0] || null);
+  const seedTracks = initialCachedTracks.length > 0 ? initialCachedTracks : STATIC_CURATED_MUSIC_TRACKS;
+  const [tracks, setTracks] = useState<MusicTrack[]>(seedTracks);
+  const [currentTrack, setCurrentTrack] = useState<MusicTrack | null>(() => seedTracks[0] || null);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [isLoadingTracks, setIsLoadingTracks] = useState(() => initialCachedTracks.length === 0);
+  const [isLoadingTracks, setIsLoadingTracks] = useState(false);
   const [trackError, setTrackError] = useState<string | null>(null);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -492,27 +493,23 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     [searchTracks]
   );
 
-  // Initial load: defer when cached tracks are already hydrated so critical movie catalog loads first
+  // Initial load: defer background track refresh so critical movie catalog and first scroll paint first
   useEffect(() => {
     const runInitialFetch = () => {
       void fetchSpotifyStatus();
       void searchTracks('Afrobeats', 'All');
     };
 
-    if (initialCachedTracks.length > 0) {
-      const win = window as Window & {
-        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-        cancelIdleCallback?: (id: number) => void;
-      };
-      if (typeof win.requestIdleCallback === 'function') {
-        const id = win.requestIdleCallback(runInitialFetch, { timeout: 900 });
-        return () => win.cancelIdleCallback?.(id);
-      }
-      const timer = window.setTimeout(runInitialFetch, 250);
-      return () => window.clearTimeout(timer);
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(runInitialFetch, { timeout: 1400 });
+      return () => win.cancelIdleCallback?.(id);
     }
-
-    runInitialFetch();
+    const timer = window.setTimeout(runInitialFetch, initialCachedTracks.length > 0 ? 450 : 250);
+    return () => window.clearTimeout(timer);
   }, [fetchSpotifyStatus, searchTracks, initialCachedTracks.length]);
 
   // Listen for OAuth popup completion

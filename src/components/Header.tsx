@@ -217,7 +217,7 @@ export const Header = memo(function Header({
   };
 
   return (
-    <header className="sticky top-0 z-40 border-b border-[#27272A] bg-[#09090B]/98">
+    <header className="relative lg:sticky lg:top-0 z-40 border-b border-[#27272A] bg-[#09090B]">
       <div className="mx-auto flex max-w-[1440px] flex-wrap md:flex-nowrap items-center justify-between gap-x-2.5 gap-y-2.5 sm:gap-5 px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3 min-w-0">
         {/* Zone 1: Scalable Temple Cinema SVG Icon (28px) & Gold Wordmark */}
         <button

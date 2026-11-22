@@ -1273,7 +1273,7 @@ export function ChessLounge({
                   <div
                     role="dialog"
                     aria-label={t('chessChoosePromotion')}
-                    className="absolute inset-0 z-30 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
+                    className="absolute inset-0 z-30 flex items-center justify-center bg-black/85 md:bg-black/70 md:backdrop-blur-xs p-4"
                   >
                     <div className="rounded-xl border border-[#27272A] bg-[#111114] p-4 shadow-2xl text-center">
                       <p className="text-xs font-semibold text-[#FAFAFA] mb-3">

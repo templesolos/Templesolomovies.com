@@ -733,7 +733,7 @@ export function MovieDetailModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090B]/90 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090B]/95 md:bg-[#09090B]/90 md:backdrop-blur-sm p-2 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="detail-modal-title"
@@ -746,7 +746,7 @@ export function MovieDetailModal({
         {/* Header */}
         <div
           ref={stickyHeaderRef}
-          className="flex items-center justify-between border-b border-[#27272A] px-4 sm:px-6 py-3.5 sm:py-4 sticky top-0 z-20 bg-[#111114]/95 backdrop-blur-md"
+          className="flex items-center justify-between border-b border-[#27272A] px-4 sm:px-6 py-3.5 sm:py-4 sticky top-0 z-20 bg-[#111114] md:bg-[#111114]/95 md:backdrop-blur-md"
         >
           <div className="min-w-0">
             <div className="flex items-center gap-2">

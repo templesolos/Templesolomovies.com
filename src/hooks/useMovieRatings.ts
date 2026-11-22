@@ -163,40 +163,52 @@ export function useMovieRatings(
   const isSyncingRef = useRef(false);
 
   useEffect(() => {
-    const path = 'movieRatings';
-    const ratingsQuery = query(
-      collection(db, path),
-      where('rating', '>=', 1),
-      where('rating', '<=', 5)
-    );
+    let unsubscribe: (() => void) | null = null;
+    let cancelled = false;
 
-    const unsubscribe = onSnapshot(
-      ratingsQuery,
-      (snapshot) => {
-        const next: RatingRecord[] = snapshot.docs
-          .map((d) => {
-            const data = d.data() as Partial<RatingRecord>;
-            return {
-              ratingId: data.ratingId || d.id,
-              movieId: data.movieId || '',
-              userId: data.userId || '',
-              rating: Number(data.rating) || 0,
-            };
-          })
-          .filter((r) => r.movieId && r.rating >= 1 && r.rating <= 5);
-        setRecords(next);
-        try {
-          localStorage.setItem(RATINGS_CACHE_KEY, JSON.stringify(next.slice(0, 300)));
-        } catch {
-          // Ignore quota error
+    const attach = () => {
+      if (cancelled) return;
+      const path = 'movieRatings';
+      const ratingsQuery = query(
+        collection(db, path),
+        where('rating', '>=', 1),
+        where('rating', '<=', 5)
+      );
+
+      unsubscribe = onSnapshot(
+        ratingsQuery,
+        (snapshot) => {
+          const next: RatingRecord[] = snapshot.docs
+            .map((d) => {
+              const data = d.data() as Partial<RatingRecord>;
+              return {
+                ratingId: data.ratingId || d.id,
+                movieId: data.movieId || '',
+                userId: data.userId || '',
+                rating: Number(data.rating) || 0,
+              };
+            })
+            .filter((r) => r.movieId && r.rating >= 1 && r.rating <= 5);
+          setRecords(next);
+          try {
+            localStorage.setItem(RATINGS_CACHE_KEY, JSON.stringify(next.slice(0, 300)));
+          } catch {
+            // Ignore quota error
+          }
+        },
+        (err) => {
+          handleFirestoreError(err, OperationType.LIST, path);
         }
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, path);
-      }
-    );
+      );
+    };
 
-    return () => unsubscribe();
+    const timer = window.setTimeout(attach, 900);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      unsubscribe?.();
+    };
   }, []);
 
   const syncPendingRatings = useCallback(async () => {

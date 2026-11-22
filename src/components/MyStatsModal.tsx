@@ -111,7 +111,7 @@ export function MyStatsModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="my-stats-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 sm:p-4 backdrop-blur-sm overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 md:bg-black/80 p-3 sm:p-4 md:backdrop-blur-sm overflow-y-auto"
     >
       <div className="w-full max-w-2xl rounded-2xl border border-[#27272A] bg-[#111114] p-5 sm:p-6 shadow-2xl my-auto max-h-[92vh] overflow-y-auto space-y-5">
         {/* 1. Profile Header */}
