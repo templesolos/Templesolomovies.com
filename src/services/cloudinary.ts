@@ -82,18 +82,24 @@ export async function compressPosterIfNeeded(
 
   if (
     !file ||
-    (!forceJpgConversion && file.size <= maxBytes && isStandardPoster) ||
+    (!forceJpgConversion && file.size <= maxBytes) ||
     (file.size <= maxBytes && isStandardPoster) ||
     typeof document === 'undefined'
   ) {
     return file;
   }
+
+  const encodeCanvas = (canvas: HTMLCanvasElement, quality: number) =>
+    new Promise<Blob | null>((resolveBlob) => {
+      canvas.toBlob((blob) => resolveBlob(blob), 'image/jpeg', quality);
+    });
+
   return new Promise<File>((resolve) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
-    img.onload = () => {
+    img.onload = async () => {
       try {
-        const maxWidth = 1080;
+        const maxWidth = 960;
         const scale = img.width > maxWidth ? maxWidth / img.width : 1;
         const width = Math.max(1, Math.round(img.width * scale));
         const height = Math.max(1, Math.round(img.height * scale));
@@ -107,19 +113,22 @@ export async function compressPosterIfNeeded(
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        canvas.toBlob(
-          (blob) => {
-            URL.revokeObjectURL(objectUrl);
-            if (!blob || (!forceJpgConversion && blob.size >= file.size)) {
-              resolve(file);
-              return;
-            }
-            const cleanBase = (file.name || 'poster').replace(/\.[^/.]+$/, '');
-            resolve(new File([blob], `${cleanBase}.jpg`, { type: 'image/jpeg' }));
-          },
-          'image/jpeg',
-          0.84
-        );
+
+        let chosenBlob: Blob | null = null;
+        for (const q of [0.84, 0.72, 0.58, 0.45]) {
+          const candidate = await encodeCanvas(canvas, q);
+          if (!candidate) break;
+          chosenBlob = candidate;
+          if (candidate.size <= maxBytes) break;
+        }
+
+        URL.revokeObjectURL(objectUrl);
+        if (!chosenBlob || (!forceJpgConversion && chosenBlob.size >= file.size && file.size <= maxBytes)) {
+          resolve(file);
+          return;
+        }
+        const cleanBase = (file.name || 'poster').replace(/\.[^/.]+$/, '');
+        resolve(new File([chosenBlob], `${cleanBase}.jpg`, { type: 'image/jpeg' }));
       } catch {
         URL.revokeObjectURL(objectUrl);
         resolve(file);

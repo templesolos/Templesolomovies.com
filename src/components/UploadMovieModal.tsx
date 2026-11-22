@@ -636,7 +636,7 @@ export function UploadMovieModal({
 
     try {
       const preparedPoster = posterFile
-        ? await compressPosterIfNeeded(posterFile, 600 * 1024, true)
+        ? await compressPosterIfNeeded(posterFile, 380 * 1024, true)
         : null;
 
       const runChunkedUpload = async (chunkSizeBytes: number): Promise<Movie> => {
@@ -820,7 +820,7 @@ export function UploadMovieModal({
             createdUploadId = null;
           }
           setUploadProgress(0);
-          setUploadStatusText('Retrying with 768 KB proxy-safe chunks...');
+          setUploadStatusText('Retrying with 256 KB proxy-safe chunks...');
           movie = await runChunkedUpload(FALLBACK_CHUNK_SIZE_BYTES);
         } else {
           throw chunkedErr;

@@ -1,7 +1,7 @@
 {
   "id": "/",
   "name": "Temple Cinema",
-  "short_name": "Temple Cinema",
+  "short_name": "TempleCinema",
   "description": "Watch African movies, trailers and AI films on Temple Cinema",
   "start_url": "/",
   "scope": "/",

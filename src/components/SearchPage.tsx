@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Bookmark,
   CheckCircle2,
+  Clock,
   Disc3,
   Download,
   ExternalLink,
@@ -38,6 +39,9 @@ import {
   clearRecentSearches,
   loadRecentSearches,
   queryCachedOfflineMovies,
+  RECENT_SEARCHES_EVENT,
+  RECENT_SEARCHES_KEY,
+  removeRecentSearch,
   saveRecentSearch,
   type SearchSortOrder,
 } from '../utils/offlineSearchIndex';
@@ -159,7 +163,26 @@ export const SearchPage = memo(function SearchPage({
   const [downloadedOnly, setDownloadedOnly] = useState(false);
   const [minImdbRating, setMinImdbRating] = useState<number>(0);
   const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
+  const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
   const [mobileFiltersExpanded, setMobileFiltersExpanded] = useState(true);
+
+  useEffect(() => {
+    const syncFromEvent = (e: Event) => {
+      const detail = (e as CustomEvent<string[]>).detail;
+      setRecentSearches(Array.isArray(detail) ? detail : loadRecentSearches());
+    };
+    const syncFromStorage = (e: StorageEvent) => {
+      if (e.key === RECENT_SEARCHES_KEY) {
+        setRecentSearches(loadRecentSearches());
+      }
+    };
+    window.addEventListener(RECENT_SEARCHES_EVENT, syncFromEvent);
+    window.addEventListener('storage', syncFromStorage);
+    return () => {
+      window.removeEventListener(RECENT_SEARCHES_EVENT, syncFromEvent);
+      window.removeEventListener('storage', syncFromStorage);
+    };
+  }, []);
 
   useEffect(() => {
     if (selectedGenre !== 'Music') return;
@@ -308,6 +331,7 @@ export const SearchPage = memo(function SearchPage({
     if (searchQuery.trim()) {
       setRecentSearches(saveRecentSearch(searchQuery));
     }
+    setSearchDropdownOpen(false);
   };
 
   const handleResetAll = () => {
@@ -323,6 +347,7 @@ export const SearchPage = memo(function SearchPage({
   const handleApplyRecent = (term: string) => {
     onSearchChange(term);
     setRecentSearches(saveRecentSearch(term));
+    setSearchDropdownOpen(false);
   };
 
   return (
@@ -404,6 +429,15 @@ export const SearchPage = memo(function SearchPage({
           {/* Dedicated Search Input */}
           <form
             onSubmit={handleSubmitSearch}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                const trimmed = searchQuery.trim();
+                if (trimmed.length >= 2) {
+                  setRecentSearches(saveRecentSearch(trimmed));
+                }
+                setSearchDropdownOpen(false);
+              }
+            }}
             role="search"
             aria-label="Search cached movies"
             className="relative w-full lg:max-w-md min-w-0"
@@ -415,7 +449,26 @@ export const SearchPage = memo(function SearchPage({
             <input
               type="search"
               value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
+              onFocus={() => {
+                setRecentSearches(loadRecentSearches());
+                setSearchDropdownOpen(true);
+              }}
+              onClick={() => {
+                setRecentSearches(loadRecentSearches());
+                setSearchDropdownOpen(true);
+              }}
+              onChange={(e) => {
+                onSearchChange(e.target.value);
+                setSearchDropdownOpen(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setSearchDropdownOpen(false);
+                }
+              }}
+              aria-expanded={searchDropdownOpen && recentSearches.length > 0}
+              aria-controls="searchpage-recent-searches-dropdown"
+              aria-autocomplete="list"
               placeholder="Title, director, genre, year, or keyword..."
               aria-label="Search cached movies"
               className="w-full min-h-[44px] rounded-xl border border-[#3F3F46] bg-[#09090B] py-2.5 pl-10 pr-11 text-base text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none transition-colors"
@@ -423,12 +476,76 @@ export const SearchPage = memo(function SearchPage({
             {searchQuery && (
               <button
                 type="button"
-                onClick={() => onSearchChange('')}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onSearchChange('');
+                  setSearchDropdownOpen(true);
+                }}
                 aria-label={t('clearSearch')}
                 className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
+            )}
+
+            {searchDropdownOpen && recentSearches.length > 0 && (
+              <div
+                id="searchpage-recent-searches-dropdown"
+                role="listbox"
+                aria-label="Recent Searches"
+                className="absolute left-0 right-0 top-full mt-2 z-40 rounded-xl border border-[#27272A] bg-[#111114] shadow-2xl overflow-hidden"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-[#27272A] px-3.5 py-2 bg-[#09090B]">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
+                    <Clock className="h-3 w-3 text-[#E6A93C]" aria-hidden="true" />
+                    <span>Recent Searches</span>
+                  </span>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setRecentSearches(clearRecentSearches());
+                      setSearchDropdownOpen(false);
+                    }}
+                    className="text-[11px] font-medium text-[#71717A] hover:text-[#E6A93C] transition-colors cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+                <ul className="py-1 divide-y divide-[#27272A]/50">
+                  {recentSearches.map((term) => (
+                    <li
+                      key={term}
+                      className="flex items-center justify-between gap-1 px-1.5 hover:bg-[#18181B] transition-colors"
+                    >
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={searchQuery.trim().toLowerCase() === term.toLowerCase()}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => handleApplyRecent(term)}
+                        className="flex-1 min-h-[42px] flex items-center gap-2.5 px-2.5 py-2 text-left text-xs sm:text-sm text-[#FAFAFA] truncate cursor-pointer"
+                      >
+                        <Clock className="h-3.5 w-3.5 text-[#71717A] shrink-0" aria-hidden="true" />
+                        <span className="truncate">{term}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          const next = removeRecentSearch(term);
+                          setRecentSearches(next);
+                          if (next.length === 0) setSearchDropdownOpen(false);
+                        }}
+                        aria-label={`Remove ${term} from recent searches`}
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#71717A] hover:text-[#FAFAFA] hover:bg-[#27272A]/60 transition-colors cursor-pointer shrink-0"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </form>
         </div>

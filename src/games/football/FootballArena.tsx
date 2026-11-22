@@ -19,6 +19,7 @@ import {
   Wifi,
   Zap,
 } from 'lucide-react';
+import { resolveApiUrl } from '../../services/cloudinary';
 import { stadiumAudio } from './audio';
 import {
   createRandomFreeKickSpot,
@@ -202,7 +203,7 @@ export function FootballArena({
 
   const loadLeaderboard = useCallback(async () => {
     try {
-      const resp = await fetch('/api/games/football/leaderboard');
+      const resp = await fetch(resolveApiUrl('/api/games/football/leaderboard'));
       if (resp.ok) {
         const data = (await resp.json()) as { leaderboard?: FootballLeaderboardEntry[] };
         if (Array.isArray(data.leaderboard)) {
@@ -259,7 +260,7 @@ export function FootballArena({
     }
 
     try {
-      const resp = await fetch('/api/games/football/profile', {
+      const resp = await fetch(resolveApiUrl('/api/games/football/profile'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -287,7 +288,7 @@ export function FootballArena({
   const recordBotResultToServer = useCallback(
     async (won: boolean, goals: number, saves: number, freeKickScore: number) => {
       try {
-        const resp = await fetch('/api/games/football/record-result', {
+        const resp = await fetch(resolveApiUrl('/api/games/football/record-result'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -512,7 +513,13 @@ export function FootballArena({
 
   // Connect Socket.IO client when user selects Online mode (and clean up on unmount)
   useEffect(() => {
-    const rawGameBase = (import.meta.env.VITE_GAME_SERVER_URL || '').trim().replace(/\/+$/, '');
+    const rawGameBase = (
+      import.meta.env.VITE_GAME_SERVER_URL ||
+      import.meta.env.VITE_API_BASE_URL ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
     const socketTarget = rawGameBase ? `${rawGameBase}/football` : '/football';
     const socket = io(socketTarget, {
       path: '/socket.io/',

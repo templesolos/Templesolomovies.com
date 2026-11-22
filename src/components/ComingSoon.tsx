@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
 import { isValidNotificationEmail } from '../hooks/useUpcomingNotifications';
 import { compressPosterIfNeeded, validatePosterFile } from '../services/cloudinary';
 import type { MovieGenre, MovieQuality, UpcomingMovie } from '../types/cinema';
@@ -72,9 +73,15 @@ function getDaysUntil(dateStr: string): number {
 }
 
 function UpcomingPoster({ posterUrl, title }: { posterUrl: string; title: string }) {
-  const [failed, setFailed] = useState(false);
+  const [fallbackLevel, setFallbackLevel] = useState<0 | 1 | 2>(0);
+  const resolvedSrc =
+    fallbackLevel === 0
+      ? posterUrl || resolveStaticPosterAsset('', title)
+      : fallbackLevel === 1
+        ? getFallbackPosterByKey(title)
+        : '';
 
-  if (!posterUrl || failed) {
+  if (!resolvedSrc || fallbackLevel === 2) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-[#18181B] to-[#09090B] p-4 text-center">
         <Film className="h-8 w-8 text-[#E5A93B]/60 mb-2" aria-hidden="true" />
@@ -87,12 +94,12 @@ function UpcomingPoster({ posterUrl, title }: { posterUrl: string; title: string
 
   return (
     <img
-      src={posterUrl}
+      src={resolvedSrc}
       alt={`${title} upcoming release poster`}
       loading="lazy"
       decoding="async"
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={() => setFallbackLevel((prev) => (prev === 0 ? 1 : 2))}
       className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
     />
   );
@@ -534,9 +541,9 @@ export const ComingSoon = memo(function ComingSoon({
           role="dialog"
           aria-modal="true"
           aria-labelledby="add-upcoming-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm overflow-y-auto"
         >
-          <div className="w-full max-w-lg rounded-2xl border border-[#27272A] bg-[#111114] p-6 shadow-2xl">
+          <div className="w-full max-w-lg rounded-2xl border border-[#27272A] bg-[#111114] p-6 shadow-2xl my-auto max-h-[92dvh] overflow-y-auto">
             <div className="flex items-center justify-between gap-3 mb-5">
               <h3 id="add-upcoming-title" className="font-display text-lg font-bold text-[#FAFAFA]">
                 {t('addUpcomingBtn')}

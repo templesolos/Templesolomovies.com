@@ -9,6 +9,11 @@ import {
   type ReactNode,
 } from 'react';
 import type { MusicTrack, SpotifySessionStatus } from '../types/music';
+import { resolveApiUrl } from '../services/cloudinary';
+import {
+  searchItunesPreviewsDirect,
+  STATIC_CURATED_MUSIC_TRACKS,
+} from '../data/staticShowcaseCatalog';
 
 interface SpotifySdkPlayer {
   connect: () => Promise<boolean>;
@@ -316,11 +321,12 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 
   const fetchSpotifyStatus = useCallback(async () => {
     try {
-      const resp = await fetch('/api/spotify/status', {
+      const resp = await fetch(resolveApiUrl('/api/spotify/status'), {
         credentials: 'include',
         headers: authHeaders(),
       });
-      if (!resp.ok) return;
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!resp.ok || !ct.includes('application/json')) return;
       const data = (await resp.json()) as SpotifySessionStatus;
       setSpotifyStatus(data);
     } catch {
@@ -391,13 +397,53 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
         const params = new URLSearchParams();
         if (cleanQuery) params.set('q', cleanQuery);
         if (activeGenre && activeGenre !== 'All') params.set('genre', activeGenre);
-        const resp = await fetch(`/api/music/tracks?${params.toString()}`, {
-          credentials: 'include',
-          headers: authHeaders(),
-          signal: controller.signal,
-        });
-        const data = (await resp.json()) as { tracks?: MusicTrack[]; error?: string };
-        const nextTracks = Array.isArray(data.tracks) ? data.tracks : [];
+        let nextTracks: MusicTrack[] = [];
+        let backendError: string | null = null;
+
+        try {
+          const resp = await fetch(resolveApiUrl(`/api/music/tracks?${params.toString()}`), {
+            credentials: 'include',
+            headers: authHeaders(),
+            signal: controller.signal,
+          });
+          const ct = (resp.headers.get('content-type') || '').toLowerCase();
+          if (resp.ok && ct.includes('application/json')) {
+            const data = (await resp.json()) as { tracks?: MusicTrack[]; error?: string };
+            if (Array.isArray(data.tracks) && data.tracks.length > 0) {
+              nextTracks = data.tracks;
+            } else if (data.error) {
+              backendError = data.error;
+            }
+          }
+        } catch (backendErr) {
+          if ((backendErr as { name?: string })?.name === 'AbortError') throw backendErr;
+        }
+
+        // Static host fallback (Vercel / Netlify): fetch official 30s previews & artwork directly from iTunes Search (CORS *)
+        if (nextTracks.length === 0) {
+          try {
+            nextTracks = await searchItunesPreviewsDirect(cleanQuery, activeGenre, controller.signal);
+          } catch (itunesErr) {
+            if ((itunesErr as { name?: string })?.name === 'AbortError') throw itunesErr;
+          }
+        }
+
+        if (nextTracks.length === 0) {
+          const filteredCurated = STATIC_CURATED_MUSIC_TRACKS.filter((item) => {
+            const matchesGenre =
+              !activeGenre ||
+              activeGenre === 'All' ||
+              (item.genre || '').toLowerCase().includes(activeGenre.toLowerCase());
+            const matchesQuery =
+              !cleanQuery ||
+              `${item.title} ${item.artist} ${item.album} ${item.genre || ''}`
+                .toLowerCase()
+                .includes(cleanQuery.toLowerCase());
+            return matchesGenre && matchesQuery;
+          });
+          nextTracks = filteredCurated.length > 0 ? filteredCurated : STATIC_CURATED_MUSIC_TRACKS;
+        }
+
         if (controller.signal.aborted) return;
 
         setTracks(nextTracks);
@@ -413,16 +459,18 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
           if ((!cleanQuery || cleanQuery.toLowerCase() === 'afrobeats') && activeGenre === 'All') {
             saveCachedMusicTracks(nextTracks);
           }
+          setTrackError(null);
+        } else if (backendError) {
+          setTrackError(backendError);
         }
         // Set initial track display ONLY when none selected yet, WITHOUT starting playback
         setCurrentTrack((prev) => prev || nextTracks[0] || null);
-        if (!resp.ok && data.error) {
-          setTrackError(data.error);
-        }
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') return;
         if (tracksRef.current.length === 0) {
-          setTrackError('Unable to load music tracks while offline.');
+          setTracks(STATIC_CURATED_MUSIC_TRACKS);
+          setCurrentTrack((prev) => prev || STATIC_CURATED_MUSIC_TRACKS[0] || null);
+          setTrackError(null);
         }
       } finally {
         if (searchAbortRef.current === controller) {
@@ -514,7 +562,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
         name: 'Temple Cinema',
         volume: 0.85,
         getOAuthToken: (cb) => {
-          void fetch('/api/spotify/token', {
+          void fetch(resolveApiUrl('/api/spotify/token'), {
             credentials: 'include',
             headers: authHeaders(),
           })
@@ -592,7 +640,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 
   const fetchFreshToken = useCallback(async (): Promise<string | null> => {
     try {
-      const resp = await fetch('/api/spotify/token', {
+      const resp = await fetch(resolveApiUrl('/api/spotify/token'), {
         credentials: 'include',
         headers: authHeaders(),
       });
@@ -756,7 +804,12 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 
   const connectSpotify = useCallback(async () => {
     try {
-      const resp = await fetch('/api/spotify/auth-url', { credentials: 'include' });
+      const resp = await fetch(resolveApiUrl('/api/spotify/auth-url'), { credentials: 'include' });
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('application/json')) {
+        showNotice('Spotify OAuth requires the Node backend; 30s music previews work directly below.');
+        return;
+      }
       const data = (await resp.json()) as {
         configured?: boolean;
         url?: string | null;
@@ -785,7 +838,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const disconnectSpotify = useCallback(async () => {
     pauseMusic();
     try {
-      await fetch('/api/spotify/logout', {
+      await fetch(resolveApiUrl('/api/spotify/logout'), {
         method: 'POST',
         credentials: 'include',
         headers: authHeaders(),

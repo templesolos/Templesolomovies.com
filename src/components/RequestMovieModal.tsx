@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Film, Send, ThumbsUp, X } from 'lucide-react';
+import { resolveApiUrl } from '../services/cloudinary';
 import type { MovieRequestItem } from '../types/cinema';
 
 interface RequestMovieModalProps {
@@ -26,7 +27,7 @@ export function RequestMovieModal({
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
-    void fetch('/api/requests')
+    void fetch(resolveApiUrl('/api/requests'))
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { requests?: MovieRequestItem[] } | null) => {
         if (active && Array.isArray(data?.requests)) {
@@ -56,7 +57,7 @@ export function RequestMovieModal({
     setError('');
     setSubmitting(true);
     try {
-      const res = await fetch('/api/requests', {
+      const res = await fetch(resolveApiUrl('/api/requests'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -84,7 +85,7 @@ export function RequestMovieModal({
 
   const handleUpvote = async (id: string) => {
     try {
-      const res = await fetch(`/api/requests/${encodeURIComponent(id)}/upvote`, {
+      const res = await fetch(resolveApiUrl(`/api/requests/${encodeURIComponent(id)}/upvote`), {
         method: 'POST',
       });
       if (!res.ok) return;

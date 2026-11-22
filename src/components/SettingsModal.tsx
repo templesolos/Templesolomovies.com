@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { LANGUAGES, useLanguage, type AppLanguage } from '../contexts/LanguageContext';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import {
   DOWNLOAD_QUALITY_OPTIONS,
   VIDEO_QUALITY_OPTIONS,
@@ -49,6 +50,7 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const { language, t } = useLanguage();
+  const { apkUrl, apkMimeType, hasApkFile, install, notifyDownloadStarted } = usePWAInstall();
   const [isClearingCache, setIsClearingCache] = useState(false);
   const [justClearedCache, setJustClearedCache] = useState(false);
 
@@ -452,15 +454,38 @@ export function SettingsModal({
                     <p className="text-xs text-[#A1A1AA] leading-relaxed">
                       {t('settingsAboutDesc')}
                     </p>
-                    <a
-                      href={WHATSAPP_CHANNEL_URL}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 hover:text-emerald-300 transition-colors pt-0.5"
-                    >
-                      <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{t('joinWhatsappChannel')}</span>
-                    </a>
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      {hasApkFile ? (
+                        <a
+                          href={apkUrl}
+                          type={apkMimeType}
+                          download="temple-cinema.apk"
+                          onClick={notifyDownloadStarted}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] transition-colors"
+                        >
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Download App (.apk)</span>
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void install()}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] transition-colors cursor-pointer"
+                        >
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Install App</span>
+                        </button>
+                      )}
+                      <a
+                        href={WHATSAPP_CHANNEL_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 hover:text-emerald-300 transition-colors"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t('joinWhatsappChannel')}</span>
+                      </a>
+                    </div>
                   </div>
                 </div>
               </div>

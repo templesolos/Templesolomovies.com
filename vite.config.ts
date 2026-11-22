@@ -13,7 +13,6 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'manifest.webmanifest',
-          'manifest.json',
           'offline.html',
           'favicon.ico',
           'favicon-32.png',
@@ -21,33 +20,54 @@ export default defineConfig(() => {
           'icons/icon-512.png',
           'icons/icon-512-maskable.png',
           'icons/apple-touch-icon.png',
-          'icon-192.png',
-          'icon-512.png',
-          'icon-512-maskable.png',
-          'icon-maskable-512.png',
-          'apple-touch-icon.png',
-          'screenshot-mobile.png',
-          'screenshot-desktop.png',
         ],
         manifest: false,
         workbox: {
-          cacheId: 'temple-cinema-v6',
+          cacheId: 'temple-cinema-v12',
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,webmanifest,woff,woff2}'],
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [
-            /^\/api\//,
-            /^\/auth\//,
-            /^\/storage\//,
-            /^\/ws/,
-            /^\/socket\.io\//,
-            /^\/downloads\//,
-            /^\/__/,
+          globPatterns: [
+            'assets/**/*.{js,css,woff,woff2}',
+            'index.html',
+            'offline.html',
+            'manifest.webmanifest',
+            'favicon.ico',
+            'favicon-32.png',
+            'icons/icon-192.png',
+            'icons/icon-512.png',
+            'icons/icon-512-maskable.png',
+            'icons/apple-touch-icon.png',
           ],
+          navigateFallback: null,
           runtimeCaching: [
+            {
+              urlPattern: ({ request, url }) =>
+                request.mode === 'navigate' &&
+                !url.searchParams.has('__aistudio_auth_token') &&
+                !/^\/(?:api|auth|storage|ws|socket\.io|downloads|__)/.test(url.pathname),
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'temple-cinema-pages-v12',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 8,
+                  maxAgeSeconds: 60 * 60 * 24,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+                plugins: [
+                  {
+                    handlerDidError: async () => {
+                      const offlinePage = await caches.match('/offline.html');
+                      return offlinePage || Response.error();
+                    },
+                  },
+                ],
+              },
+            },
             {
               urlPattern: /\/api\/ai\//i,
               method: 'POST',
@@ -59,7 +79,7 @@ export default defineConfig(() => {
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /\/downloads\/.*\.apk(\?.*)?$/i,
+              urlPattern: /\/(?:downloads\/.*\.apk|api\/download-app|api\/app-zip)(\?.*)?$/i,
               handler: 'NetworkOnly',
             },
             {
@@ -77,7 +97,7 @@ export default defineConfig(() => {
                   maxAgeSeconds: 60 * 60 * 24,
                 },
                 cacheableResponse: {
-                  statuses: [0, 200],
+                  statuses: [200],
                 },
               },
             },
@@ -91,17 +111,33 @@ export default defineConfig(() => {
                   maxAgeSeconds: 60 * 60,
                 },
                 cacheableResponse: {
-                  statuses: [0, 200],
+                  statuses: [200],
                 },
               },
             },
             {
-              urlPattern: ({ request }) => request.destination === 'image',
+              urlPattern: ({ request, url }) =>
+                request.destination === 'image' && url.origin === self.location.origin,
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'cinema-posters-cache',
                 expiration: {
                   maxEntries: 200,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
+            {
+              urlPattern: ({ request, url }) =>
+                request.destination === 'image' && url.origin !== self.location.origin,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'cinema-external-images-cache',
+                expiration: {
+                  maxEntries: 120,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {

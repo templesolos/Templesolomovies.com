@@ -24,6 +24,8 @@ import {
   X,
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { resolveApiUrl } from '../services/cloudinary';
+import { resolveOfflineMovieUrl } from '../hooks/useDownloadManager';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { SubmitReviewInput } from '../hooks/useMovieReviews';
 import type {
@@ -228,6 +230,7 @@ export function MovieDetailModal({
   const [landscapeNoticeDismissed, setLandscapeNoticeDismissed] = useState<boolean>(false);
   const [readingProgress, setReadingProgress] = useState<number>(0);
   const [historyCleared, setHistoryCleared] = useState<boolean>(false);
+  const [offlineBlobUrl, setOfflineBlobUrl] = useState<string | null>(null);
 
   const modalScrollRef = useRef<HTMLDivElement | null>(null);
   const stickyHeaderRef = useRef<HTMLDivElement | null>(null);
@@ -589,9 +592,35 @@ export function MovieDetailModal({
     };
   }, [movie?.id, handleRequestClose, flushPlaybackProgress, onSaveProgress]);
 
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+
+    if (!movie || isTrailerMode || activeEpisode) {
+      setOfflineBlobUrl(null);
+      return;
+    }
+
+    void resolveOfflineMovieUrl(movie.id).then((url) => {
+      if (!active) {
+        if (url) URL.revokeObjectURL(url);
+        return;
+      }
+      createdUrl = url;
+      setOfflineBlobUrl(url);
+    });
+
+    return () => {
+      active = false;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [movie?.id, isTrailerMode, activeEpisode?.id]);
+
   if (!movie) return null;
 
-  const baseVideoUrl = activeEpisode?.videoUrl || movie.videoUrl;
+  const baseVideoUrl = !activeEpisode && offlineBlobUrl ? offlineBlobUrl : activeEpisode?.videoUrl || movie.videoUrl;
   const youtubeEmbedUrl = getYouTubeEmbedUrl(movie.trailerUrl);
   const youtubeAutoplayEmbedUrl = getYouTubeEmbedUrl(movie.trailerUrl, { autoplay: true });
   const effectiveVideoUrl = isTrailerMode && !youtubeEmbedUrl ? movie.trailerUrl || baseVideoUrl : baseVideoUrl;
@@ -648,7 +677,7 @@ export function MovieDetailModal({
     e.preventDefault();
     setReportSubmitting(true);
     try {
-      const res = await fetch('/api/reports', {
+      const res = await fetch(resolveApiUrl('/api/reports'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -735,6 +764,11 @@ export function MovieDetailModal({
               {!isTrailerMode && activeEpisode && (
                 <span className="rounded border border-[#E6A93C]/50 bg-[#E6A93C]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#E6A93C] shrink-0">
                   S{activeEpisode.season} E{activeEpisode.episode}
+                </span>
+              )}
+              {!isTrailerMode && !activeEpisode && offlineBlobUrl && (
+                <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 shrink-0">
+                  Offline Ready
                 </span>
               )}
             </div>

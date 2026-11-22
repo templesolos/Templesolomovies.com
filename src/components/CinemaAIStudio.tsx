@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { resolveApiUrl } from '../services/cloudinary';
 import { downsampleFloat32, float32ToPcmBase64, pcmBase64ToFloat32 } from '../utils/liveAudio';
 
 type StudioTab = 'chat' | 'voice' | 'transcribe';
@@ -107,7 +108,7 @@ export function CinemaAIStudio() {
         .filter((m) => m.id !== 'welcome')
         .map((m) => ({ role: m.role, text: m.text }));
 
-      const res = await fetch('/api/ai/chat', {
+      const res = await fetch(resolveApiUrl('/api/ai/chat'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: trimmed, history: apiHistory }),
@@ -401,12 +402,16 @@ export function CinemaAIStudio() {
       setTranscribeError('Selected audio file is empty (0 bytes).');
       return;
     }
+    if (blob.size > 50 * 1024 * 1024) {
+      setTranscribeError('Audio file exceeds the 50 MB transcription limit. Please choose a shorter clip.');
+      return;
+    }
     setTranscribing(true);
     setTranscribeError(null);
     try {
       const formData = new FormData();
       formData.append('audio', blob, filename || 'audio-clip.webm');
-      const res = await fetch('/api/ai/transcribe', {
+      const res = await fetch(resolveApiUrl('/api/ai/transcribe'), {
         method: 'POST',
         body: formData,
       });
@@ -418,7 +423,7 @@ export function CinemaAIStudio() {
         data = {
           error:
             res.status === 413
-              ? 'Audio file exceeds the 50 MB transcription limit.'
+              ? 'Audio file exceeded server proxy upload limit. Please trim or compress the clip and try again.'
               : `Server error (${res.status}) while transcribing audio.`,
         };
       }
@@ -499,10 +504,40 @@ export function CinemaAIStudio() {
 
   const handleCopyTranscript = async () => {
     if (!transcript) return;
-    await navigator.clipboard.writeText(transcript);
-    setCopiedTranscript(true);
-    window.setTimeout(() => setCopiedTranscript(false), 2000);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(transcript);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = transcript;
+        textarea.setAttribute('readonly', 'true');
+        textarea.className = 'fixed opacity-0 pointer-events-none';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+      setCopiedTranscript(true);
+      window.setTimeout(() => setCopiedTranscript(false), 2000);
+    } catch {
+      setTranscribeError('Clipboard permission blocked in this browser. Select and copy the text manually.');
+    }
   };
+
+  useEffect(() => {
+    return () => {
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        try {
+          recorder.onstop = null;
+          recorder.stop();
+          recorder.stream?.getTracks().forEach((track) => track.stop());
+        } catch {
+          // Ignore unmount cleanup errors
+        }
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const micActive =

@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from 'react';
 import { ArrowRight, Bookmark, Film, Play, Star } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { Movie, MovieGenre } from '../types/cinema';
 
@@ -28,9 +29,15 @@ const SHOWCASE_GENRES: MovieGenre[] = [
 ];
 
 function ShowcasePosterImage({ posterUrl, title }: { posterUrl: string; title: string }) {
-  const [failed, setFailed] = useState(false);
+  const [fallbackLevel, setFallbackLevel] = useState<0 | 1 | 2>(0);
+  const resolvedSrc =
+    fallbackLevel === 0
+      ? posterUrl || resolveStaticPosterAsset('', title)
+      : fallbackLevel === 1
+        ? getFallbackPosterByKey(title)
+        : '';
 
-  if (!posterUrl || failed) {
+  if (!resolvedSrc || fallbackLevel === 2) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-[#18181B] to-[#09090B] p-4 text-center">
         <Film className="h-9 w-9 text-[#E5A93B]/60 mb-2" aria-hidden="true" />
@@ -43,12 +50,12 @@ function ShowcasePosterImage({ posterUrl, title }: { posterUrl: string; title: s
 
   return (
     <img
-      src={posterUrl}
+      src={resolvedSrc}
       alt={`${title} poster`}
       loading="lazy"
       decoding="async"
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={() => setFallbackLevel((prev) => (prev === 0 ? 1 : 2))}
       className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
     />
   );

@@ -34,6 +34,11 @@ import {
   hydrateMoviesFromOfflineIndex,
   type SearchSortOrder,
 } from './utils/offlineSearchIndex';
+import {
+  resolveStaticPosterAsset,
+  STATIC_SHOWCASE_MOVIES,
+} from './data/staticShowcaseCatalog';
+import { resolveApiUrl } from './services/cloudinary';
 import { Header, type AppMainView } from './components/Header';
 import { HeroSpotlight } from './components/HeroSpotlight';
 import { CategoryChipsBar, filterMoviesByCategory } from './components/CategoryChipsBar';
@@ -106,6 +111,9 @@ const CinemaLocationsMap = lazy(() =>
 );
 const GamesHub = lazy(() =>
   import('./components/GamesHub').then((m) => ({ default: m.GamesHub }))
+);
+const LegalPage = lazy(() =>
+  import('./components/LegalPage').then((m) => ({ default: m.LegalPage }))
 );
 
 const MOVIES_CACHE_KEY = 'tsm_cached_movies_v1';
@@ -212,19 +220,47 @@ function detectLowNetwork(): boolean {
   return conn.effectiveType === '2g' || conn.effectiveType === 'slow-2g';
 }
 
+function normalizeMovieWithApiBase(movie: Movie): Movie {
+  const posterUrl = movie.posterUrl.startsWith('/storage/')
+    ? resolveApiUrl(movie.posterUrl)
+    : movie.posterUrl;
+  const backdropUrl =
+    movie.backdropUrl && movie.backdropUrl.startsWith('/storage/')
+      ? resolveApiUrl(movie.backdropUrl)
+      : movie.backdropUrl;
+  const videoUrl =
+    movie.videoUrl && movie.videoUrl.startsWith('/storage/')
+      ? resolveApiUrl(movie.videoUrl)
+      : movie.videoUrl;
+  return { ...movie, posterUrl, backdropUrl, videoUrl };
+}
+
+function normalizeMoviesForStaticHost(list: Movie[]): Movie[] {
+  return list.map((movie) => ({
+    ...movie,
+    posterUrl: resolveStaticPosterAsset(movie.posterUrl),
+    backdropUrl: movie.backdropUrl ? resolveStaticPosterAsset(movie.backdropUrl) : undefined,
+  }));
+}
+
 function loadCachedMovies(): Movie[] {
-  if (typeof window === 'undefined') return [];
+  if (typeof window === 'undefined') return STATIC_SHOWCASE_MOVIES;
   try {
     const raw = window.localStorage.getItem(MOVIES_CACHE_KEY);
     const parsed = raw ? ((JSON.parse(raw) as unknown) as Movie[]) : null;
+    const offlineHydrated = hydrateMoviesFromOfflineIndex();
     const base =
       Array.isArray(parsed) && parsed.length > 0
         ? parsed
-        : hydrateMoviesFromOfflineIndex();
-    const safeBase = Array.isArray(base) ? base.map(enrichMovie) : [];
+        : offlineHydrated.length > 0
+          ? offlineHydrated
+          : STATIC_SHOWCASE_MOVIES;
+    const safeBase = Array.isArray(base) && base.length > 0
+      ? base.map(enrichMovie)
+      : STATIC_SHOWCASE_MOVIES;
     return mergeMoviesWithLocalPersistence(safeBase);
   } catch {
-    return mergeMoviesWithLocalPersistence(hydrateMoviesFromOfflineIndex().map(enrichMovie));
+    return mergeMoviesWithLocalPersistence(STATIC_SHOWCASE_MOVIES);
   }
 }
 
@@ -265,6 +301,13 @@ function getOrCreateGuestName(): string {
   return created;
 }
 
+function toMobileNavTab(view: AppMainView): MobileNavTab {
+  if (view === 'terms' || view === 'disclaimer' || view === 'dmca') {
+    return 'home';
+  }
+  return view;
+}
+
 function getInitialMainView(): AppMainView {
   if (typeof window === 'undefined') return 'home';
   const params = new URLSearchParams(window.location.search);
@@ -273,7 +316,10 @@ function getInitialMainView(): AppMainView {
     viewParam === 'search' ||
     viewParam === 'downloads' ||
     viewParam === 'games' ||
-    viewParam === 'lounge'
+    viewParam === 'lounge' ||
+    viewParam === 'terms' ||
+    viewParam === 'disclaimer' ||
+    viewParam === 'dmca'
   ) {
     return viewParam;
   }
@@ -282,6 +328,9 @@ function getInitialMainView(): AppMainView {
   if (pathname === '/downloads') return 'downloads';
   if (pathname === '/games') return 'games';
   if (pathname === '/lounge') return 'lounge';
+  if (pathname === '/terms' || pathname === '/terms-of-service') return 'terms';
+  if (pathname === '/disclaimer') return 'disclaimer';
+  if (pathname === '/dmca' || pathname === '/dmca-policy') return 'dmca';
   return 'home';
 }
 
@@ -289,12 +338,20 @@ function syncMainViewInUrl(view: AppMainView) {
   if (typeof window === 'undefined') return;
   try {
     const url = new URL(window.location.href);
+    const legalPaths = new Set(['/terms', '/terms-of-service', '/disclaimer', '/dmca', '/dmca-policy']);
+    const appPaths = new Set(['/search', '/downloads', '/games', '/lounge']);
     if (view === 'home') {
       url.searchParams.delete('view');
-      if (['/search', '/downloads', '/games', '/lounge'].includes(url.pathname.toLowerCase())) {
+      if (appPaths.has(url.pathname.toLowerCase()) || legalPaths.has(url.pathname.toLowerCase())) {
         url.pathname = '/';
       }
+    } else if (view === 'terms' || view === 'disclaimer' || view === 'dmca') {
+      url.searchParams.delete('view');
+      url.pathname = `/${view}`;
     } else {
+      if (legalPaths.has(url.pathname.toLowerCase())) {
+        url.pathname = '/';
+      }
       url.searchParams.set('view', view);
     }
     window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
@@ -384,7 +441,7 @@ export default function App() {
   const [catalogSort, setCatalogSort] = useState<'newest' | 'imdb' | 'downloads' | 'title'>('newest');
   const [searchSort, setSearchSort] = useState<SearchSortOrder>('relevance');
   const [mainView, setMainView] = useState<AppMainView>(() => getInitialMainView());
-  const [mobileNavTab, setMobileNavTab] = useState<MobileNavTab>(() => getInitialMainView());
+  const [mobileNavTab, setMobileNavTab] = useState<MobileNavTab>(() => toMobileNavTab(getInitialMainView()));
   const [searchQuery, setSearchQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -516,6 +573,17 @@ export default function App() {
     }, 3500);
   }, []);
 
+  useEffect(() => {
+    const onAppNotice = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (typeof detail === 'string' && detail.trim()) {
+        showNotice(detail);
+      }
+    };
+    window.addEventListener('temple-app-notice', onAppNotice);
+    return () => window.removeEventListener('temple-app-notice', onAppNotice);
+  }, [showNotice]);
+
   const tryDailyNotifyRef = useRef(tryDispatchDailyNotification);
   useEffect(() => {
     tryDailyNotifyRef.current = tryDispatchDailyNotification;
@@ -540,11 +608,27 @@ export default function App() {
       activeController = controller;
       const timeoutId = window.setTimeout(() => controller.abort(), 8000);
       try {
-        const res = await fetch('/api/movies', { signal: controller.signal });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const res = await fetch(resolveApiUrl('/api/movies'), { signal: controller.signal });
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.status === 404 || !contentType.includes('application/json')) {
+          if (active) {
+            setMovies((prev) => {
+              const base =
+                prev.length > 0 ? normalizeMoviesForStaticHost(prev) : STATIC_SHOWCASE_MOVIES;
+              return mergeMoviesWithLocalPersistence(base);
+            });
+            setIsLoading(false);
+          }
+          return;
+        }
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
         const data = (await res.json()) as { movies?: Movie[] };
         if (active && Array.isArray(data.movies)) {
-          const merged = mergeMoviesWithLocalPersistence(data.movies.map(enrichMovie));
+          const merged = mergeMoviesWithLocalPersistence(
+            data.movies.map((m) => normalizeMovieWithApiBase(enrichMovie(m)))
+          );
           setMovies(merged);
           saveCachedMovies(merged);
           const sharedId = new URLSearchParams(window.location.search).get('movie');
@@ -564,6 +648,11 @@ export default function App() {
             void loadMovies(attempt + 1);
           }, 800);
         } else {
+          // Static host fallback (Vercel / Netlify / crawlers without backend): ensure all posters use Vite-bundled images
+          setMovies((prev) => {
+            const base = prev.length > 0 ? normalizeMoviesForStaticHost(prev) : STATIC_SHOWCASE_MOVIES;
+            return mergeMoviesWithLocalPersistence(base);
+          });
           setIsLoading(false);
         }
       } finally {
@@ -587,8 +676,9 @@ export default function App() {
     let active = true;
     const loadChatMessages = async () => {
       try {
-        const res = await fetch('/api/chat/messages');
-        if (!res.ok) return;
+        const res = await fetch(resolveApiUrl('/api/chat/messages'));
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (!res.ok || !contentType.includes('application/json')) return;
         const data = (await res.json()) as { messages?: ChatMessage[] };
         if (active && Array.isArray(data.messages)) {
           setMessages((prev) => {
@@ -618,8 +708,9 @@ export default function App() {
     const syncMessages = async () => {
       if (cancelled || document.visibilityState !== 'visible') return;
       try {
-        const res = await fetch('/api/chat/messages');
-        if (!res.ok) return;
+        const res = await fetch(resolveApiUrl('/api/chat/messages'));
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (!res.ok || !contentType.includes('application/json')) return;
         const data = (await res.json()) as { messages?: ChatMessage[] };
         if (!cancelled && Array.isArray(data.messages)) {
           setMessages((prev) => {
@@ -713,15 +804,27 @@ export default function App() {
   // Real-time WebSocket connection synced with current user identity
   useEffect(() => {
     let unmounted = false;
+    let consecutiveFailures = 0;
+    let hasEverOpened = false;
+
+    const resolveWsEndpoint = () => {
+      const resolved = resolveApiUrl('/ws');
+      if (/^https?:\/\//i.test(resolved)) {
+        return resolved.replace(/^http/i, 'ws');
+      }
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${protocol}//${window.location.host}/ws`;
+    };
 
     const connect = () => {
       if (unmounted) return;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      const socket = new WebSocket(resolveWsEndpoint());
       wsRef.current = socket;
 
       socket.onopen = () => {
         if (unmounted) return;
+        consecutiveFailures = 0;
+        hasEverOpened = true;
         setIsConnected(true);
         const joinEvent: ClientWsEvent = {
           type: 'user:join',
@@ -843,12 +946,19 @@ export default function App() {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           return;
         }
-        reconnectTimerRef.current = window.setTimeout(connect, 2500);
+        consecutiveFailures += 1;
+        // Stop background reconnect churn on static hosts where no WebSocket backend exists
+        if (!hasEverOpened && consecutiveFailures >= 3) {
+          return;
+        }
+        const delayMs = Math.min(30000, 2500 * Math.pow(2, consecutiveFailures - 1));
+        reconnectTimerRef.current = window.setTimeout(connect, delayMs);
       };
     };
 
     const handleOnlineReconnect = () => {
       if (unmounted) return;
+      consecutiveFailures = 0;
       if (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED) {
         connect();
       }
@@ -990,7 +1100,7 @@ export default function App() {
         movieRef,
       });
     } else {
-      void fetch('/api/chat/messages', {
+      void fetch(resolveApiUrl('/api/chat/messages'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1042,7 +1152,7 @@ export default function App() {
         userId: activeUserId,
       });
     } else {
-      void fetch(`/api/chat/messages/${encodeURIComponent(messageId)}/like`, {
+      void fetch(resolveApiUrl(`/api/chat/messages/${encodeURIComponent(messageId)}/like`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId: activeUserId }),
@@ -1095,7 +1205,7 @@ export default function App() {
           emoji: cleanEmoji,
         });
       } else {
-        void fetch(`/api/chat/messages/${encodeURIComponent(messageId)}/react`, {
+        void fetch(resolveApiUrl(`/api/chat/messages/${encodeURIComponent(messageId)}/react`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ userId: activeUserId, emoji: cleanEmoji }),
@@ -1280,7 +1390,7 @@ export default function App() {
     }
 
     const token = await getIdToken();
-    const res = await fetch(`/api/movies/${encodeURIComponent(movieId)}`, {
+    const res = await fetch(resolveApiUrl(`/api/movies/${encodeURIComponent(movieId)}`), {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
@@ -1309,7 +1419,7 @@ export default function App() {
       return;
     }
     const token = await getIdToken();
-    const res = await fetch(`/api/movies/${encodeURIComponent(movieId)}`, {
+    const res = await fetch(resolveApiUrl(`/api/movies/${encodeURIComponent(movieId)}`), {
       method: 'DELETE',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
@@ -1376,7 +1486,7 @@ export default function App() {
       try {
         const token = await getIdToken();
         if (token) {
-          await fetch(`/api/movies/${encodeURIComponent(movieId)}`, {
+          await fetch(resolveApiUrl(`/api/movies/${encodeURIComponent(movieId)}`), {
             method: 'PATCH',
             headers: {
               'Content-Type': 'application/json',
@@ -1415,7 +1525,7 @@ export default function App() {
       try {
         const token = await getIdToken();
         if (token) {
-          await fetch(`/api/movies/${encodeURIComponent(movieId)}`, {
+          await fetch(resolveApiUrl(`/api/movies/${encodeURIComponent(movieId)}`), {
             method: 'DELETE',
             headers: { Authorization: `Bearer ${token}` },
           });
@@ -1437,15 +1547,28 @@ export default function App() {
     const handlePopState = () => {
       const next = getInitialMainView();
       setMainView(next);
-      setMobileNavTab(next);
+      setMobileNavTab(toMobileNavTab(next));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (mainView === 'terms') {
+      document.title = 'Terms of Service — TEMPLE CINEMA';
+    } else if (mainView === 'disclaimer') {
+      document.title = 'Disclaimer — TEMPLE CINEMA';
+    } else if (mainView === 'dmca') {
+      document.title = 'DMCA & Copyright Policy — TEMPLE CINEMA';
+    } else {
+      document.title = 'TEMPLE CINEMA — templesolosmovies.com';
+    }
+  }, [mainView]);
+
   const navigateToView = useCallback((view: AppMainView, anchorId?: string) => {
     setMainView(view);
-    setMobileNavTab(view);
+    setMobileNavTab(toMobileNavTab(view));
     syncMainViewInUrl(view);
     if (anchorId === 'ai-transcribe') {
       window.setTimeout(() => {
@@ -1640,7 +1763,7 @@ export default function App() {
   ).length;
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#0A0A0C] text-[#FAFAFA] flex flex-col">
+    <div className="min-h-screen w-full max-w-full bg-[#0A0A0C] text-[#FAFAFA] flex flex-col">
       {mapsQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
@@ -1707,7 +1830,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex-1 w-full max-w-full overflow-x-clip pb-20 lg:pb-6">
+      <main className="flex-1 w-full max-w-full pb-20 lg:pb-6">
         {mainView === 'home' && (
           <>
             {isLoading && movies.length === 0 ? (
@@ -1911,9 +2034,15 @@ export default function App() {
                 <DownloadsManagerPanel
                   tasks={downloadManager.tasks}
                   storageUsedBytes={downloadManager.storageUsedBytes}
+                  storageEstimate={downloadManager.storageEstimate}
                   onPause={downloadManager.pauseDownload}
                   onResume={downloadManager.resumeDownload}
                   onRemove={(id) => void downloadManager.removeDownload(id)}
+                  onClearAll={() => {
+                    void downloadManager.clearOfflineCache().then(() => {
+                      showNotice('Cleared offline video downloads cache.');
+                    });
+                  }}
                   onOpenMovieById={handleOpenById}
                 />
               </Suspense>
@@ -2163,6 +2292,23 @@ export default function App() {
             </Suspense>
           </div>
         )}
+        {(mainView === 'terms' || mainView === 'disclaimer' || mainView === 'dmca') && (
+          <ErrorBoundary sectionName="Legal Policy">
+            <Suspense
+              fallback={
+                <div className="mx-auto max-w-[1440px] px-4 py-12 sm:px-6 lg:px-8 text-xs text-[#A1A1AA]">
+                  Loading page...
+                </div>
+              }
+            >
+              <LegalPage
+                page={mainView}
+                onSelectLegalPage={(page) => navigateToView(page)}
+                onBackHome={() => navigateToView('home', 'spotlight')}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        )}
       </main>
 
       <footer
@@ -2172,103 +2318,164 @@ export default function App() {
             : 'pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0'
         }`}
       >
-        <div className="mx-auto flex max-w-[1440px] flex-col sm:flex-row items-center justify-between gap-4 px-4 py-6 sm:px-6 lg:px-8 text-xs text-[#71717A]">
-          <div className="flex items-center gap-2.5 text-[#A1A1AA]">
-            <TempleLogoIcon className="h-7 w-7 shrink-0" />
-            <span className="font-medium text-[#E6A93C]">TEMPLE CINEMA</span>
-            <span aria-hidden="true">·</span>
-            <span>templesolosmovies.com</span>
-          </div>
+        <div className="mx-auto flex max-w-[1440px] flex-col gap-4 px-4 py-6 sm:px-6 lg:px-8 text-xs text-[#71717A]">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5 text-[#A1A1AA]">
+              <TempleLogoIcon className="h-7 w-7 shrink-0" />
+              <span className="font-medium text-[#E6A93C]">TEMPLE CINEMA</span>
+              <span aria-hidden="true">·</span>
+              <span>templesolosmovies.com</span>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-5">
-            <button
-              type="button"
-              onClick={() => navigateToView('home', 'spotlight')}
-              className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-            >
-              {t('footerSpotlight')}
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateToView('search', 'search-page')}
-              className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-            >
-              {t('navSearch')}
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateToView('games', 'games-section')}
-              className="hover:text-[#E5A93B] transition-colors cursor-pointer"
-            >
-              Games
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateToView('lounge', 'chess-game')}
-              className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-            >
-              {t('navChess')}
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateToView('lounge', 'ai-studio')}
-              className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-            >
-              {t('navStudio')}
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateToView('lounge', 'stage-3d')}
-              className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-            >
-              {t('navStage3d')}
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateToView('lounge', 'cinema-map')}
-              className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-            >
-              {t('navMap')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsWatchPartyOpen(true)}
-              className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-            >
-              {t('navWatchParty')}
-            </button>
-            <button
-              type="button"
-              onClick={scrollToChat}
-              className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-            >
-              {t('footerChatLounge')}
-            </button>
-            <a
-              href={WHATSAPP_CHANNEL_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-emerald-400 hover:text-emerald-300 transition-colors"
-            >
-              {t('joinWhatsappChannel')}
-            </a>
-            <button
-              type="button"
-              onClick={() => setIsSettingsOpen(true)}
-              className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-            >
-              {t('settingsTitle')}
-            </button>
-            <PWAInstallButton variant="footer" />
-            {isAdmin && (
+            <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-5 gap-y-2">
               <button
                 type="button"
-                onClick={handleOpenUpload}
+                onClick={() => navigateToView('home', 'spotlight')}
                 className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
               >
-                {t('uploadMovie')}
+                {t('footerSpotlight')}
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => navigateToView('search', 'search-page')}
+                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
+              >
+                {t('navSearch')}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToView('games', 'games-section')}
+                className="hover:text-[#E5A93B] transition-colors cursor-pointer"
+              >
+                Games
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToView('lounge', 'chess-game')}
+                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
+              >
+                {t('navChess')}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToView('lounge', 'ai-studio')}
+                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
+              >
+                {t('navStudio')}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToView('lounge', 'stage-3d')}
+                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
+              >
+                {t('navStage3d')}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateToView('lounge', 'cinema-map')}
+                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
+              >
+                {t('navMap')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsWatchPartyOpen(true)}
+                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
+              >
+                {t('navWatchParty')}
+              </button>
+              <button
+                type="button"
+                onClick={scrollToChat}
+                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
+              >
+                {t('footerChatLounge')}
+              </button>
+              <a
+                href={WHATSAPP_CHANNEL_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-emerald-400 hover:text-emerald-300 transition-colors"
+              >
+                {t('joinWhatsappChannel')}
+              </a>
+              <button
+                type="button"
+                onClick={() => setIsSettingsOpen(true)}
+                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
+              >
+                {t('settingsTitle')}
+              </button>
+              <PWAInstallButton variant="footer" />
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={handleOpenUpload}
+                  className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
+                >
+                  {t('uploadMovie')}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center sm:justify-between gap-3 border-t border-[#27272A]/80 pt-4 text-xs text-[#A1A1AA]">
+            <nav aria-label="Legal policies" className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
+              <a
+                href="/terms"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigateToView('terms');
+                }}
+                aria-current={mainView === 'terms' ? 'page' : undefined}
+                className={`py-1 transition-colors ${
+                  mainView === 'terms'
+                    ? 'text-[#E6A93C] font-medium'
+                    : 'hover:text-[#FAFAFA]'
+                }`}
+              >
+                Terms of Service
+              </a>
+              <a
+                href="/disclaimer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigateToView('disclaimer');
+                }}
+                aria-current={mainView === 'disclaimer' ? 'page' : undefined}
+                className={`py-1 transition-colors ${
+                  mainView === 'disclaimer'
+                    ? 'text-[#E6A93C] font-medium'
+                    : 'hover:text-[#FAFAFA]'
+                }`}
+              >
+                Disclaimer
+              </a>
+              <a
+                href="/dmca"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigateToView('dmca');
+                }}
+                aria-current={mainView === 'dmca' ? 'page' : undefined}
+                className={`py-1 transition-colors ${
+                  mainView === 'dmca'
+                    ? 'text-[#E6A93C] font-medium'
+                    : 'hover:text-[#FAFAFA]'
+                }`}
+              >
+                DMCA Policy
+              </a>
+            </nav>
+            <span className="text-[11px] text-[#71717A]">
+              Legal contact:{' '}
+              <a
+                href="mailto:templecinema.legal@gmail.com"
+                className="text-[#A1A1AA] hover:text-[#E6A93C] transition-colors"
+              >
+                templecinema.legal@gmail.com
+              </a>
+            </span>
           </div>
         </div>
       </footer>
@@ -2281,7 +2488,7 @@ export default function App() {
             initialMode={authModalState.mode}
             onClose={() => {
               setAuthModalState((prev) => ({ ...prev, open: false }));
-              setMobileNavTab(mainView);
+              setMobileNavTab(toMobileNavTab(mainView));
             }}
             onSuccess={showNotice}
           />
@@ -2415,7 +2622,7 @@ export default function App() {
             }}
             onClose={() => {
               setIsStatsOpen(false);
-              setMobileNavTab(mainView);
+              setMobileNavTab(toMobileNavTab(mainView));
             }}
           />
         )}

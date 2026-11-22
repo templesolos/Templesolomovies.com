@@ -8,6 +8,7 @@ import {
   Layers,
   Link as LinkIcon,
   ShieldCheck,
+  Smartphone,
   Trash2,
   Upload,
   Video,
@@ -138,18 +139,22 @@ export function AdminUploadModal({
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const [apkUploading, setApkUploading] = useState(false);
+  const [apkError, setApkError] = useState<string | null>(null);
+  const apkInputRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isUploading) {
+      if (e.key === 'Escape' && !isUploading && !apkUploading) {
         onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, isUploading, onClose]);
+  }, [isOpen, isUploading, apkUploading, onClose]);
 
-  const { setBusyActivity } = usePWAInstall();
+  const { setBusyActivity, hasApkFile, apkSizeBytes, refreshApkStatus } = usePWAInstall();
 
   useEffect(() => {
     setBusyActivity('upload', isUploading);
@@ -292,7 +297,7 @@ export function AdminUploadModal({
     const DEFAULT_CHUNK = 512 * 1024;
     const FALLBACK_CHUNK = 256 * 1024;
     const preparedPoster = params.poster
-      ? await compressPosterIfNeeded(params.poster, 600 * 1024, true)
+      ? await compressPosterIfNeeded(params.poster, 380 * 1024, true)
       : null;
 
     class ServerHttpError extends Error {
@@ -574,7 +579,7 @@ export function AdminUploadModal({
     } catch (err) {
       if (err instanceof ServerHttpError && err.status === 413) {
         setVideoProgress(0);
-        setUploadStatusNote('Proxy rejected 2 MB chunk — retrying with 768 KB chunks...');
+        setUploadStatusNote('Proxy rejected 512 KB chunk — retrying with 256 KB chunks...');
         return runChunked(FALLBACK_CHUNK);
       }
       throw err;
@@ -778,6 +783,58 @@ export function AdminUploadModal({
     setConfirmDeleteId(null);
     if (editingId === movie.id) setEditingId(null);
     onNotify(`Deleted "${movie.title}" from catalog.`);
+  };
+
+  const handleUploadApk = async (file: File | undefined) => {
+    if (!file) return;
+    if (!/\.apk$/i.test(file.name)) {
+      setApkError('Select a valid .apk Android installer file.');
+      return;
+    }
+    setApkError(null);
+    setApkUploading(true);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error('Admin sign-in session required.');
+      const form = new FormData();
+      form.append('apk', file);
+      const res = await fetch(resolveApiUrl('/api/admin/apk'), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || `Upload failed (HTTP ${res.status})`);
+      }
+      await refreshApkStatus();
+      onNotify('Android APK uploaded! Every Download App button now downloads temple-cinema.apk directly.');
+    } catch (err) {
+      setApkError(err instanceof Error ? err.message : 'APK upload failed.');
+    } finally {
+      setApkUploading(false);
+      if (apkInputRef.current) apkInputRef.current.value = '';
+    }
+  };
+
+  const handleDeleteApk = async () => {
+    setApkError(null);
+    setApkUploading(true);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error('Admin sign-in session required.');
+      const res = await fetch(resolveApiUrl('/api/admin/apk'), {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await refreshApkStatus();
+      onNotify('Removed hosted APK. Download buttons reverted to native Web App install.');
+    } catch (err) {
+      setApkError(err instanceof Error ? err.message : 'Could not remove APK.');
+    } finally {
+      setApkUploading(false);
+    }
   };
 
   const sortedManageMovies = [...movies].sort((a, b) => {
@@ -1350,7 +1407,62 @@ export function AdminUploadModal({
 
         {/* Tab 2: Manage Titles */}
         {activeTab === 'manage' && (
-          <div className="p-5 sm:p-6 space-y-3 max-h-[78vh] overflow-y-auto">
+          <div className="p-5 sm:p-6 space-y-4 max-h-[78vh] overflow-y-auto">
+            {/* Android APK Package Hosting */}
+            <div className="rounded-xl border border-[#E6A93C]/35 bg-[#09090B] p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Smartphone className="h-4 w-4 text-[#E6A93C] shrink-0" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#FAFAFA]">
+                      Direct App Package ({hasApkFile ? 'temple-cinema.apk active' : 'Native Web App (PWA) active'})
+                    </p>
+                    <p className="text-[11px] text-[#A1A1AA]">
+                      {hasApkFile
+                        ? `Hosted APK size: ${formatFileSize(apkSizeBytes)}. Fans download temple-cinema.apk directly to install.`
+                        : 'Upload a signed .apk file here to switch all Install App buttons to direct Android .apk download.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <input
+                    ref={apkInputRef}
+                    type="file"
+                    accept=".apk,application/vnd.android.package-archive"
+                    onChange={(e) => void handleUploadApk(e.target.files?.[0])}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={apkUploading}
+                    onClick={() => apkInputRef.current?.click()}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#E6A93C] px-3 py-1.5 text-xs font-bold text-[#0A0A0C] hover:bg-[#F5C563] disabled:opacity-50 cursor-pointer"
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{apkUploading ? 'Uploading APK...' : hasApkFile ? 'Replace .apk' : 'Upload .apk'}</span>
+                  </button>
+                  {hasApkFile && (
+                    <button
+                      type="button"
+                      disabled={apkUploading}
+                      onClick={() => void handleDeleteApk()}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Remove APK</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              {apkError && (
+                <p className="text-xs text-red-300 flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{apkError}</span>
+                </p>
+              )}
+            </div>
+
             {sortedManageMovies.length === 0 ? (
               <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-8 text-center">
                 <Film className="mx-auto h-8 w-8 text-[#71717A] mb-2" aria-hidden="true" />

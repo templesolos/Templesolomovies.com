@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from 'react';
 import { ArrowRight, Bookmark, Download, Film, Play, Sparkles, Star } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { Movie } from '../types/cinema';
 
@@ -15,9 +16,15 @@ interface NewReleasesRowProps {
 }
 
 function NewReleasePoster({ posterUrl, title }: { posterUrl: string; title: string }) {
-  const [failed, setFailed] = useState(false);
+  const [fallbackLevel, setFallbackLevel] = useState<0 | 1 | 2>(0);
+  const resolvedSrc =
+    fallbackLevel === 0
+      ? posterUrl || resolveStaticPosterAsset('', title)
+      : fallbackLevel === 1
+        ? getFallbackPosterByKey(title)
+        : '';
 
-  if (!posterUrl || failed) {
+  if (!resolvedSrc || fallbackLevel === 2) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-[#18181B] to-[#0A0A0C] p-4 text-center">
         <Film className="h-8 w-8 text-[#E6A93C]/60 mb-2" aria-hidden="true" />
@@ -30,12 +37,12 @@ function NewReleasePoster({ posterUrl, title }: { posterUrl: string; title: stri
 
   return (
     <img
-      src={posterUrl}
+      src={resolvedSrc}
       alt={`${title} poster`}
       loading="lazy"
       decoding="async"
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={() => setFallbackLevel((prev) => (prev === 0 ? 1 : 2))}
       className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
     />
   );

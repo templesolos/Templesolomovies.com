@@ -4,6 +4,8 @@ import { enrichMovie } from './movieMetadata';
 
 export const OFFLINE_SEARCH_INDEX_KEY = 'tsm_offline_search_index_v1';
 export const RECENT_SEARCHES_KEY = 'tsm_recent_searches_v1';
+export const RECENT_SEARCHES_EVENT = 'tsm-recent-searches-updated';
+export const MAX_RECENT_SEARCHES = 5;
 
 export type SearchSortOrder =
   | 'relevance'
@@ -539,6 +541,11 @@ export function queryCachedOfflineMovies(
   };
 }
 
+function emitRecentSearchesUpdated(next: string[]) {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<string[]>(RECENT_SEARCHES_EVENT, { detail: next }));
+}
+
 export function loadRecentSearches(): string[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -546,7 +553,9 @@ export function loadRecentSearches(): string[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     return Array.isArray(parsed)
-      ? parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, 8)
+      ? parsed
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .slice(0, MAX_RECENT_SEARCHES)
       : [];
   } catch {
     return [];
@@ -557,13 +566,36 @@ export function saveRecentSearch(term: string): string[] {
   const clean = term.trim();
   const current = loadRecentSearches();
   if (!clean) return current;
-  const next = [clean, ...current.filter((item) => item.toLowerCase() !== clean.toLowerCase())].slice(0, 8);
+  const next = [
+    clean,
+    ...current.filter((item) => item.toLowerCase() !== clean.toLowerCase()),
+  ].slice(0, MAX_RECENT_SEARCHES);
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
     } catch {
       // Ignore storage quota errors
     }
+    emitRecentSearchesUpdated(next);
+  }
+  return next;
+}
+
+export function removeRecentSearch(term: string): string[] {
+  const clean = term.trim().toLowerCase();
+  const current = loadRecentSearches();
+  const next = current.filter((item) => item.trim().toLowerCase() !== clean);
+  if (typeof window !== 'undefined') {
+    try {
+      if (next.length === 0) {
+        window.localStorage.removeItem(RECENT_SEARCHES_KEY);
+      } else {
+        window.localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    emitRecentSearchesUpdated(next);
   }
   return next;
 }
@@ -575,6 +607,7 @@ export function clearRecentSearches(): string[] {
     } catch {
       // Ignore storage errors
     }
+    emitRecentSearchesUpdated([]);
   }
   return [];
 }

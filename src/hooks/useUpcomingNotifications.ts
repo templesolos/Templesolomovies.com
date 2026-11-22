@@ -9,6 +9,11 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  resolveStaticPosterAsset,
+  STATIC_SHOWCASE_UPCOMING,
+} from '../data/staticShowcaseCatalog';
+import { resolveApiUrl } from '../services/cloudinary';
 import type { MovieGenre, MovieQuality, UpcomingMovie } from '../types/cinema';
 
 const GUEST_SUBS_KEY = 'tsm_upcoming_subs';
@@ -36,13 +41,16 @@ function loadGuestEmail(): string {
 const UPCOMING_CACHE_KEY = 'tsm_cached_upcoming_v1';
 
 function loadCachedUpcoming(): UpcomingMovie[] {
+  if (typeof window === 'undefined') return STATIC_SHOWCASE_UPCOMING;
   try {
     const raw = localStorage.getItem(UPCOMING_CACHE_KEY);
-    if (!raw) return [];
+    if (!raw) return STATIC_SHOWCASE_UPCOMING;
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as UpcomingMovie[]) : [];
+    return Array.isArray(parsed) && parsed.length > 0
+      ? (parsed as UpcomingMovie[])
+      : STATIC_SHOWCASE_UPCOMING;
   } catch {
-    return [];
+    return STATIC_SHOWCASE_UPCOMING;
   }
 }
 
@@ -71,23 +79,35 @@ export function useUpcomingNotifications({
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 7000);
     try {
-      const resp = await fetch('/api/upcoming', { signal: controller.signal });
-      if (!resp.ok) {
+      const resp = await fetch(resolveApiUrl('/api/upcoming'), { signal: controller.signal });
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!resp.ok || !contentType.includes('application/json')) {
         throw new Error('Could not load upcoming releases.');
       }
       const data = (await resp.json()) as { upcoming?: UpcomingMovie[] };
       if (Array.isArray(data.upcoming)) {
-        setUpcomingMovies(data.upcoming);
+        const normalized = data.upcoming.map((item) => ({
+          ...item,
+          posterUrl: item.posterUrl.startsWith('/storage/')
+            ? resolveApiUrl(item.posterUrl)
+            : item.posterUrl,
+        }));
+        setUpcomingMovies(normalized);
         try {
-          localStorage.setItem(UPCOMING_CACHE_KEY, JSON.stringify(data.upcoming));
+          localStorage.setItem(UPCOMING_CACHE_KEY, JSON.stringify(normalized));
         } catch {
           // Ignore storage quota issues
         }
       }
-    } catch (err) {
-      if (loadCachedUpcoming().length === 0) {
-        setError(err instanceof Error ? err.message : 'Failed to load upcoming releases.');
-      }
+    } catch {
+      setUpcomingMovies((prev) => {
+        const list = prev.length > 0 ? prev : STATIC_SHOWCASE_UPCOMING;
+        return list.map((item) => ({
+          ...item,
+          posterUrl: resolveStaticPosterAsset(item.posterUrl),
+        }));
+      });
+      setError(null);
     } finally {
       window.clearTimeout(timer);
       setIsLoading(false);
@@ -179,7 +199,7 @@ export function useUpcomingNotifications({
       }
 
       const token = user ? await getIdToken() : null;
-      const resp = await fetch(`/api/upcoming/${encodeURIComponent(release.id)}/notify`, {
+      const resp = await fetch(resolveApiUrl(`/api/upcoming/${encodeURIComponent(release.id)}/notify`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -227,7 +247,7 @@ export function useUpcomingNotifications({
 
       if (targetEmail && isValidNotificationEmail(targetEmail)) {
         const token = user ? await getIdToken() : null;
-        const resp = await fetch(`/api/upcoming/${encodeURIComponent(release.id)}/notify`, {
+        const resp = await fetch(resolveApiUrl(`/api/upcoming/${encodeURIComponent(release.id)}/notify`), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -277,7 +297,7 @@ export function useUpcomingNotifications({
       }
 
       const token = user ? await getIdToken() : null;
-      const resp = await fetch('/api/upcoming/notify-all', {
+      const resp = await fetch(resolveApiUrl('/api/upcoming/notify-all'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -331,7 +351,7 @@ export function useUpcomingNotifications({
         form.append('poster', input.posterFile);
       }
 
-      const resp = await fetch('/api/upcoming', {
+      const resp = await fetch(resolveApiUrl('/api/upcoming'), {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
         body: form,
@@ -358,7 +378,7 @@ export function useUpcomingNotifications({
     async (releaseId: string): Promise<void> => {
       const token = await getIdToken();
       if (!token) return;
-      const resp = await fetch(`/api/upcoming/${encodeURIComponent(releaseId)}`, {
+      const resp = await fetch(resolveApiUrl(`/api/upcoming/${encodeURIComponent(releaseId)}`), {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });

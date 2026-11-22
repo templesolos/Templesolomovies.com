@@ -20,16 +20,6 @@ console.error = (...args: unknown[]) => {
   }
 };
 
-// Prevent iOS Safari pinch-to-zoom without blocking single-finger scroll performance
-if (typeof document !== 'undefined') {
-  const preventGesture = (e: Event) => {
-    e.preventDefault();
-  };
-  document.addEventListener('gesturestart', preventGesture, { passive: false });
-  document.addEventListener('gesturechange', preventGesture, { passive: false });
-  document.addEventListener('gestureend', preventGesture, { passive: false });
-}
-
 if (typeof window !== 'undefined') {
   if (import.meta.env.DEV) {
     // Clean up any stale dev Service Worker / caches so Vite dev modules never hang or go stale
@@ -59,15 +49,45 @@ if (typeof window !== 'undefined') {
       void window.caches.keys().then((keys) =>
         Promise.all(
           keys
-            .filter((key) => !key.includes('v6'))
+            .filter((key) => !key.includes('v12'))
             .filter((key) => key.includes('precache') || key.includes('temple-cinema'))
             .map((key) => window.caches.delete(key))
         )
       );
     }
+    window.addEventListener('vite:preloadError', (event) => {
+      event.preventDefault();
+      try {
+        const reloadKey = 'tsm_preload_reload_v12';
+        if (!window.sessionStorage.getItem(reloadKey)) {
+          window.sessionStorage.setItem(reloadKey, '1');
+          window.location.reload();
+        }
+      } catch {
+        window.location.reload();
+      }
+    });
     if ('serviceWorker' in navigator) {
+      const initialController = navigator.serviceWorker.controller;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!initialController) return;
+        try {
+          const reloadKey = 'tsm_sw_reload_v12';
+          if (!window.sessionStorage.getItem(reloadKey)) {
+            window.sessionStorage.setItem(reloadKey, '1');
+            window.location.reload();
+          }
+        } catch {
+          window.location.reload();
+        }
+      });
       registerSW({
         immediate: true,
+        onRegisteredSW(_swUrl, registration) {
+          if (registration) {
+            void registration.update().catch(() => {});
+          }
+        },
         onRegisterError(error) {
           console.warn('[PWA] Service worker registration skipped:', error);
         },

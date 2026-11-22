@@ -122,12 +122,12 @@ export function AuthModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090B]/85 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#09090B]/85 backdrop-blur-sm p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
     >
-      <div className="w-full max-w-md rounded-xl border border-[#27272A] bg-[#111114] shadow-2xl overflow-hidden">
+      <div className="w-full max-w-md rounded-xl border border-[#27272A] bg-[#111114] shadow-2xl my-auto max-h-[92dvh] overflow-y-auto">
         <div className="flex items-center justify-between border-b border-[#27272A] px-6 py-4">
           <div className="flex items-center gap-3">
             <img

@@ -4,7 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <title>TEMPLE CINEMA — templesolosmovies.com</title>
+    <meta name="robots" content="index, follow" />
     <meta name="description" content="Stream previews, download movies, save your watchlist, and chat live on templesolosmovies.com." />
+    <meta property="og:site_name" content="Temple Cinema" />
+    <meta property="og:url" content="https://templesolosmovies.com/" />
     <meta property="og:title" content="TEMPLE CINEMA — templesolosmovies.com" />
     <meta property="og:description" content="Stream previews, download movies, save your watchlist, and chat live on templesolosmovies.com." />
     <meta property="og:image" content="/icons/icon-512.png" />
@@ -16,7 +19,7 @@
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="/icons/icon-512.png" />
@@ -40,6 +43,17 @@
   </head>
   <body class="bg-[#09090B] text-[#FAFAFA] antialiased selection:bg-[#E5A93B]/30 selection:text-[#FAFAFA]">
     <div id="root"></div>
+    <noscript>
+      <main style="max-width:760px;margin:40px auto;padding:24px;font-family:system-ui,sans-serif;color:#FAFAFA;">
+        <h1>TEMPLE CINEMA — templesolosmovies.com</h1>
+        <p>Movie information, trailers, music previews, reviews, and community lounge on templesolosmovies.com.</p>
+        <p>
+          <a href="/terms" style="color:#E6A93C;margin-right:16px;">Terms of Service</a>
+          <a href="/disclaimer" style="color:#E6A93C;margin-right:16px;">Disclaimer</a>
+          <a href="/dmca" style="color:#E6A93C;">DMCA Policy</a>
+        </p>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

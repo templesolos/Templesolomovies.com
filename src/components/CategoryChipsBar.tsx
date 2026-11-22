@@ -92,7 +92,7 @@ export const CategoryChipsBar = memo(function CategoryChipsBar({
   return (
     <section
       aria-label="Category filter chips"
-      className="w-full max-w-full overflow-hidden border-b border-[#27272A]/80 bg-[#0A0A0C]"
+      className="w-full max-w-full overflow-x-clip border-b border-[#27272A]/80 bg-[#0A0A0C]"
     >
       <div className="mx-auto max-w-[1440px] px-4 py-3 sm:px-6 lg:px-8 flex items-center justify-between gap-3 min-w-0">
         <div

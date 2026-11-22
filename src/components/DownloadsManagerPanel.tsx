@@ -5,18 +5,22 @@ import { formatFileSize } from '../utils/format';
 interface DownloadsManagerPanelProps {
   tasks: DownloadTask[];
   storageUsedBytes: number;
+  storageEstimate?: { usageBytes: number; quotaBytes: number } | null;
   onPause: (taskId: string) => void;
   onResume: (taskId: string) => void;
   onRemove: (taskId: string) => void;
+  onClearAll?: () => void;
   onOpenMovieById: (movieId: string) => void;
 }
 
 export function DownloadsManagerPanel({
   tasks,
   storageUsedBytes,
+  storageEstimate,
   onPause,
   onResume,
   onRemove,
+  onClearAll,
   onOpenMovieById,
 }: DownloadsManagerPanelProps) {
   return (
@@ -37,11 +41,32 @@ export function DownloadsManagerPanel({
           </h2>
         </div>
 
-        <div className="inline-flex items-center gap-2 rounded-xl border border-[#27272A] bg-[#0A0A0C] px-3.5 py-2 text-xs font-mono tabular-nums text-[#D4D4D8] self-start sm:self-auto">
-          <HardDrive className="h-4 w-4 text-[#E6A93C]" aria-hidden="true" />
-          <span>Storage used: {formatFileSize(storageUsedBytes)}</span>
-          <span aria-hidden="true">·</span>
-          <span>{tasks.length} files</span>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <div className="inline-flex items-center gap-2 rounded-xl border border-[#27272A] bg-[#0A0A0C] px-3.5 py-2 text-xs font-mono tabular-nums text-[#D4D4D8]">
+            <HardDrive className="h-4 w-4 text-[#E6A93C]" aria-hidden="true" />
+            <span>Saved: {formatFileSize(storageUsedBytes)}</span>
+            {storageEstimate && storageEstimate.quotaBytes > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-[#A1A1AA]">
+                  App Cache {formatFileSize(storageEstimate.usageBytes)} / {formatFileSize(storageEstimate.quotaBytes)}
+                </span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
+            <span>{tasks.length} files</span>
+          </div>
+
+          {tasks.length > 0 && onClearAll && (
+            <button
+              type="button"
+              onClick={onClearAll}
+              className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-[#27272A] bg-[#0A0A0C] px-3 py-2 text-xs font-medium text-[#A1A1AA] hover:border-red-500/40 hover:text-red-300 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Clear Cache</span>
+            </button>
+          )}
         </div>
       </div>
 

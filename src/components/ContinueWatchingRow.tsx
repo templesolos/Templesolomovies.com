@@ -1,6 +1,7 @@
 import { memo, useState } from 'react';
 import { Film, Play, X } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
 import type { Movie, WatchProgressEntry } from '../types/cinema';
 import { formatPlaybackTime } from '../utils/format';
 
@@ -18,9 +19,15 @@ function ContinueThumbnail({
   src: string;
   title: string;
 }) {
-  const [failed, setFailed] = useState(false);
+  const [fallbackLevel, setFallbackLevel] = useState<0 | 1 | 2>(0);
+  const resolvedSrc =
+    fallbackLevel === 0
+      ? src || resolveStaticPosterAsset('', title)
+      : fallbackLevel === 1
+        ? getFallbackPosterByKey(title)
+        : '';
 
-  if (!src || failed) {
+  if (!resolvedSrc || fallbackLevel === 2) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#18181B] to-[#09090B]">
         <Film className="h-7 w-7 text-[#E5A93B]/60" aria-hidden="true" />
@@ -30,12 +37,12 @@ function ContinueThumbnail({
 
   return (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={`${title} frame`}
       loading="lazy"
       decoding="async"
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={() => setFallbackLevel((prev) => (prev === 0 ? 1 : 2))}
       className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
     />
   );

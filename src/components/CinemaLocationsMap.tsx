@@ -11,6 +11,7 @@ import {
 } from '@vis.gl/react-google-maps';
 import { MapPin, Navigation, Search, Star } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { resolveApiUrl } from '../services/cloudinary';
 
 interface CinemaPlaceResult {
   id: string;
@@ -300,7 +301,7 @@ function PlacesFinderInner() {
           mapId="DEMO_MAP_ID"
           defaultCenter={{ lat: 34.0522, lng: -118.2437 }}
           defaultZoom={11}
-          gestureHandling="greedy"
+          gestureHandling="cooperative"
           internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
           style={{ width: '100%', height: '100%' }}
         >
@@ -331,7 +332,7 @@ export function CinemaLocationsMap() {
   useEffect(() => {
     if (apiKey) return;
     let active = true;
-    fetch('/api/maps-config')
+    fetch(resolveApiUrl('/api/maps-config'))
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { apiKey?: string } | null) => {
         if (active && data?.apiKey) {

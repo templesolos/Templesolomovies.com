@@ -1,9 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DownloadQualityTier, DownloadTask, Movie } from '../types/cinema';
+import { resolveApiUrl } from '../services/cloudinary';
 import { estimateTierFileSize } from '../utils/movieMetadata';
 
 const DOWNLOADS_META_KEY = 'tsm_downloads_meta_v1';
-const OFFLINE_CACHE_NAME = 'temple-offline-downloads-v1';
+export const OFFLINE_CACHE_NAME = 'temple-offline-downloads-v1';
+const MAX_IN_MEMORY_CACHE_BYTES = 180 * 1024 * 1024; // 180 MB cap prevents mobile browser RAM OOM crashes
+
+export async function resolveOfflineMovieUrl(movieId: string): Promise<string | null> {
+  if (!movieId || typeof window === 'undefined' || typeof caches === 'undefined') {
+    return null;
+  }
+  try {
+    const cache = await caches.open(OFFLINE_CACHE_NAME);
+    const match = await cache.match(`/offline/movie/${encodeURIComponent(movieId)}`);
+    if (!match) return null;
+    const blob = await match.blob();
+    if (!blob || blob.size === 0) return null;
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
+
+function triggerBrowserSave(href: string, fileName: string) {
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
 
 function loadSavedTasks(): DownloadTask[] {
   if (typeof window === 'undefined') return [];
@@ -36,12 +63,30 @@ function persistTasks(tasks: DownloadTask[]) {
 
 export function useDownloadManager() {
   const [tasks, setTasks] = useState<DownloadTask[]>(() => loadSavedTasks());
+  const [storageEstimate, setStorageEstimate] = useState<{ usageBytes: number; quotaBytes: number } | null>(null);
   const controllersRef = useRef<Map<string, AbortController>>(new Map());
   const chunksRef = useRef<Map<string, Uint8Array[]>>(new Map());
+
+  const refreshStorageEstimate = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return;
+    try {
+      const est = await navigator.storage.estimate();
+      setStorageEstimate({
+        usageBytes: typeof est.usage === 'number' ? est.usage : 0,
+        quotaBytes: typeof est.quota === 'number' ? est.quota : 0,
+      });
+    } catch {
+      // Ignore storage estimate failures
+    }
+  }, []);
 
   useEffect(() => {
     persistTasks(tasks);
   }, [tasks]);
+
+  useEffect(() => {
+    void refreshStorageEstimate();
+  }, [refreshStorageEstimate, tasks.length]);
 
   const storageUsedBytes = useMemo(
     () =>
@@ -69,7 +114,28 @@ export function useDownloadManager() {
       const url =
         task.sourceUrl && /^https?:\/\//i.test(task.sourceUrl)
           ? task.sourceUrl
-          : `/api/movies/${encodeURIComponent(task.movieId)}/download?quality=${encodeURIComponent(task.quality)}`;
+          : resolveApiUrl(
+              `/api/movies/${encodeURIComponent(task.movieId)}/download?quality=${encodeURIComponent(task.quality)}`
+            );
+      const fileName = task.fileName || `${task.title}-${task.quality}.mp4`;
+
+      // For very large files (>180 MB), stream straight via native browser download to prevent Android RAM crashes
+      if (task.totalBytes > MAX_IN_MEMORY_CACHE_BYTES) {
+        triggerBrowserSave(url, fileName);
+        controllersRef.current.delete(task.id);
+        chunksRef.current.delete(task.id);
+        updateTask(task.id, (prev) => ({
+          ...prev,
+          status: 'completed',
+          receivedBytes: task.totalBytes,
+          totalBytes: task.totalBytes,
+          speedBps: 0,
+          offlineAvailable: false,
+          updatedAt: Date.now(),
+        }));
+        return;
+      }
+
       const headers: Record<string, string> = {};
       if (resumeFromByte > 0) {
         headers.Range = `bytes=${resumeFromByte}-`;
@@ -92,6 +158,24 @@ export function useDownloadManager() {
           expectedTotal = contentLengthHeader;
         }
 
+        // Abort JS heap buffering if Content-Length exceeds 180 MB; hand off to browser Download Manager
+        if (expectedTotal > MAX_IN_MEMORY_CACHE_BYTES) {
+          controller.abort();
+          chunksRef.current.delete(task.id);
+          controllersRef.current.delete(task.id);
+          triggerBrowserSave(url, fileName);
+          updateTask(task.id, (prev) => ({
+            ...prev,
+            status: 'completed',
+            receivedBytes: expectedTotal,
+            totalBytes: expectedTotal,
+            speedBps: 0,
+            offlineAvailable: false,
+            updatedAt: Date.now(),
+          }));
+          return;
+        }
+
         const existingChunks = isPartial ? chunksRef.current.get(task.id) || [] : [];
         let received = isPartial ? resumeFromByte : 0;
         const nextChunks = [...existingChunks];
@@ -110,9 +194,30 @@ export function useDownloadManager() {
             const { done, value } = await reader.read();
             if (done) break;
             if (value) {
+              received += value.byteLength;
+              if (received > MAX_IN_MEMORY_CACHE_BYTES) {
+                try {
+                  await reader.cancel();
+                } catch {
+                  // Ignore cancel errors
+                }
+                chunksRef.current.delete(task.id);
+                controllersRef.current.delete(task.id);
+                triggerBrowserSave(url, fileName);
+                updateTask(task.id, (prev) => ({
+                  ...prev,
+                  status: 'completed',
+                  receivedBytes: Math.max(expectedTotal, received),
+                  totalBytes: Math.max(expectedTotal, received),
+                  speedBps: 0,
+                  offlineAvailable: false,
+                  updatedAt: Date.now(),
+                }));
+                return;
+              }
+
               nextChunks.push(value);
               chunksRef.current.set(task.id, nextChunks);
-              received += value.byteLength;
               bytesSinceSample += value.byteLength;
 
               const now = performance.now();
@@ -139,7 +244,8 @@ export function useDownloadManager() {
         const mergedBlob = new Blob(nextChunks as BlobPart[], { type: 'video/mp4' });
         const finalSize = mergedBlob.size || received;
 
-        // Save into Cache API so Downloads Manager tracks real offline playback bytes
+        // Save into Cache API so offline playback works inside MovieDetailModal
+        let savedOffline = false;
         if (typeof caches !== 'undefined') {
           try {
             const cache = await caches.open(OFFLINE_CACHE_NAME);
@@ -152,19 +258,15 @@ export function useDownloadManager() {
                 },
               })
             );
+            savedOffline = true;
           } catch {
-            // Ignore cache quota failures
+            savedOffline = false;
           }
         }
 
         // Trigger device browser save
         const blobUrl = URL.createObjectURL(mergedBlob);
-        const link = document.createElement('a');
-        link.href = blobUrl;
-        link.download = task.fileName || `${task.title}-${task.quality}.mp4`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+        triggerBrowserSave(blobUrl, fileName);
         window.setTimeout(() => URL.revokeObjectURL(blobUrl), 8000);
 
         chunksRef.current.delete(task.id);
@@ -176,13 +278,13 @@ export function useDownloadManager() {
           receivedBytes: finalSize,
           totalBytes: finalSize,
           speedBps: 0,
-          offlineAvailable: true,
+          offlineAvailable: savedOffline,
           updatedAt: Date.now(),
         }));
+        void refreshStorageEstimate();
       } catch (err) {
         controllersRef.current.delete(task.id);
         if (err instanceof DOMException && err.name === 'AbortError') {
-          // User paused intentionally
           return;
         }
         updateTask(task.id, (prev) => ({
@@ -194,7 +296,7 @@ export function useDownloadManager() {
         }));
       }
     },
-    [updateTask]
+    [refreshStorageEstimate, updateTask]
   );
 
   const startDownload = useCallback(
@@ -206,9 +308,10 @@ export function useDownloadManager() {
         controllersRef.current.delete(id);
       }
 
-      const estimatedTotal = movie.fileSizeBytes > 0
-        ? movie.fileSizeBytes
-        : estimateTierFileSize(movie.fileSizeBytes, quality);
+      const estimatedTotal =
+        movie.fileSizeBytes > 0
+          ? movie.fileSizeBytes
+          : estimateTierFileSize(movie.fileSizeBytes, quality);
 
       const newTask: DownloadTask = {
         id,
@@ -271,33 +374,56 @@ export function useDownloadManager() {
     [tasks, updateTask, runFetchLoop]
   );
 
-  const removeDownload = useCallback(async (taskId: string) => {
-    const ctrl = controllersRef.current.get(taskId);
-    if (ctrl) {
+  const removeDownload = useCallback(
+    async (taskId: string) => {
+      const ctrl = controllersRef.current.get(taskId);
+      if (ctrl) {
+        ctrl.abort();
+        controllersRef.current.delete(taskId);
+      }
+      chunksRef.current.delete(taskId);
+
+      const target = tasks.find((t) => t.id === taskId);
+      setTasks((prev) => prev.filter((t) => t.id !== taskId));
+
+      if (target && typeof caches !== 'undefined') {
+        try {
+          const cache = await caches.open(OFFLINE_CACHE_NAME);
+          await cache.delete(`/offline/movie/${encodeURIComponent(target.movieId)}`);
+        } catch {
+          // Ignore cache cleanup errors
+        }
+      }
+      void refreshStorageEstimate();
+    },
+    [refreshStorageEstimate, tasks]
+  );
+
+  const clearOfflineCache = useCallback(async () => {
+    for (const ctrl of controllersRef.current.values()) {
       ctrl.abort();
-      controllersRef.current.delete(taskId);
     }
-    chunksRef.current.delete(taskId);
-
-    const target = tasks.find((t) => t.id === taskId);
-    setTasks((prev) => prev.filter((t) => t.id !== taskId));
-
-    if (target && typeof caches !== 'undefined') {
+    controllersRef.current.clear();
+    chunksRef.current.clear();
+    setTasks([]);
+    if (typeof caches !== 'undefined') {
       try {
-        const cache = await caches.open(OFFLINE_CACHE_NAME);
-        await cache.delete(`/offline/movie/${encodeURIComponent(target.movieId)}`);
+        await caches.delete(OFFLINE_CACHE_NAME);
       } catch {
-        // Ignore cache cleanup errors
+        // Ignore cache deletion error
       }
     }
-  }, [tasks]);
+    void refreshStorageEstimate();
+  }, [refreshStorageEstimate]);
 
   return {
     tasks,
     storageUsedBytes,
+    storageEstimate,
     startDownload,
     pauseDownload,
     resumeDownload,
     removeDownload,
+    clearOfflineCache,
   };
 }

@@ -10,6 +10,7 @@ import {
   Tv,
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
 import type { Movie } from '../types/cinema';
 
 interface HeroSpotlightProps {
@@ -139,8 +140,17 @@ export const HeroSpotlight = memo(function HeroSpotlight({
     }
   };
 
-  const heroImage = currentMovie?.backdropUrl || currentMovie?.posterUrl || '';
-  const hasImageError = currentMovie ? Boolean(failedImages[currentMovie.id]) : false;
+  const primaryHeroImage = currentMovie?.backdropUrl || currentMovie?.posterUrl || '';
+  const hasPrimaryError = currentMovie ? Boolean(failedImages[currentMovie.id]) : false;
+  const fallbackHeroImage = currentMovie
+    ? resolveStaticPosterAsset(primaryHeroImage, currentMovie.title) || getFallbackPosterByKey(currentMovie.title)
+    : '';
+  const heroImage =
+    hasPrimaryError && fallbackHeroImage && fallbackHeroImage !== primaryHeroImage
+      ? fallbackHeroImage
+      : hasPrimaryError
+        ? getFallbackPosterByKey(currentMovie?.title || '')
+        : primaryHeroImage;
   const isSaved = currentMovie ? isMovieSaved(currentMovie.id) : false;
 
   return (
@@ -148,7 +158,7 @@ export const HeroSpotlight = memo(function HeroSpotlight({
       id="spotlight"
       aria-roledescription="carousel"
       aria-label="Featured releases carousel"
-      className="w-full max-w-full overflow-x-clip border-b border-[#27272A]/80 bg-[#0A0A0C]"
+      className="w-full max-w-full border-b border-[#27272A]/80 bg-[#0A0A0C]"
     >
       <div className="mx-auto max-w-[1440px] px-4 pt-4 pb-5 sm:px-6 lg:px-8">
         {currentMovie ? (
@@ -160,18 +170,20 @@ export const HeroSpotlight = memo(function HeroSpotlight({
             className="relative overflow-hidden rounded-2xl border border-[#27272A] bg-[#111114] min-h-[340px] sm:min-h-[420px] lg:min-h-[460px] flex flex-col justify-between select-none"
           >
             {/* Full-bleed Cinema Still */}
-            {heroImage && !hasImageError ? (
+            {heroImage ? (
               <img
-                key={currentMovie.id}
+                key={`${currentMovie.id}-${hasPrimaryError ? 'fallback' : 'primary'}`}
                 src={heroImage}
                 alt={`${currentMovie.title} featured still`}
                 decoding="async"
                 fetchPriority="high"
                 referrerPolicy="no-referrer"
                 onError={() =>
-                  setFailedImages((prev) => ({ ...prev, [currentMovie.id]: true }))
+                  setFailedImages((prev) =>
+                    prev[currentMovie.id] ? prev : { ...prev, [currentMovie.id]: true }
+                  )
                 }
-                className="absolute inset-0 h-full w-full object-cover transition-opacity duration-500"
+                className="absolute inset-0 h-full w-full object-cover"
               />
             ) : (
               <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#18181B] to-[#0A0A0C]">

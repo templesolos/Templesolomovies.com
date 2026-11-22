@@ -5,7 +5,7 @@ import path from 'path';
 import fs from 'fs';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import zlib from 'zlib';
 import multer from 'multer';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -90,12 +90,27 @@ interface VerifiedFirebaseUser {
   idToken: string;
 }
 
+const AUTH_CACHE_TTL_MS = 2 * 60 * 1000;
+const tokenVerifyCache = new Map<string, { user: VerifiedFirebaseUser; expiresAt: number }>();
+const adminRoleCache = new Map<string, { isAdmin: boolean; expiresAt: number }>();
+
+function hashTokenKey(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
 async function verifyFirebaseIdToken(
   authHeader: string | undefined
 ): Promise<VerifiedFirebaseUser | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice('Bearer '.length).trim();
   if (!idToken) return null;
+
+  const cacheKey = hashTokenKey(idToken);
+  const now = Date.now();
+  const cached = tokenVerifyCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.user;
+  }
 
   const { apiKey } = getFirebaseConfig();
   if (!apiKey) return null;
@@ -110,6 +125,7 @@ async function verifyFirebaseIdToken(
       }
     );
     if (!resp.ok) {
+      tokenVerifyCache.delete(cacheKey);
       const errText = await resp.text().catch(() => '');
       console.warn(`[Upload Auth] Firebase token verification failed (HTTP ${resp.status}): ${errText.slice(0, 180)}`);
       return null;
@@ -124,13 +140,18 @@ async function verifyFirebaseIdToken(
     };
     const user = data.users?.[0];
     if (!user?.localId) return null;
-    return {
+    const verified: VerifiedFirebaseUser = {
       uid: user.localId,
       email: user.email,
       emailVerified: Boolean(user.emailVerified),
       displayName: user.displayName,
       idToken,
     };
+    if (tokenVerifyCache.size >= 200) {
+      tokenVerifyCache.clear();
+    }
+    tokenVerifyCache.set(cacheKey, { user: verified, expiresAt: now + AUTH_CACHE_TTL_MS });
+    return verified;
   } catch (err) {
     console.error('[Upload Auth] Token verification network/parse error:', err);
     return null;
@@ -143,6 +164,12 @@ async function isAdminUser(verifiedUser: VerifiedFirebaseUser | null): Promise<b
     return true;
   }
 
+  const now = Date.now();
+  const cached = adminRoleCache.get(verifiedUser.uid);
+  if (cached && cached.expiresAt > now) {
+    return cached.isAdmin;
+  }
+
   const { projectId, firestoreDatabaseId } = getFirebaseConfig();
   if (!projectId) return false;
   const dbId = firestoreDatabaseId || '(default)';
@@ -152,10 +179,36 @@ async function isAdminUser(verifiedUser: VerifiedFirebaseUser | null): Promise<b
     const resp = await fetch(url, {
       headers: { Authorization: `Bearer ${verifiedUser.idToken}` },
     });
-    return resp.ok;
+    const allowed = resp.ok;
+    if (adminRoleCache.size >= 200) {
+      adminRoleCache.clear();
+    }
+    adminRoleCache.set(verifiedUser.uid, { isAdmin: allowed, expiresAt: now + AUTH_CACHE_TTL_MS });
+    return allowed;
   } catch (err) {
     console.warn('[Upload Auth] Admin lookup check failed:', err);
     return false;
+  }
+}
+
+function pruneAbandonedChunkSessions(maxAgeMs = 6 * 60 * 60 * 1000) {
+  try {
+    if (!fs.existsSync(CHUNKS_DIR)) return;
+    const cutoff = Date.now() - maxAgeMs;
+    for (const entry of fs.readdirSync(CHUNKS_DIR, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dirPath = path.join(CHUNKS_DIR, entry.name);
+      try {
+        const stat = fs.statSync(dirPath);
+        if (stat.mtimeMs < cutoff) {
+          fs.rmSync(dirPath, { recursive: true, force: true });
+        }
+      } catch {
+        // Ignore individual temp cleanup failures
+      }
+    }
+  } catch {
+    // Ignore chunk cleanup scan errors
   }
 }
 
@@ -171,6 +224,7 @@ function ensureDirectories() {
       throw new Error(`Upload directory is not writable: ${dir}`);
     }
   }
+  pruneAbandonedChunkSessions();
   console.log(`[Storage] Verified writable directories under ${STORAGE_DIR}`);
 }
 
@@ -1035,7 +1089,29 @@ async function startServer() {
   });
 
   // Serve public assets (favicon / app icon) and uploaded/seeded media with browser caching
-  const DOWNLOADS_DIRS = [path.join(PUBLIC_DIR, 'downloads'), path.join(STORAGE_DIR, 'downloads')];
+  const DOWNLOADS_STORAGE_DIR = path.join(STORAGE_DIR, 'downloads');
+  const DOWNLOADS_DIRS = [path.join(PUBLIC_DIR, 'downloads'), DOWNLOADS_STORAGE_DIR];
+  if (!fs.existsSync(DOWNLOADS_STORAGE_DIR)) {
+    fs.mkdirSync(DOWNLOADS_STORAGE_DIR, { recursive: true });
+  }
+
+  function findHostedApkFile(): { filePath: string; sizeBytes: number; updatedAt: string } | null {
+    for (const dir of DOWNLOADS_DIRS) {
+      const candidate = path.join(dir, 'temple-cinema.apk');
+      if (fs.existsSync(candidate)) {
+        const stat = fs.statSync(candidate);
+        if (stat.isFile() && stat.size > 0) {
+          return {
+            filePath: candidate,
+            sizeBytes: stat.size,
+            updatedAt: stat.mtime.toISOString(),
+          };
+        }
+      }
+    }
+    return null;
+  }
+
   app.get('/downloads/:filename', (req, res, next) => {
     const safeName = path.basename(req.params.filename || '');
     if (!safeName) {
@@ -1048,7 +1124,7 @@ async function startServer() {
         if (safeName.toLowerCase().endsWith('.apk')) {
           res.setHeader('Content-Type', 'application/vnd.android.package-archive');
           res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
-          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.setHeader('Cache-Control', 'no-cache');
         }
         res.sendFile(filePath);
         return;
@@ -3064,6 +3140,18 @@ async function startServer() {
     }
   }
 
+  app.get('/api/apk-status', (_req, res) => {
+    const apk = findHostedApkFile();
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({
+      available: Boolean(apk),
+      filename: apk ? 'temple-cinema.apk' : null,
+      sizeBytes: apk?.sizeBytes || 0,
+      updatedAt: apk?.updatedAt || null,
+      directDownloadUrl: '/api/download-app',
+    });
+  });
+
   app.get('/api/maps-config', (_req, res) => {
     res.json({
       apiKey: process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '',
@@ -3221,6 +3309,13 @@ async function startServer() {
           return;
         }
       }
+    }
+
+    if (payloadBuffer.length > 18 * 1024 * 1024) {
+      res.status(413).json({
+        error: 'Audio clip exceeds the 18 MB inline transcription limit after optimization. Please upload a shorter clip.',
+      });
+      return;
     }
 
     const base64Audio = payloadBuffer.toString('base64');
@@ -3684,6 +3779,347 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
     }
   });
 
+  function safeJsonForHtml(value: unknown): string {
+    return JSON.stringify(value)
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e')
+      .replace(/&/g, '\\u0026')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+  }
+
+  function resolveRequestOrigin(req: express.Request): string {
+    const forwardedProto = String(req.get('x-forwarded-proto') || '').split(',')[0].trim();
+    const proto = forwardedProto || req.protocol || 'https';
+    const forwardedHost = String(req.get('x-forwarded-host') || '').split(',')[0].trim();
+    const host = forwardedHost || req.get('host') || 'templesolosmovies.com';
+    return `${proto}://${host}`;
+  }
+
+  app.get('/api/download-app', (req, res) => {
+    const apk = findHostedApkFile();
+    if (apk) {
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('Content-Disposition', 'attachment; filename="temple-cinema.apk"');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.sendFile(apk.filePath);
+      return;
+    }
+
+    const origin = resolveRequestOrigin(req);
+    const catalogSnapshot = db.movies.slice(0, 80).map((m) => ({
+      id: m.id,
+      title: m.title,
+      genre: m.genre,
+      category: m.category || 'Movies',
+      year: m.year,
+      duration: m.duration || '',
+      quality: m.quality || '1080p HD',
+      rating: typeof m.imdbRating === 'number' ? m.imdbRating : 0,
+      synopsis: (m.synopsis || '').slice(0, 260),
+      videoUrl:
+        m.videoUrl && /^https?:\/\//i.test(m.videoUrl)
+          ? m.videoUrl
+          : `${origin}${m.videoUrl?.startsWith('/') ? '' : '/'}${m.videoUrl || ''}`,
+      downloadUrl: `${origin}/api/movies/${encodeURIComponent(m.id)}/download`,
+      watchUrl: `${origin}/?movie=${encodeURIComponent(m.id)}`,
+    }));
+
+    const payloadJson = safeJsonForHtml({
+      origin,
+      generatedAt: new Date().toISOString(),
+      movies: catalogSnapshot,
+    });
+
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Temple Cinema App — Offline Launcher & Catalog</title>
+  <meta name="theme-color" content="#09090B" />
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #09090B;
+      color: #FAFAFA;
+      line-height: 1.5;
+      padding: 16px;
+    }
+    .wrap { max-width: 960px; margin: 0 auto; }
+    .hero {
+      border: 1px solid rgba(229, 169, 59, 0.45);
+      background: linear-gradient(135deg, #111114 0%, #17130B 100%);
+      border-radius: 18px;
+      padding: 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .logo {
+      width: 54px; height: 54px; border-radius: 14px;
+      border: 1px solid rgba(229,169,59,0.55);
+      background: #000; display: grid; place-items: center; flex-shrink: 0;
+    }
+    h1 { margin: 0; font-size: 20px; letter-spacing: 0.04em; color: #E5A93B; }
+    .sub { margin: 4px 0 0; font-size: 13px; color: #A1A1AA; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      min-height: 44px; padding: 10px 18px; border-radius: 12px;
+      font-size: 13px; font-weight: 700; text-decoration: none; cursor: pointer; border: none;
+    }
+    .btn-primary { background: #E5A93B; color: #09090B; }
+    .btn-secondary { background: #18181B; color: #FAFAFA; border: 1px solid #3F3F46; }
+    .toolbar { margin: 20px 0 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    input[type="search"], select {
+      background: #111114; color: #FAFAFA; border: 1px solid #27272A;
+      border-radius: 12px; padding: 11px 14px; font-size: 14px; min-height: 44px;
+    }
+    input[type="search"] { flex: 1 1 240px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      border: 1px solid #27272A; background: #111114; border-radius: 14px;
+      padding: 15px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .card h2 { margin: 0; font-size: 15px; color: #FAFAFA; }
+    .meta { font-size: 12px; color: #E5A93B; font-family: ui-monospace, monospace; }
+    .desc { margin: 0; font-size: 12px; color: #A1A1AA; flex: 1; }
+    .card-actions { display: flex; gap: 8px; padding-top: 6px; }
+    .card-actions a {
+      flex: 1; text-align: center; min-height: 38px; line-height: 38px;
+      border-radius: 10px; font-size: 12px; font-weight: 600; text-decoration: none;
+    }
+    .watch { background: #E5A93B; color: #09090B; }
+    .dl { background: #18181B; color: #FAFAFA; border: 1px solid #3F3F46; }
+    .empty { padding: 36px; text-align: center; color: #A1A1AA; border: 1px dashed #27272A; border-radius: 14px; }
+    footer { margin-top: 26px; text-align: center; font-size: 12px; color: #71717A; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="hero">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#E5A93B" stroke-width="2">
+            <polygon points="6 3 20 12 6 21 6 3" fill="#E5A93B"></polygon>
+          </svg>
+        </div>
+        <div>
+          <h1>TEMPLE CINEMA</h1>
+          <p class="sub" id="subtitle">Standalone Offline App &amp; Live Launcher</p>
+        </div>
+      </div>
+      <div class="actions">
+        <a id="launch-btn" class="btn btn-primary" href="#" rel="noopener">Open Live Temple Cinema</a>
+        <a id="zip-btn" class="btn btn-secondary" href="#" download="templesolosmovies-app.zip">Source Bundle (.zip)</a>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <input id="q" type="search" placeholder="Search titles, genres, or years offline..." aria-label="Search titles" />
+      <select id="genre" aria-label="Filter by genre">
+        <option value="">All Genres</option>
+      </select>
+    </div>
+
+    <div id="grid" class="grid"></div>
+    <footer id="foot"></footer>
+  </div>
+
+  <script id="catalog-data" type="application/json">${payloadJson}</script>
+  <script>
+    (function () {
+      var dataEl = document.getElementById('catalog-data');
+      var payload = JSON.parse(dataEl ? dataEl.textContent : '{}');
+      var origin = payload.origin || '';
+      var movies = Array.isArray(payload.movies) ? payload.movies : [];
+
+      var launchBtn = document.getElementById('launch-btn');
+      var zipBtn = document.getElementById('zip-btn');
+      var subtitle = document.getElementById('subtitle');
+      var foot = document.getElementById('foot');
+      var qInput = document.getElementById('q');
+      var genreSelect = document.getElementById('genre');
+      var grid = document.getElementById('grid');
+
+      if (origin) {
+        launchBtn.href = origin + '/';
+        zipBtn.href = origin + '/api/app-zip';
+      }
+      subtitle.textContent = movies.length + ' titles saved offline · Works directly on any phone or PC';
+      foot.textContent = 'Temple Cinema · templesolosmovies.com · Saved ' + (payload.generatedAt || '').slice(0, 10);
+
+      var genres = {};
+      movies.forEach(function (m) {
+        if (m.genre) genres[m.genre] = true;
+      });
+      Object.keys(genres).sort().forEach(function (g) {
+        var opt = document.createElement('option');
+        opt.value = g;
+        opt.textContent = g;
+        genreSelect.appendChild(opt);
+      });
+
+      function render() {
+        var term = (qInput.value || '').trim().toLowerCase();
+        var genre = genreSelect.value;
+        var list = movies.filter(function (m) {
+          if (genre && m.genre !== genre) return false;
+          if (!term) return true;
+          return (
+            String(m.title || '').toLowerCase().includes(term) ||
+            String(m.genre || '').toLowerCase().includes(term) ||
+            String(m.year || '').includes(term) ||
+            String(m.synopsis || '').toLowerCase().includes(term)
+          );
+        });
+
+        grid.textContent = '';
+        if (list.length === 0) {
+          var empty = document.createElement('div');
+          empty.className = 'empty';
+          empty.textContent = 'No matching titles in this offline snapshot.';
+          grid.appendChild(empty);
+          return;
+        }
+
+        list.forEach(function (m) {
+          var card = document.createElement('article');
+          card.className = 'card';
+
+          var h2 = document.createElement('h2');
+          h2.textContent = m.title || 'Untitled';
+          card.appendChild(h2);
+
+          var meta = document.createElement('div');
+          meta.className = 'meta';
+          meta.textContent = [m.genre, m.year, m.quality, m.rating ? 'IMDb ' + m.rating : ''].filter(Boolean).join(' · ');
+          card.appendChild(meta);
+
+          var desc = document.createElement('p');
+          desc.className = 'desc';
+          desc.textContent = m.synopsis || '';
+          card.appendChild(desc);
+
+          var row = document.createElement('div');
+          row.className = 'card-actions';
+
+          var watchLink = document.createElement('a');
+          watchLink.className = 'watch';
+          watchLink.href = m.watchUrl || origin || '#';
+          watchLink.rel = 'noopener';
+          watchLink.textContent = 'Watch';
+          row.appendChild(watchLink);
+
+          var dlLink = document.createElement('a');
+          dlLink.className = 'dl';
+          dlLink.href = m.downloadUrl || '#';
+          dlLink.textContent = 'Download Video';
+          row.appendChild(dlLink);
+
+          card.appendChild(row);
+          grid.appendChild(card);
+        });
+      }
+
+      qInput.addEventListener('input', render);
+      genreSelect.addEventListener('change', render);
+      render();
+    })();
+  </script>
+</body>
+</html>`;
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="Temple-Cinema-App.html"');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Content-Length', String(Buffer.byteLength(html, 'utf-8')));
+    res.send(html);
+  });
+
+  const apkUpload = multer({
+    storage: multer.diskStorage({
+      destination: (_req, _file, cb) => {
+        if (!fs.existsSync(DOWNLOADS_STORAGE_DIR)) {
+          fs.mkdirSync(DOWNLOADS_STORAGE_DIR, { recursive: true });
+        }
+        cb(null, DOWNLOADS_STORAGE_DIR);
+      },
+      filename: (_req, _file, cb) => {
+        cb(null, `temple-cinema.tmp-${randomUUID()}.apk`);
+      },
+    }),
+    limits: {
+      fileSize: 250 * 1024 * 1024, // 250 MB max APK
+    },
+    fileFilter: (_req, file, cb) => {
+      if (!/\.apk$/i.test(file.originalname || '')) {
+        const err = new Error('Please upload a valid .apk Android package file.') as Error & { status?: number };
+        err.status = 400;
+        cb(err);
+        return;
+      }
+      cb(null, true);
+    },
+  });
+
+  app.post('/api/admin/apk', requireAdmin, apkUpload.single('apk'), (req, res) => {
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'No .apk file received.' });
+      return;
+    }
+
+    try {
+      const fd = fs.openSync(file.path, 'r');
+      const header = Buffer.alloc(4);
+      fs.readSync(fd, header, 0, 4, 0);
+      fs.closeSync(fd);
+      // Authentic APK files are ZIP archives starting with PK\x03\x04
+      if (header[0] !== 0x50 || header[1] !== 0x4b || header[2] !== 0x03 || header[3] !== 0x04) {
+        fs.unlinkSync(file.path);
+        res.status(400).json({ error: 'Uploaded file is not a valid Android APK archive.' });
+        return;
+      }
+
+      const targetPath = path.join(DOWNLOADS_STORAGE_DIR, 'temple-cinema.apk');
+      fs.renameSync(file.path, targetPath);
+      const stat = fs.statSync(targetPath);
+      res.json({
+        ok: true,
+        available: true,
+        filename: 'temple-cinema.apk',
+        sizeBytes: stat.size,
+        updatedAt: stat.mtime.toISOString(),
+      });
+    } catch (err) {
+      if (fs.existsSync(file.path)) {
+        fs.unlinkSync(file.path);
+      }
+      console.error('[APK Upload] Failed:', err);
+      res.status(500).json({ error: 'Could not save uploaded Android APK package.' });
+    }
+  });
+
+  app.delete('/api/admin/apk', requireAdmin, (_req, res) => {
+    const targetPath = path.join(DOWNLOADS_STORAGE_DIR, 'temple-cinema.apk');
+    if (fs.existsSync(targetPath)) {
+      fs.unlinkSync(targetPath);
+    }
+    res.json({ ok: true, available: Boolean(findHostedApkFile()) });
+  });
+
   // Guarantee every /api/* route returns JSON (never HTML fallback or Multer HTML error pages)
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
@@ -3726,7 +4162,13 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
     }
   );
 
-  if (process.env.NODE_ENV !== 'production') {
+  const distDir = path.join(ROOT_DIR, 'dist');
+  const hasDistBuild = fs.existsSync(path.join(distDir, 'index.html'));
+  const isProduction =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.npm_lifecycle_event === 'start' && hasDistBuild);
+
+  if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const isHmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
@@ -3740,7 +4182,6 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.join(ROOT_DIR, 'dist');
     app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '30d', immutable: true }));
     app.use('/assets', (_req, res) => {
       res.status(404).end();
@@ -3758,6 +4199,12 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
             base === 'manifest.json'
           ) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+          if (base === 'sw.js') {
+            res.setHeader('Service-Worker-Allowed', '/');
+          }
+          if (base === 'manifest.webmanifest' || base === 'manifest.json') {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
           }
         },
       })

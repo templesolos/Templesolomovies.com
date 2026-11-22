@@ -18,15 +18,33 @@ import {
   Share2,
   ShieldCheck,
   Gamepad2,
+  Clock,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { LANGUAGES, useLanguage } from '../contexts/LanguageContext';
 import { WHATSAPP_CHANNEL_URL } from '../types/cinema';
+import {
+  clearRecentSearches,
+  loadRecentSearches,
+  RECENT_SEARCHES_EVENT,
+  RECENT_SEARCHES_KEY,
+  removeRecentSearch,
+  saveRecentSearch,
+} from '../utils/offlineSearchIndex';
+import { resolveApiUrl } from '../services/cloudinary';
 import { PWAInstallButton } from './PWAInstallButton';
 import { TempleLogoIcon } from './TempleLogo';
 import type { UserWatchStats } from './MyStatsModal';
 
-export type AppMainView = 'home' | 'search' | 'downloads' | 'games' | 'lounge';
+export type AppMainView =
+  | 'home'
+  | 'search'
+  | 'downloads'
+  | 'games'
+  | 'lounge'
+  | 'terms'
+  | 'disclaimer'
+  | 'dmca';
 
 interface HeaderProps {
   activeView: AppMainView;
@@ -69,12 +87,33 @@ export const Header = memo(function Header({
   const { language, setLanguage, t } = useLanguage();
   const [menuOpen, setMenuOpen] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const langMenuRef = useRef<HTMLDivElement | null>(null);
+  const searchContainerRef = useRef<HTMLFormElement | null>(null);
 
   const currentLang = LANGUAGES.find((l) => l.code === language) || LANGUAGES[0];
+
+  useEffect(() => {
+    const syncFromEvent = (e: Event) => {
+      const detail = (e as CustomEvent<string[]>).detail;
+      setRecentSearches(Array.isArray(detail) ? detail : loadRecentSearches());
+    };
+    const syncFromStorage = (e: StorageEvent) => {
+      if (e.key === RECENT_SEARCHES_KEY) {
+        setRecentSearches(loadRecentSearches());
+      }
+    };
+    window.addEventListener(RECENT_SEARCHES_EVENT, syncFromEvent);
+    window.addEventListener('storage', syncFromStorage);
+    return () => {
+      window.removeEventListener(RECENT_SEARCHES_EVENT, syncFromEvent);
+      window.removeEventListener('storage', syncFromStorage);
+    };
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -83,6 +122,9 @@ export const Header = memo(function Header({
       }
       if (langMenuRef.current && !langMenuRef.current.contains(e.target as Node)) {
         setLangMenuOpen(false);
+      }
+      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
+        setSearchDropdownOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -101,7 +143,7 @@ export const Header = memo(function Header({
     try {
       const token = await getIdToken();
       if (!token) return;
-      const resp = await fetch('/api/admin/hosting-guide.pdf', {
+      const resp = await fetch(resolveApiUrl('/api/admin/hosting-guide.pdf'), {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!resp.ok) return;
@@ -122,7 +164,32 @@ export const Header = memo(function Header({
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmed = searchQuery.trim();
+    if (trimmed) {
+      setRecentSearches(saveRecentSearch(trimmed));
+    }
+    setSearchDropdownOpen(false);
     onSelectView('search', 'search-page');
+  };
+
+  const handleSelectRecentSearch = (term: string) => {
+    setRecentSearches(saveRecentSearch(term));
+    onSearchChange(term);
+    setSearchDropdownOpen(false);
+    onSelectView('search', 'search-page');
+  };
+
+  const handleRemoveRecentSearch = (term: string) => {
+    const next = removeRecentSearch(term);
+    setRecentSearches(next);
+    if (next.length === 0) {
+      setSearchDropdownOpen(false);
+    }
+  };
+
+  const handleClearRecentSearches = () => {
+    setRecentSearches(clearRecentSearches());
+    setSearchDropdownOpen(false);
   };
 
   const handleSharePreviewLink = async () => {
@@ -150,7 +217,7 @@ export const Header = memo(function Header({
   };
 
   return (
-    <header className="sticky top-0 z-40 border-b border-[#27272A] bg-[#09090B]/98 lg:backdrop-blur-md">
+    <header className="sticky top-0 z-40 border-b border-[#27272A] bg-[#09090B]/98">
       <div className="mx-auto flex max-w-[1440px] flex-wrap md:flex-nowrap items-center justify-between gap-x-2.5 gap-y-2.5 sm:gap-5 px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3 min-w-0">
         {/* Zone 1: Scalable Temple Cinema SVG Icon (28px) & Gold Wordmark */}
         <button
@@ -272,7 +339,17 @@ export const Header = memo(function Header({
         {/* Global Pill Search Bar + Gold Download App Button */}
         <div className="order-last w-full md:order-none md:flex-1 md:max-w-lg flex items-center gap-2 min-w-0">
           <form
+            ref={searchContainerRef}
             onSubmit={handleSearchSubmit}
+            onBlur={(e) => {
+              if (!searchContainerRef.current?.contains(e.relatedTarget as Node)) {
+                const trimmed = searchQuery.trim();
+                if (trimmed.length >= 2) {
+                  setRecentSearches(saveRecentSearch(trimmed));
+                }
+                setSearchDropdownOpen(false);
+              }
+            }}
             role="search"
             aria-label="Global movie search"
             className="relative flex-1 min-w-0"
@@ -285,7 +362,26 @@ export const Header = memo(function Header({
               ref={searchInputRef}
               type="search"
               value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
+              onFocus={() => {
+                setRecentSearches(loadRecentSearches());
+                setSearchDropdownOpen(true);
+              }}
+              onClick={() => {
+                setRecentSearches(loadRecentSearches());
+                setSearchDropdownOpen(true);
+              }}
+              onChange={(e) => {
+                onSearchChange(e.target.value);
+                setSearchDropdownOpen(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setSearchDropdownOpen(false);
+                }
+              }}
+              aria-expanded={searchDropdownOpen && recentSearches.length > 0}
+              aria-controls="header-recent-searches-dropdown"
+              aria-autocomplete="list"
               placeholder={t('searchMoviesPlaceholder')}
               aria-label={t('searchMoviesPlaceholder')}
               className="w-full rounded-full border border-[#3F3F46] bg-[#141418] py-2 pl-10 pr-8 text-base text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none transition-colors"
@@ -293,12 +389,71 @@ export const Header = memo(function Header({
             {searchQuery && (
               <button
                 type="button"
-                onClick={() => onSearchChange('')}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onSearchChange('');
+                  setSearchDropdownOpen(true);
+                  searchInputRef?.current?.focus();
+                }}
                 aria-label={t('clearSearch')}
                 className="absolute right-3 top-1/2 -translate-y-1/2 rounded p-0.5 text-[#71717A] hover:text-[#FAFAFA] cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
+            )}
+
+            {searchDropdownOpen && recentSearches.length > 0 && (
+              <div
+                id="header-recent-searches-dropdown"
+                role="listbox"
+                aria-label="Recent Searches"
+                className="absolute left-0 right-0 top-full mt-2 z-50 rounded-xl border border-[#27272A] bg-[#111114] shadow-2xl overflow-hidden"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-[#27272A] px-3.5 py-2 bg-[#09090B]">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
+                    <Clock className="h-3 w-3 text-[#E5A93B]" aria-hidden="true" />
+                    <span>Recent Searches</span>
+                  </span>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleClearRecentSearches}
+                    className="text-[11px] font-medium text-[#71717A] hover:text-[#E5A93B] transition-colors cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                <ul className="py-1 divide-y divide-[#27272A]/50">
+                  {recentSearches.map((term) => (
+                    <li
+                      key={term}
+                      className="flex items-center justify-between gap-1 px-1.5 hover:bg-[#18181B] transition-colors"
+                    >
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={searchQuery.trim().toLowerCase() === term.toLowerCase()}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => handleSelectRecentSearch(term)}
+                        className="flex-1 min-h-[42px] flex items-center gap-2.5 px-2.5 py-2 text-left text-xs sm:text-sm text-[#FAFAFA] truncate cursor-pointer"
+                      >
+                        <Clock className="h-3.5 w-3.5 text-[#71717A] shrink-0" aria-hidden="true" />
+                        <span className="truncate">{term}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => handleRemoveRecentSearch(term)}
+                        aria-label={`Remove ${term} from recent searches`}
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#71717A] hover:text-[#FAFAFA] hover:bg-[#27272A]/60 transition-colors cursor-pointer shrink-0"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </form>
 
@@ -512,7 +667,7 @@ export const Header = memo(function Header({
                       </button>
 
                       <a
-                        href="/api/app-zip"
+                        href={resolveApiUrl('/api/app-zip')}
                         download="templesolosmovies-app.zip"
                         onClick={() => setMenuOpen(false)}
                         className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-[#FAFAFA] hover:bg-[#18181B]"
