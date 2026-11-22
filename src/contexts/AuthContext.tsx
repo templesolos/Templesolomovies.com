@@ -67,7 +67,9 @@ interface AuthContextValue {
   signUpWithEmail: (email: string, password: string, displayName: string) => Promise<void>;
   logInWithEmail: (email: string, password: string) => Promise<void>;
   logInWithGoogle: (options?: { preferRedirect?: boolean }) => Promise<'popup' | 'redirect'>;
-  logInWithGoogleCredential: (idToken: string) => Promise<void>;
+  logInWithGoogleCredential: (
+    tokens: string | { idToken?: string | null; accessToken?: string | null }
+  ) => Promise<void>;
   logOut: () => Promise<void>;
   updateUserProfile: (displayName: string, favoriteGenre?: MovieGenre) => Promise<void>;
   toggleSaveMovie: (movie: Movie) => Promise<boolean>;
@@ -388,14 +390,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     []
   );
 
-  const logInWithGoogleCredential = useCallback(async (idToken: string) => {
-    setAuthRedirectError(null);
-    const credential = GoogleAuthProvider.credential(idToken);
-    const cred = await signInWithCredential(auth, credential);
-    void ensureUserDocuments(cred.user).catch(() => {
-      // Already logged by handleFirestoreError; do not block completed Google sign-in
-    });
-  }, []);
+  const logInWithGoogleCredential = useCallback(
+    async (tokens: string | { idToken?: string | null; accessToken?: string | null }) => {
+      setAuthRedirectError(null);
+      const idToken = typeof tokens === 'string' ? tokens : tokens.idToken ?? null;
+      const accessToken = typeof tokens === 'string' ? null : tokens.accessToken ?? null;
+      const credential = GoogleAuthProvider.credential(idToken, accessToken);
+      const cred = await signInWithCredential(auth, credential);
+      void ensureUserDocuments(cred.user).catch(() => {
+        // Already logged by handleFirestoreError; do not block completed Google sign-in
+      });
+    },
+    []
+  );
 
   const logOut = useCallback(async () => {
     await signOut(auth);

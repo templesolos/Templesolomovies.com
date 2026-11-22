@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Film, Send, ThumbsUp, X } from 'lucide-react';
 import { resolveApiUrl } from '../services/cloudinary';
 import type { MovieRequestItem } from '../types/cinema';
@@ -23,6 +23,8 @@ export function RequestMovieModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [requests, setRequests] = useState<MovieRequestItem[]>([]);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -37,14 +39,14 @@ export function RequestMovieModal({
       .catch(() => {});
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => {
       active = false;
       window.removeEventListener('keydown', onKey);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

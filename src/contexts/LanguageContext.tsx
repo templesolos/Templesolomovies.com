@@ -255,6 +255,14 @@ const TRANSLATIONS = {
     settingsNotificationsDesc: 'Premiere & new drop alerts · Max 1 per day (Default: ON)',
     settingsNotificationsCapActive: 'Max 1 per day · 1/1 sent today',
     settingsNotificationsCapReady: 'Max 1 per day · Ready today',
+    settingsBatterySaverLabel: 'Battery Saver',
+    settingsBatterySaverDesc:
+      'Automatically reduce community chat WebSocket background refresh when device is in low-power mode (Default: ON)',
+    settingsBatterySaverActive:
+      'Low-power mode detected · Background chat refresh reduced (15s cadence)',
+    settingsBatterySaverStandby:
+      'Auto-monitoring power state · Full real-time chat cadence active',
+    settingsBatterySaverOff: 'Disabled · Real-time chat refresh always active',
     settingsLanguageLabel: 'Language',
     settingsLanguageDesc: 'Interface language across Temple Cinema (Default: English)',
     settingsClearCacheLabel: 'Clear Cache',
@@ -514,6 +522,14 @@ const TRANSLATIONS = {
     settingsNotificationsDesc: 'Alertas de estrenos · Máx. 1 por día (Predeterminado: ON)',
     settingsNotificationsCapActive: 'Máx. 1 por día · 1/1 enviada hoy',
     settingsNotificationsCapReady: 'Máx. 1 por día · Disponible hoy',
+    settingsBatterySaverLabel: 'Ahorro de Batería',
+    settingsBatterySaverDesc:
+      'Reduce automáticamente la actualización en segundo plano del chat comunitario en modo de bajo consumo (Predeterminado: ON)',
+    settingsBatterySaverActive:
+      'Modo de bajo consumo detectado · Chat en segundo plano reducido (cada 15 s)',
+    settingsBatterySaverStandby:
+      'Monitoreo automático · Actualización en tiempo real activa',
+    settingsBatterySaverOff: 'Desactivado · Chat en tiempo real siempre activo',
     settingsLanguageLabel: 'Idioma',
     settingsLanguageDesc: 'Idioma de la aplicación (Predeterminado: English)',
     settingsClearCacheLabel: 'Borrar Caché',
@@ -773,6 +789,14 @@ const TRANSLATIONS = {
     settingsNotificationsDesc: 'Alertes de sorties · Max 1 par jour (Par défaut : ON)',
     settingsNotificationsCapActive: 'Max 1 par jour · 1/1 envoyée aujourd’hui',
     settingsNotificationsCapReady: 'Max 1 par jour · Disponible aujourd’hui',
+    settingsBatterySaverLabel: 'Économiseur de Batterie',
+    settingsBatterySaverDesc:
+      'Réduit automatiquement le rafraîchissement en arrière-plan du chat communautaire en mode économie d’énergie (Par défaut : ON)',
+    settingsBatterySaverActive:
+      'Mode économie d’énergie détecté · Rafraîchissement réduit (15 s)',
+    settingsBatterySaverStandby:
+      'Surveillance automatique · Mode temps réel actif',
+    settingsBatterySaverOff: 'Désactivé · Rafraîchissement temps réel toujours actif',
     settingsLanguageLabel: 'Langue',
     settingsLanguageDesc: 'Langue de Temple Cinema (Par défaut : English)',
     settingsClearCacheLabel: 'Vider le Cache',
@@ -1032,6 +1056,14 @@ const TRANSLATIONS = {
     settingsNotificationsDesc: 'Release-Alarme · Max. 1 pro Tag (Standard: EIN)',
     settingsNotificationsCapActive: 'Max. 1 pro Tag · 1/1 heute gesendet',
     settingsNotificationsCapReady: 'Max. 1 pro Tag · Heute verfügbar',
+    settingsBatterySaverLabel: 'Energiesparmodus',
+    settingsBatterySaverDesc:
+      'Reduziert automatisch die Hintergrund-Aktualisierung des Community-Chat-WebSockets im Stromsparmodus (Standard: EIN)',
+    settingsBatterySaverActive:
+      'Stromsparmodus erkannt · Hintergrund-Chat reduziert (15-s-Intervall)',
+    settingsBatterySaverStandby:
+      'Automatische Überwachung · Echtzeit-Modus aktiv',
+    settingsBatterySaverOff: 'Deaktiviert · Echtzeit-Aktualisierung immer aktiv',
     settingsLanguageLabel: 'Sprache',
     settingsLanguageDesc: 'Anzeigesprache in Temple Cinema (Standard: English)',
     settingsClearCacheLabel: 'Cache leeren',
@@ -1291,6 +1323,14 @@ const TRANSLATIONS = {
     settingsNotificationsDesc: 'Alertas de estreias · Máx. 1 por dia (Padrão: ON)',
     settingsNotificationsCapActive: 'Máx. 1 por dia · 1/1 enviada hoje',
     settingsNotificationsCapReady: 'Máx. 1 por dia · Disponível hoje',
+    settingsBatterySaverLabel: 'Economia de Bateria',
+    settingsBatterySaverDesc:
+      'Reduz automaticamente a atualização em segundo plano do WebSocket do chat no modo de baixo consumo (Padrão: ON)',
+    settingsBatterySaverActive:
+      'Modo de baixo consumo detectado · Chat em segundo plano reduzido (15 s)',
+    settingsBatterySaverStandby:
+      'Monitoramento automático · Atualização em tempo real ativa',
+    settingsBatterySaverOff: 'Desativado · Chat em tempo real sempre ativo',
     settingsLanguageLabel: 'Idioma',
     settingsLanguageDesc: 'Idioma da interface do Temple Cinema (Padrão: English)',
     settingsClearCacheLabel: 'Limpar Cache',

@@ -1178,6 +1178,11 @@ async function startServer() {
     room: ChatRoomId;
     partyCode?: string;
     chessRoomCode?: string;
+    lowPower: boolean;
+    inBackground: boolean;
+    refreshIntervalMs: number;
+    queuedEvents: ServerWsEvent[];
+    flushTimer?: ReturnType<typeof setTimeout>;
   }
 
   const clients = new Map<WebSocket, ConnectedClient>();
@@ -1293,10 +1298,76 @@ async function startServer() {
     return Array.from(dedup.values());
   }
 
+  function flushQueuedEventsForClient(client: ConnectedClient) {
+    if (client.flushTimer) {
+      clearTimeout(client.flushTimer);
+      client.flushTimer = undefined;
+    }
+    if (client.queuedEvents.length === 0 || client.ws.readyState !== WebSocket.OPEN) {
+      client.queuedEvents = [];
+      return;
+    }
+    const pending = client.queuedEvents;
+    client.queuedEvents = [];
+    for (const ev of pending) {
+      if (client.ws.readyState === WebSocket.OPEN) {
+        client.ws.send(JSON.stringify(ev));
+      }
+    }
+  }
+
+  function isThrottledChatBackgroundEvent(event: ServerWsEvent): boolean {
+    return (
+      event.type === 'chat:message' ||
+      event.type === 'chat:like_updated' ||
+      event.type === 'chat:reaction_updated' ||
+      event.type === 'presence:update'
+    );
+  }
+
+  function enqueueOrSendEvent(client: ConnectedClient, event: ServerWsEvent) {
+    if (client.ws.readyState !== WebSocket.OPEN) return;
+
+    if (
+      client.lowPower &&
+      client.inBackground &&
+      client.refreshIntervalMs > 0 &&
+      isThrottledChatBackgroundEvent(event)
+    ) {
+      if (event.type === 'presence:update') {
+        client.queuedEvents = client.queuedEvents.filter((e) => e.type !== 'presence:update');
+        client.queuedEvents.push(event);
+      } else if (event.type === 'chat:like_updated' || event.type === 'chat:reaction_updated') {
+        client.queuedEvents = client.queuedEvents.filter(
+          (e) => !(e.type === event.type && e.messageId === event.messageId)
+        );
+        client.queuedEvents.push(event);
+      } else {
+        client.queuedEvents.push(event);
+        if (client.queuedEvents.length > 100) {
+          client.queuedEvents = client.queuedEvents.slice(-100);
+        }
+      }
+
+      if (!client.flushTimer) {
+        client.flushTimer = setTimeout(() => {
+          flushQueuedEventsForClient(client);
+        }, client.refreshIntervalMs);
+      }
+      return;
+    }
+
+    client.ws.send(JSON.stringify(event));
+  }
+
   function broadcast(event: ServerWsEvent) {
-    const payload = JSON.stringify(event);
-    for (const [socket] of clients.entries()) {
-      if (socket.readyState === WebSocket.OPEN) {
+    const isBackgroundChatEvent = isThrottledChatBackgroundEvent(event);
+    const payload = isBackgroundChatEvent ? null : JSON.stringify(event);
+    for (const [socket, client] of clients.entries()) {
+      if (socket.readyState !== WebSocket.OPEN) continue;
+      if (isBackgroundChatEvent) {
+        enqueueOrSendEvent(client, event);
+      } else if (payload) {
         socket.send(payload);
       }
     }
@@ -1308,6 +1379,10 @@ async function startServer() {
       userId: '',
       username: 'Guest',
       room: 'general',
+      lowPower: false,
+      inBackground: false,
+      refreshIntervalMs: 0,
+      queuedEvents: [],
     });
 
     ws.on('message', (raw) => {
@@ -1666,6 +1741,16 @@ async function startServer() {
             .slice(0, 12);
           removeClientFromChessRoom(client, roomCode);
           ws.send(JSON.stringify({ type: 'chess:left', roomCode }));
+        } else if (data.type === 'client:power_mode') {
+          client.lowPower = Boolean(data.lowPower);
+          client.inBackground = Boolean(data.inBackground);
+          client.refreshIntervalMs =
+            typeof data.refreshIntervalMs === 'number' && data.refreshIntervalMs > 0
+              ? Math.min(60000, Math.max(2000, data.refreshIntervalMs))
+              : 0;
+          if (!client.lowPower || !client.inBackground || client.refreshIntervalMs === 0) {
+            flushQueuedEventsForClient(client);
+          }
         }
       } catch (err) {
         console.error('WebSocket message error:', err);
@@ -1675,6 +1760,11 @@ async function startServer() {
     ws.on('close', () => {
       const client = clients.get(ws);
       if (client) {
+        if (client.flushTimer) {
+          clearTimeout(client.flushTimer);
+          client.flushTimer = undefined;
+        }
+        client.queuedEvents = [];
         removeClientFromParty(client);
         removeClientFromChessRoom(client);
       }

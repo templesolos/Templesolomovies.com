@@ -32,6 +32,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   downloadQuality: '480p',
   downloadWifiOnly: true,
   notificationsEnabled: true,
+  batterySaverEnabled: true,
 };
 
 export interface CacheSummary {
@@ -80,6 +81,10 @@ function loadLocalSettings(): AppSettings {
         typeof parsed.notificationsEnabled === 'boolean'
           ? parsed.notificationsEnabled
           : DEFAULT_APP_SETTINGS.notificationsEnabled,
+      batterySaverEnabled:
+        typeof parsed.batterySaverEnabled === 'boolean'
+          ? parsed.batterySaverEnabled
+          : DEFAULT_APP_SETTINGS.batterySaverEnabled,
     };
   } catch {
     return DEFAULT_APP_SETTINGS;
@@ -147,6 +152,7 @@ export function useAppSettings(
           downloadQuality?: unknown;
           downloadWifiOnly?: unknown;
           notificationsEnabled?: unknown;
+          batterySaverEnabled?: unknown;
           language?: unknown;
         };
         const merged: AppSettings = {
@@ -164,8 +170,20 @@ export function useAppSettings(
             typeof data.notificationsEnabled === 'boolean'
               ? data.notificationsEnabled
               : DEFAULT_APP_SETTINGS.notificationsEnabled,
+          batterySaverEnabled:
+            typeof data.batterySaverEnabled === 'boolean'
+              ? data.batterySaverEnabled
+              : DEFAULT_APP_SETTINGS.batterySaverEnabled,
         };
-        setSettings(merged);
+        setSettings((prev) =>
+          prev.videoQuality === merged.videoQuality &&
+          prev.downloadQuality === merged.downloadQuality &&
+          prev.downloadWifiOnly === merged.downloadWifiOnly &&
+          prev.notificationsEnabled === merged.notificationsEnabled &&
+          prev.batterySaverEnabled === merged.batterySaverEnabled
+            ? prev
+            : merged
+        );
         persistLocalSettings(merged);
 
         if (
@@ -198,6 +216,7 @@ export function useAppSettings(
           downloadQuality: next.downloadQuality,
           downloadWifiOnly: next.downloadWifiOnly,
           notificationsEnabled: next.notificationsEnabled,
+          batterySaverEnabled: next.batterySaverEnabled,
           language: nextLanguage,
           updatedAt: serverTimestamp(),
         });
@@ -226,6 +245,10 @@ export function useAppSettings(
             typeof patch.notificationsEnabled === 'boolean'
               ? patch.notificationsEnabled
               : prev.notificationsEnabled,
+          batterySaverEnabled:
+            typeof patch.batterySaverEnabled === 'boolean'
+              ? patch.batterySaverEnabled
+              : prev.batterySaverEnabled,
         };
         persistLocalSettings(next);
         void persistRemoteSettings(next, language);
@@ -285,7 +308,11 @@ export function useAppSettings(
       }
     }
 
-    setCacheSummary({ cachedEntries: totalEntries, estimatedMb });
+    setCacheSummary((prev) =>
+      prev.cachedEntries === totalEntries && prev.estimatedMb === estimatedMb
+        ? prev
+        : { cachedEntries: totalEntries, estimatedMb }
+    );
   }, []);
 
   useEffect(() => {

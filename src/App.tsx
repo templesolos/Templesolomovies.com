@@ -1,5 +1,15 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MessageSquare, Upload, Download, Play } from 'lucide-react';
+import {
+  Battery,
+  BatteryCharging,
+  BatteryFull,
+  BatteryLow,
+  BatteryMedium,
+  Download,
+  MessageSquare,
+  Play,
+  Upload,
+} from 'lucide-react';
 import { useAuth } from './contexts/AuthContext';
 import { useLanguage } from './contexts/LanguageContext';
 import { useMovieRatings } from './hooks/useMovieRatings';
@@ -7,6 +17,7 @@ import { useMovieReviews, type SubmitReviewInput } from './hooks/useMovieReviews
 import { useUpcomingNotifications } from './hooks/useUpcomingNotifications';
 import { useWatchProgress } from './hooks/useWatchProgress';
 import { isCellularConnection, useAppSettings } from './hooks/useAppSettings';
+import { useBatterySaver } from './hooks/useBatterySaver';
 import { useDownloadManager } from './hooks/useDownloadManager';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { useMusicPlayer } from './contexts/MusicPlayerContext';
@@ -461,6 +472,12 @@ export default function App() {
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
   const [isStatsOpen, setIsStatsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const batterySaver = useBatterySaver({
+    enabled: settings.batterySaverEnabled,
+    inLounge: mainView === 'lounge',
+  });
+  const batterySaverRef = useRef(batterySaver);
+  batterySaverRef.current = batterySaver;
   const [isWatchPartyOpen, setIsWatchPartyOpen] = useState(false);
   const [partyState, setPartyState] = useState<WatchPartyState | null>(null);
   const [chessRoom, setChessRoom] = useState<ChessRoomState | null>(null);
@@ -744,12 +761,12 @@ export default function App() {
     };
     const interval = window.setInterval(() => {
       void syncMessages();
-    }, 5000);
+    }, batterySaver.httpPollIntervalMs);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [isConnected, mainView]);
+  }, [isConnected, mainView, batterySaver.httpPollIntervalMs]);
 
   useEffect(() => {
     const key = user ? `tsm_watched_${user.uid}` : 'tsm_watched_guest';
@@ -849,6 +866,13 @@ export default function App() {
           room: activeRoomRef.current,
         };
         socket.send(JSON.stringify(joinEvent));
+        const powerEvent: ClientWsEvent = {
+          type: 'client:power_mode',
+          lowPower: batterySaverRef.current.isThrottlingActive,
+          inBackground: batterySaverRef.current.isBackground,
+          refreshIntervalMs: batterySaverRef.current.wsRefreshIntervalMs,
+        };
+        socket.send(JSON.stringify(powerEvent));
       };
 
       socket.onmessage = (event) => {
@@ -967,7 +991,9 @@ export default function App() {
         if (!hasEverOpened && consecutiveFailures >= 3) {
           return;
         }
-        const delayMs = Math.min(30000, 2500 * Math.pow(2, consecutiveFailures - 1));
+        const baseDelay = batterySaverRef.current.isThrottlingActive ? 10000 : 2500;
+        const maxDelay = batterySaverRef.current.isThrottlingActive ? 60000 : 30000;
+        const delayMs = Math.min(maxDelay, baseDelay * Math.pow(2, consecutiveFailures - 1));
         reconnectTimerRef.current = window.setTimeout(connect, delayMs);
       };
     };
@@ -1004,6 +1030,24 @@ export default function App() {
       wsRef.current.send(JSON.stringify({ type: 'user:rename', username: activeUsername }));
     }
   }, [activeUsername]);
+
+  // Propagate Battery Saver & background state over live community chat WebSocket
+  useEffect(() => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      const powerEvent: ClientWsEvent = {
+        type: 'client:power_mode',
+        lowPower: batterySaver.isThrottlingActive,
+        inBackground: batterySaver.isBackground,
+        refreshIntervalMs: batterySaver.wsRefreshIntervalMs,
+      };
+      wsRef.current.send(JSON.stringify(powerEvent));
+    }
+  }, [
+    isConnected,
+    batterySaver.isThrottlingActive,
+    batterySaver.isBackground,
+    batterySaver.wsRefreshIntervalMs,
+  ]);
 
   const sendWs = useCallback((payload: ClientWsEvent) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -1778,6 +1822,46 @@ export default function App() {
     (task) => task.status === 'downloading' || task.status === 'paused'
   ).length;
 
+  const batteryPercent =
+    batterySaver.batteryLevel !== null ? Math.round(batterySaver.batteryLevel * 100) : null;
+
+  const BatteryStatusIcon =
+    batterySaver.isCharging === true
+      ? BatteryCharging
+      : batterySaver.batteryLevel === null
+        ? Battery
+        : batterySaver.batteryLevel <= 0.25
+          ? BatteryLow
+          : batterySaver.batteryLevel <= 0.6
+            ? BatteryMedium
+            : BatteryFull;
+
+  const batteryColorClass =
+    batterySaver.batteryLevel !== null
+      ? batterySaver.batteryLevel <= 0.25
+        ? batterySaver.isCharging === false
+          ? 'text-red-400'
+          : 'text-[#E6A93C]'
+        : batterySaver.batteryLevel <= 0.5
+          ? 'text-[#E6A93C]'
+          : 'text-emerald-400'
+      : batterySaver.isDeviceLowPower
+        ? 'text-[#E6A93C]'
+        : 'text-[#71717A]';
+
+  const batteryTooltip =
+    batteryPercent !== null
+      ? batterySaver.isThrottlingActive
+        ? `Battery ${batteryPercent}% — Battery Saver active (triggers at 25% or below when unplugged)`
+        : batterySaver.isCharging
+          ? `Battery ${batteryPercent}% (charging) — Battery Saver triggers at 25% or below when unplugged`
+          : `Battery ${batteryPercent}% — Battery Saver ${
+              settings.batterySaverEnabled ? 'triggers at 25% or below' : 'is turned off'
+            }`
+      : `Battery level unavailable — Battery Saver ${
+          settings.batterySaverEnabled ? 'enabled (uses system low-power signals)' : 'disabled'
+        }`;
+
   return (
     <div className="min-h-screen w-full max-w-full bg-[#0A0A0C] text-[#FAFAFA] flex flex-col">
       {mapsQuotaExceeded && (
@@ -2336,11 +2420,23 @@ export default function App() {
       >
         <div className="mx-auto flex max-w-[1440px] flex-col gap-4 px-4 py-6 sm:px-6 lg:px-8 text-xs text-[#71717A]">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-            <div className="flex items-center gap-2.5 text-[#A1A1AA]">
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 text-[#A1A1AA]">
               <TempleLogoIcon className="h-7 w-7 shrink-0" />
               <span className="font-medium text-[#E6A93C]">TEMPLE CINEMA</span>
               <span aria-hidden="true">·</span>
               <span>templesolosmovies.com</span>
+              <button
+                type="button"
+                onClick={() => setIsSettingsOpen(true)}
+                title={batteryTooltip}
+                aria-label={batteryTooltip}
+                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 transition-colors hover:bg-[#18181B] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E6A93C] ${batteryColorClass}`}
+              >
+                <BatteryStatusIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {batteryPercent !== null && (
+                  <span className="font-mono text-[11px] tabular-nums">{batteryPercent}%</span>
+                )}
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-5 gap-y-2">
@@ -2648,6 +2744,7 @@ export default function App() {
             isOpen={isSettingsOpen}
             settings={settings}
             dailyNotificationSentToday={dailyNotificationSentToday}
+            isBatterySaverThrottling={batterySaver.isThrottlingActive}
             cacheSummary={cacheSummary}
             onUpdateSettings={updateSettings}
             onChangeLanguage={updateLanguagePreference}

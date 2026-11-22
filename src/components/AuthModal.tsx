@@ -122,7 +122,23 @@ export function AuthModal({
   const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
   const [googlePopupStalled, setGooglePopupStalled] = useState(false);
   const [googlePopupFailed, setGooglePopupFailed] = useState(false);
+  const [gsiRendered, setGsiRendered] = useState(false);
+  const [oauthTokenReady, setOauthTokenReady] = useState(false);
+  const [authDomainStatus, setAuthDomainStatus] = useState<'checking' | 'reachable' | 'blocked'>('checking');
+
   const gsiContainerRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  const onSuccessRef = useRef(onSuccess);
+  const logInWithGoogleCredentialRef = useRef(logInWithGoogleCredential);
+  const wasOpenRef = useRef(false);
+  const didAutoCloseRef = useRef(false);
+  const oauthTokenClientRef = useRef<{
+    requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+  } | null>(null);
+
+  onCloseRef.current = onClose;
+  onSuccessRef.current = onSuccess;
+  logInWithGoogleCredentialRef.current = logInWithGoogleCredential;
 
   const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
   const isInAppWebView =
@@ -131,31 +147,75 @@ export function AuthModal({
       navigator.userAgent
     );
   const isBusy = isSubmitting || isGoogleSubmitting;
-  const showGoogleFallback = googlePopupStalled || googlePopupFailed;
+  const showGoogleFallback = googlePopupStalled || googlePopupFailed || authDomainStatus === 'blocked';
 
   useEffect(() => {
-    if (isOpen) {
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+
+    if (!isOpen) {
+      didAutoCloseRef.current = false;
+      return;
+    }
+
+    if (justOpened) {
       setMode(initialMode);
       setIsGoogleSubmitting(false);
       setGooglePopupStalled(false);
-      if (authRedirectError) {
-        setError(formatAuthError(authRedirectError, 'google'));
-        setGooglePopupFailed(true);
-        clearAuthRedirectError();
-      } else {
+      if (!authRedirectError) {
         setError('');
         setGooglePopupFailed(false);
       }
     }
+
+    if (authRedirectError) {
+      setError(formatAuthError(authRedirectError, 'google'));
+      setGooglePopupFailed(true);
+      clearAuthRedirectError();
+    }
   }, [isOpen, initialMode, authRedirectError, clearAuthRedirectError]);
 
   useEffect(() => {
-    if (isOpen && user) {
+    if (!isOpen || !user) {
+      didAutoCloseRef.current = false;
+      return;
+    }
+    if (!didAutoCloseRef.current) {
+      didAutoCloseRef.current = true;
       setIsGoogleSubmitting(false);
       setIsSubmitting(false);
-      onClose();
+      onCloseRef.current();
     }
-  }, [isOpen, user, onClose]);
+  }, [isOpen, user]);
+
+  useEffect(() => {
+    if (!isOpen || !firebaseConfig.authDomain) return;
+    let active = true;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 2500);
+    setAuthDomainStatus('checking');
+
+    fetch(`https://${firebaseConfig.authDomain}/__/auth/experiments.js`, {
+      mode: 'no-cors',
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(() => {
+        if (active) setAuthDomainStatus('reachable');
+      })
+      .catch(() => {
+        if (active) setAuthDomainStatus('blocked');
+      })
+      .finally(() => {
+        window.clearTimeout(timeoutId);
+      });
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isGoogleSubmitting) {
@@ -169,9 +229,9 @@ export function AuthModal({
   }, [isGoogleSubmitting]);
 
   useEffect(() => {
-    if (!isOpen || !showGoogleFallback) return;
+    if (!isOpen) return;
     const clientId = firebaseConfig.oAuthClientId;
-    if (!clientId || !gsiContainerRef.current) return;
+    if (!clientId) return;
 
     let cancelled = false;
     type GoogleAccountsGlobal = {
@@ -180,82 +240,140 @@ export function AuthModal({
           initialize: (cfg: {
             client_id: string;
             callback: (resp: { credential?: string }) => void;
-            use_fedcm_for_prompt?: boolean;
           }) => void;
           renderButton: (
             el: HTMLElement,
             opts: { theme?: string; size?: string; width?: number; text?: string }
           ) => void;
         };
+        oauth2?: {
+          initTokenClient: (cfg: {
+            client_id: string;
+            scope: string;
+            callback: (resp: { access_token?: string; error?: string; error_description?: string }) => void;
+            error_callback?: (err: { type?: string; message?: string }) => void;
+          }) => {
+            requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+          };
+        };
       };
     };
 
-    const renderGsi = () => {
-      if (cancelled || !gsiContainerRef.current) return;
+    const setupGoogleIdentity = () => {
+      if (cancelled) return;
       const g = (window as unknown as { google?: GoogleAccountsGlobal }).google;
-      if (!g?.accounts?.id) return;
-      gsiContainerRef.current.innerHTML = '';
-      g.accounts.id.initialize({
-        client_id: clientId,
-        use_fedcm_for_prompt: true,
-        callback: (resp) => {
-          if (!resp.credential) return;
-          setError('');
-          setIsGoogleSubmitting(true);
-          void logInWithGoogleCredential(resp.credential)
-            .then(() => {
-              onSuccess?.('Signed in with Google.');
-              onClose();
-            })
-            .catch((err) => {
-              setError(formatAuthError(err, 'google'));
-            })
-            .finally(() => {
+
+      if (g?.accounts?.oauth2) {
+        oauthTokenClientRef.current = g.accounts.oauth2.initTokenClient({
+          client_id: clientId,
+          scope: 'openid email profile',
+          callback: (resp) => {
+            if (resp.error || !resp.access_token) {
               setIsGoogleSubmitting(false);
-            });
-        },
-      });
-      g.accounts.id.renderButton(gsiContainerRef.current, {
-        theme: 'filled_black',
-        size: 'large',
-        width: 280,
-        text: 'continue_with',
-      });
+              if (resp.error !== 'access_denied') {
+                setError(
+                  resp.error_description ||
+                    'Google direct OAuth did not complete. Please try again or use Email/Password.'
+                );
+                setGooglePopupFailed(true);
+              }
+              return;
+            }
+            setError('');
+            setIsGoogleSubmitting(true);
+            void logInWithGoogleCredentialRef
+              .current({ accessToken: resp.access_token })
+              .then(() => {
+                onSuccessRef.current?.('Signed in with Google.');
+                onCloseRef.current();
+              })
+              .catch((err) => {
+                setError(formatAuthError(err, 'google'));
+                setGooglePopupFailed(true);
+              })
+              .finally(() => {
+                setIsGoogleSubmitting(false);
+              });
+          },
+          error_callback: (err) => {
+            setIsGoogleSubmitting(false);
+            if (err?.type === 'popup_closed') {
+              setError('Google sign-in pop-up closed before completing. Tap Continue as Google above or try again.');
+            } else if (err?.type === 'popup_failed_to_open') {
+              setError('Your browser blocked the Google sign-in pop-up. Allow pop-ups or tap the Google button below.');
+            }
+            setGooglePopupFailed(true);
+          },
+        });
+        setOauthTokenReady(true);
+      }
+
+      if (g?.accounts?.id && gsiContainerRef.current) {
+        gsiContainerRef.current.innerHTML = '';
+        g.accounts.id.initialize({
+          client_id: clientId,
+          callback: (resp) => {
+            if (!resp.credential) return;
+            setError('');
+            setIsGoogleSubmitting(true);
+            void logInWithGoogleCredentialRef
+              .current(resp.credential)
+              .then(() => {
+                onSuccessRef.current?.('Signed in with Google.');
+                onCloseRef.current();
+              })
+              .catch((err) => {
+                setError(formatAuthError(err, 'google'));
+                setGooglePopupFailed(true);
+              })
+              .finally(() => {
+                setIsGoogleSubmitting(false);
+              });
+          },
+        });
+        g.accounts.id.renderButton(gsiContainerRef.current, {
+          theme: 'filled_black',
+          size: 'large',
+          width: 320,
+          text: 'continue_with',
+        });
+        setGsiRendered(gsiContainerRef.current.childElementCount > 0);
+      }
     };
 
     let targetScript = document.querySelector<HTMLScriptElement>(
       'script[src="https://accounts.google.com/gsi/client"]'
     );
     if ((window as unknown as { google?: GoogleAccountsGlobal }).google?.accounts?.id) {
-      renderGsi();
+      setupGoogleIdentity();
     } else if (targetScript) {
-      targetScript.addEventListener('load', renderGsi);
+      targetScript.addEventListener('load', setupGoogleIdentity);
     } else {
       targetScript = document.createElement('script');
       targetScript.src = 'https://accounts.google.com/gsi/client';
       targetScript.async = true;
       targetScript.defer = true;
-      targetScript.addEventListener('load', renderGsi);
+      targetScript.addEventListener('load', setupGoogleIdentity);
       document.head.appendChild(targetScript);
     }
 
     return () => {
       cancelled = true;
-      targetScript?.removeEventListener('load', renderGsi);
+      targetScript?.removeEventListener('load', setupGoogleIdentity);
     };
-  }, [isOpen, showGoogleFallback, logInWithGoogleCredential, onSuccess, onClose]);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isSubmitting) {
         setIsGoogleSubmitting(false);
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, isSubmitting, onClose]);
+  }, [isOpen, isSubmitting]);
 
   if (!isOpen) return null;
 
@@ -282,12 +400,12 @@ export function AuthModal({
     try {
       if (mode === 'signup') {
         await signUpWithEmail(email, password, displayName);
-        onSuccess?.(`Welcome to templesolosmovies.com, ${displayName.trim()}!`);
+        onSuccessRef.current?.(`Welcome to templesolosmovies.com, ${displayName.trim()}!`);
       } else {
         await logInWithEmail(email, password);
-        onSuccess?.('Signed in to your account.');
+        onSuccessRef.current?.('Signed in to your account.');
       }
-      onClose();
+      onCloseRef.current();
     } catch (err) {
       setError(formatAuthError(err, 'email'));
     } finally {
@@ -295,18 +413,38 @@ export function AuthModal({
     }
   };
 
+  const handleDirectGoogleOAuth = () => {
+    if (!oauthTokenClientRef.current) return false;
+    setError('');
+    setGooglePopupFailed(false);
+    setIsGoogleSubmitting(true);
+    oauthTokenClientRef.current.requestAccessToken({ prompt: 'select_account' });
+    return true;
+  };
+
   const handleGoogleSignIn = async (preferRedirect = false) => {
+    if (!preferRedirect && authDomainStatus === 'blocked' && handleDirectGoogleOAuth()) {
+      return;
+    }
+
     setError('');
     setGooglePopupFailed(false);
     setIsGoogleSubmitting(true);
     try {
       const flow = await logInWithGoogle({ preferRedirect });
       if (flow === 'popup') {
-        onSuccess?.('Signed in with Google.');
-        onClose();
+        onSuccessRef.current?.('Signed in with Google.');
+        onCloseRef.current();
       }
     } catch (err) {
-      setError(formatAuthError(err, 'google'));
+      const formatted = formatAuthError(err, 'google');
+      if (authDomainStatus === 'blocked') {
+        setError(
+          `Your network could not reach ${firebaseConfig.authDomain}. Use the direct Google sign-in button below (connects straight to accounts.google.com) or Email/Password.`
+        );
+      } else {
+        setError(formatted);
+      }
       setGooglePopupFailed(true);
     } finally {
       setIsGoogleSubmitting(false);
@@ -521,6 +659,15 @@ export function AuthModal({
           </div>
 
           <div className="space-y-2.5">
+            <div
+              ref={gsiContainerRef}
+              className={
+                gsiRendered
+                  ? 'flex justify-center min-h-[42px]'
+                  : 'h-0 overflow-hidden opacity-0 pointer-events-none'
+              }
+            />
+
             <button
               type="button"
               disabled={isBusy}
@@ -535,7 +682,7 @@ export function AuthModal({
               ) : (
                 <>
                   <GoogleGlyph />
-                  <span>Continue with Google</span>
+                  <span>{gsiRendered ? 'Continue with Google (Pop-up)' : 'Continue with Google'}</span>
                 </>
               )}
             </button>
@@ -551,13 +698,23 @@ export function AuthModal({
             {showGoogleFallback && (
               <div className="rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-3 text-[11px] text-[#A1A1AA] space-y-2.5">
                 <p>
-                  {isInIframe
+                  {authDomainStatus === 'blocked'
+                    ? `Your network blocked ${firebaseConfig.authDomain}. Use Direct Google OAuth or the Google button above:`
+                    : isInIframe
                     ? 'If the Google pop-up was blocked or stalled inside the preview:'
                     : 'Having trouble with the Google pop-up on this device? Try an alternate sign-in method:'}
                 </p>
-                <div ref={gsiContainerRef} className="min-h-[40px] flex items-center" />
                 <div className="flex flex-wrap items-center gap-2">
-                  {!isInIframe ? (
+                  {oauthTokenReady && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDirectGoogleOAuth()}
+                      className="rounded-md bg-[#18181B] border border-[#3F3F46] px-2.5 py-1.5 text-[11px] font-medium text-[#E5A93B] hover:bg-[#27272A] cursor-pointer"
+                    >
+                      Direct Google OAuth
+                    </button>
+                  )}
+                  {!isInIframe && authDomainStatus !== 'blocked' ? (
                     <button
                       type="button"
                       onClick={() => void handleGoogleSignIn(true)}
@@ -565,7 +722,7 @@ export function AuthModal({
                     >
                       Use Google Redirect Sign-In
                     </button>
-                  ) : (
+                  ) : isInIframe ? (
                     <a
                       href={typeof window !== 'undefined' ? window.location.href : '/'}
                       target="_blank"
@@ -575,7 +732,7 @@ export function AuthModal({
                       <span>Open in full browser tab</span>
                       <ExternalLink className="h-3 w-3" aria-hidden="true" />
                     </a>
-                  )}
+                  ) : null}
                   {isGoogleSubmitting && (
                     <button
                       type="button"

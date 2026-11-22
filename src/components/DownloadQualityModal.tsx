@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Download, HardDrive, WifiOff, X } from 'lucide-react';
 import type { DownloadQualityTier, Movie } from '../types/cinema';
 import { formatFileSize } from '../utils/format';
@@ -38,6 +38,8 @@ export function DownloadQualityModal({
       : '720p';
 
   const [selectedTier, setSelectedTier] = useState<DownloadQualityTier>(initialTier);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     setSelectedTier(initialTier);
@@ -46,11 +48,11 @@ export function DownloadQualityModal({
   useEffect(() => {
     if (!movie) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [movie, onClose]);
+  }, [movie]);
 
   if (!movie) return null;
 

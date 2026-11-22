@@ -341,16 +341,19 @@ export function UploadMovieModal({
     }
   }, [defaultUploader]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isUploading) {
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, isUploading, onClose]);
+  }, [isOpen, isUploading]);
 
   const { setBusyActivity } = usePWAInstall();
 

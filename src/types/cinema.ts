@@ -194,6 +194,7 @@ export interface AppSettings {
   downloadQuality: DownloadQualitySetting;
   downloadWifiOnly: boolean;
   notificationsEnabled: boolean;
+  batterySaverEnabled: boolean;
 }
 
 export type ChatRoomId = 'general' | 'requests' | 'drops';
@@ -446,4 +447,10 @@ export type ClientWsEvent =
       type: 'chess:leave';
       roomCode: string;
       userId: string;
+    }
+  | {
+      type: 'client:power_mode';
+      lowPower: boolean;
+      inBackground: boolean;
+      refreshIntervalMs: number;
     };

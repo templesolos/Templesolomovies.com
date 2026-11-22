@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  BatteryCharging,
   Bell,
   Check,
   Download,
@@ -26,6 +27,7 @@ interface SettingsModalProps {
   isOpen: boolean;
   settings: AppSettings;
   dailyNotificationSentToday: boolean;
+  isBatterySaverThrottling?: boolean;
   cacheSummary: CacheSummary;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onChangeLanguage: (lang: AppLanguage) => void;
@@ -40,6 +42,7 @@ export function SettingsModal({
   isOpen,
   settings,
   dailyNotificationSentToday,
+  isBatterySaverThrottling = false,
   cacheSummary,
   onUpdateSettings,
   onChangeLanguage,
@@ -53,17 +56,21 @@ export function SettingsModal({
   const { apkUrl, apkMimeType, hasApkFile, install, notifyDownloadStarted } = usePWAInstall();
   const [isClearingCache, setIsClearingCache] = useState(false);
   const [justClearedCache, setJustClearedCache] = useState(false);
+  const onCloseRef = useRef(onClose);
+  const onRefreshCacheSummaryRef = useRef(onRefreshCacheSummary);
+  onCloseRef.current = onClose;
+  onRefreshCacheSummaryRef.current = onRefreshCacheSummary;
 
   useEffect(() => {
     if (!isOpen) return;
     setJustClearedCache(false);
-    void onRefreshCacheSummary();
+    void onRefreshCacheSummaryRef.current();
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, onClose, onRefreshCacheSummary]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -142,7 +149,7 @@ export function SettingsModal({
           </button>
         </div>
 
-        {/* Ordered Settings Rows 1 - 7 */}
+        {/* Ordered Settings Rows 1 - 8 */}
         <div className="divide-y divide-[#27272A] px-6 max-h-[72vh] overflow-y-auto">
           {/* 1. Video Quality */}
           <div className="py-5 space-y-3">
@@ -331,12 +338,66 @@ export function SettingsModal({
             </button>
           </div>
 
-          {/* 5. Language */}
+          {/* 5. Battery Saver */}
+          <div className="py-5 flex items-center justify-between gap-4">
+            <div className="flex items-start gap-3 min-w-0">
+              <span className="font-mono text-xs font-semibold tabular-nums text-[#E5A93B] pt-0.5">
+                5.
+              </span>
+              <div>
+                <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">
+                  <BatteryCharging className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
+                  <span>{t('settingsBatterySaverLabel')}</span>
+                </div>
+                <p className="text-xs text-[#A1A1AA] mt-0.5">
+                  {t('settingsBatterySaverDesc')}
+                </p>
+                <p
+                  className={`text-[11px] font-mono tabular-nums mt-1 ${
+                    settings.batterySaverEnabled && isBatterySaverThrottling
+                      ? 'text-emerald-400'
+                      : 'text-[#71717A]'
+                  }`}
+                >
+                  {!settings.batterySaverEnabled
+                    ? t('settingsBatterySaverOff')
+                    : isBatterySaverThrottling
+                    ? t('settingsBatterySaverActive')
+                    : t('settingsBatterySaverStandby')}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.batterySaverEnabled}
+              aria-label={t('settingsBatterySaverLabel')}
+              onClick={() =>
+                onUpdateSettings({ batterySaverEnabled: !settings.batterySaverEnabled })
+              }
+              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A93B] ${
+                settings.batterySaverEnabled
+                  ? 'border-[#E5A93B] bg-[#E5A93B]'
+                  : 'border-[#3F3F46] bg-[#18181B]'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 rounded-full transition-transform ${
+                  settings.batterySaverEnabled
+                    ? 'translate-x-6 bg-[#09090B]'
+                    : 'translate-x-1 bg-[#A1A1AA]'
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* 6. Language */}
           <div className="py-5 space-y-3">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-start gap-3">
                 <span className="font-mono text-xs font-semibold tabular-nums text-[#E5A93B] pt-0.5">
-                  5.
+                  6.
                 </span>
                 <div>
                   <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">
@@ -380,11 +441,11 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* 6. Clear Cache */}
+          {/* 7. Clear Cache */}
           <div className="py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3 min-w-0">
               <span className="font-mono text-xs font-semibold tabular-nums text-[#E5A93B] pt-0.5">
-                6.
+                7.
               </span>
               <div>
                 <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">
@@ -421,11 +482,11 @@ export function SettingsModal({
             </button>
           </div>
 
-          {/* 7. About Temple Cinema */}
+          {/* 8. About Temple Cinema */}
           <div className="py-5">
             <div className="flex items-start gap-3">
               <span className="font-mono text-xs font-semibold tabular-nums text-[#E5A93B] pt-0.5">
-                7.
+                8.
               </span>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">

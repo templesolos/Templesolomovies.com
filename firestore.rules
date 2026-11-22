@@ -214,7 +214,7 @@ service cloud.firestore {
 
     function isValidUserSettings(data, userId) {
       return data.keys().hasAll(['userId', 'videoQuality', 'downloadQuality', 'downloadWifiOnly', 'notificationsEnabled', 'language', 'updatedAt'])
-        && data.keys().hasOnly(['userId', 'videoQuality', 'downloadQuality', 'downloadWifiOnly', 'notificationsEnabled', 'language', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'videoQuality', 'downloadQuality', 'downloadWifiOnly', 'notificationsEnabled', 'batterySaverEnabled', 'language', 'updatedAt'])
         && data.userId is string
         && data.userId == userId
         && isValidId(data.userId)
@@ -224,6 +224,7 @@ service cloud.firestore {
         && data.downloadQuality in ['360p', '480p', '720p', '1080p']
         && data.downloadWifiOnly is bool
         && data.notificationsEnabled is bool
+        && (!('batterySaverEnabled' in data) || data.batterySaverEnabled is bool)
         && data.language is string
         && data.language in ['en', 'es', 'fr', 'de', 'pt']
         && data.updatedAt is timestamp;
@@ -317,6 +318,7 @@ service cloud.firestore {
           'downloadQuality',
           'downloadWifiOnly',
           'notificationsEnabled',
+          'batterySaverEnabled',
           'language',
           'updatedAt'
         ]);

@@ -143,16 +143,19 @@ export function AdminUploadModal({
   const [apkError, setApkError] = useState<string | null>(null);
   const apkInputRef = useRef<HTMLInputElement | null>(null);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isUploading && !apkUploading) {
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, isUploading, apkUploading, onClose]);
+  }, [isOpen, isUploading, apkUploading]);
 
   const { setBusyActivity, hasApkFile, apkSizeBytes, refreshApkStatus } = usePWAInstall();
 

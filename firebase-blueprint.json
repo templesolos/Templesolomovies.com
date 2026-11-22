@@ -265,6 +265,9 @@
         "notificationsEnabled": {
           "type": "boolean"
         },
+        "batterySaverEnabled": {
+          "type": "boolean"
+        },
         "language": {
           "type": "string",
           "enum": ["en", "es", "fr", "de", "pt"]

@@ -413,14 +413,22 @@ export function MovieDetailModal({
     [attemptLandscapePlayback]
   );
 
+  const onCloseRef = useRef(onClose);
+  const onSaveProgressRef = useRef(onSaveProgress);
+  onCloseRef.current = onClose;
+  onSaveProgressRef.current = onSaveProgress;
+
   const handleRequestClose = useCallback(() => {
     flushPlaybackProgress();
     unlockLandscapeOrientation();
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
     }
-    onClose();
-  }, [flushPlaybackProgress, unlockLandscapeOrientation, onClose]);
+    onCloseRef.current();
+  }, [flushPlaybackProgress, unlockLandscapeOrientation]);
+
+  const handleRequestCloseRef = useRef(handleRequestClose);
+  handleRequestCloseRef.current = handleRequestClose;
 
   useEffect(() => {
     setConfirmDelete(false);
@@ -575,7 +583,7 @@ export function MovieDetailModal({
   useEffect(() => {
     if (!movie) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') handleRequestClose();
+      if (e.key === 'Escape') handleRequestCloseRef.current();
     };
     const handleBeforeUnload = () => {
       flushPlaybackProgress();
@@ -587,10 +595,10 @@ export function MovieDetailModal({
       window.removeEventListener('beforeunload', handleBeforeUnload);
       const latest = latestPlaybackRef.current;
       if (latest && latest.duration > 0) {
-        onSaveProgress?.(latest.movieId, latest.time, latest.duration);
+        onSaveProgressRef.current?.(latest.movieId, latest.time, latest.duration);
       }
     };
-  }, [movie?.id, handleRequestClose, flushPlaybackProgress, onSaveProgress]);
+  }, [movie?.id, flushPlaybackProgress]);
 
   useEffect(() => {
     let active = true;
