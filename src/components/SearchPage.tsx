@@ -10,6 +10,8 @@ import {
   Film,
   HardDrive,
   MessageSquare,
+  Mic,
+  MicOff,
   Music2,
   Pause,
   Play,
@@ -23,10 +25,12 @@ import {
 import {
   buildBoomplaySearchUrl,
   buildSpotifySearchUrl,
+  moviesToTempleMusicTracks,
   MUSIC_GENRES,
 } from '../constants/musicGenres';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useMusicPlayer } from '../contexts/MusicPlayerContext';
+import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type {
   Movie,
@@ -73,6 +77,7 @@ export interface SearchPageProps {
 
 const GENRE_OPTIONS: Array<'All' | MovieGenre> = [
   'All',
+  'Temple Music',
   'Action',
   'Nollywood',
   'Sci-Fi',
@@ -168,6 +173,16 @@ export const SearchPage = memo(function SearchPage({
   const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
   const [mobileFiltersExpanded, setMobileFiltersExpanded] = useState(true);
 
+  const { isListening: isVoiceListening, startListening: toggleVoiceSearch } = useVoiceSearch({
+    onTranscript: (spokenText, isFinal) => {
+      onSearchChange(spokenText);
+      setSearchDropdownOpen(false);
+      if (isFinal) {
+        setRecentSearches(saveRecentSearch(spokenText));
+      }
+    },
+  });
+
   useEffect(() => {
     const syncFromEvent = (e: Event) => {
       const detail = (e as CustomEvent<string[]>).detail;
@@ -186,8 +201,33 @@ export const SearchPage = memo(function SearchPage({
     };
   }, []);
 
+  // Automatically record settled live search terms (>= 2 chars) into the last 5 recent searches
   useEffect(() => {
-    if (selectedGenre !== 'Music') return;
+    const trimmed = searchQuery.trim();
+    if (trimmed.length < 2) return;
+    const timer = window.setTimeout(() => {
+      setRecentSearches(saveRecentSearch(trimmed));
+    }, 1100);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  const isTempleMusicPanelActive =
+    selectedGenre === 'Temple Music' ||
+    (selectedGenre === 'Music' && selectedMusicGenre === 'Temple Music');
+
+  const uploadedTempleTracks = useMemo(
+    () => moviesToTempleMusicTracks(movies, searchQuery),
+    [movies, searchQuery]
+  );
+
+  const movieById = useMemo(() => {
+    const map = new Map<string, Movie>();
+    for (const m of movies) map.set(m.id, m);
+    return map;
+  }, [movies]);
+
+  useEffect(() => {
+    if (selectedGenre !== 'Music' || selectedMusicGenre === 'Temple Music') return;
     const timer = window.setTimeout(() => {
       void searchMusicTracks(searchQuery.trim(), selectedMusicGenre);
     }, 220);
@@ -346,6 +386,13 @@ export const SearchPage = memo(function SearchPage({
     setDownloadedOnly(false);
   };
 
+  const commitCurrentSearchToHistory = () => {
+    const trimmed = searchQuery.trim();
+    if (trimmed.length >= 2) {
+      setRecentSearches(saveRecentSearch(trimmed));
+    }
+  };
+
   const handleApplyRecent = (term: string) => {
     onSearchChange(term);
     setRecentSearches(saveRecentSearch(term));
@@ -471,9 +518,17 @@ export const SearchPage = memo(function SearchPage({
               aria-expanded={searchDropdownOpen && recentSearches.length > 0}
               aria-controls="searchpage-recent-searches-dropdown"
               aria-autocomplete="list"
-              placeholder="Title, director, genre, year, or keyword..."
+              placeholder={
+                isVoiceListening
+                  ? 'Listening... speak title, actor, or genre'
+                  : 'Title, director, genre, year, or keyword...'
+              }
               aria-label="Search cached movies"
-              className="w-full min-h-[44px] rounded-xl border border-[#3F3F46] bg-[#09090B] py-2.5 pl-10 pr-11 text-base text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none transition-colors"
+              className={`w-full min-h-[44px] rounded-xl border bg-[#09090B] py-2.5 pl-10 ${
+                searchQuery ? 'pr-20' : 'pr-12'
+              } text-base text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none transition-colors ${
+                isVoiceListening ? 'border-[#E6A93C] ring-1 ring-[#E6A93C]/40' : 'border-[#3F3F46]'
+              }`}
             />
             {searchQuery && (
               <button
@@ -484,11 +539,30 @@ export const SearchPage = memo(function SearchPage({
                   setSearchDropdownOpen(true);
                 }}
                 aria-label={t('clearSearch')}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
+                className="absolute right-11 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             )}
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={toggleVoiceSearch}
+              aria-pressed={isVoiceListening}
+              aria-label={isVoiceListening ? 'Stop voice search' : 'Voice search'}
+              title={isVoiceListening ? 'Tap to stop listening' : 'Search by voice'}
+              className={`absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg transition-colors cursor-pointer touch-manipulation ${
+                isVoiceListening
+                  ? 'bg-[#E6A93C] text-[#09090B] animate-pulse'
+                  : 'text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#E6A93C]'
+              }`}
+            >
+              {isVoiceListening ? (
+                <MicOff className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Mic className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
 
             {searchDropdownOpen && recentSearches.length > 0 && (
               <div
@@ -552,26 +626,52 @@ export const SearchPage = memo(function SearchPage({
           </form>
         </div>
 
-        {/* Recent Searches */}
+        {/* Recent Searches (Last 5 stored in localStorage) */}
         {recentSearches.length > 0 && (
-          <div className="mb-4 flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 max-w-full">
-            <span className="text-[11px] font-mono uppercase tracking-wider text-[#71717A] shrink-0">
-              Recent:
-            </span>
-            {recentSearches.map((term) => (
-              <button
-                key={term}
-                type="button"
-                onClick={() => handleApplyRecent(term)}
-                className="min-h-[36px] rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-1 text-xs text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-              >
-                {term}
-              </button>
-            ))}
+          <div
+            role="region"
+            aria-label="Recent Searches"
+            className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#27272A]/80 bg-[#09090B]/70 px-3 py-2.5 max-w-full"
+          >
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA] shrink-0">
+                <Clock className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
+                <span>Recent Searches:</span>
+              </span>
+              {recentSearches.map((term) => {
+                const isActive = searchQuery.trim().toLowerCase() === term.toLowerCase();
+                return (
+                  <div
+                    key={term}
+                    className={`inline-flex items-center rounded-lg border transition-colors max-w-full ${
+                      isActive
+                        ? 'border-[#E6A93C] bg-[#E6A93C]/15 text-[#E6A93C]'
+                        : 'border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:border-[#E6A93C]/70'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleApplyRecent(term)}
+                      className="min-h-[34px] px-2.5 py-1 text-xs font-medium hover:text-[#FAFAFA] truncate max-w-[180px] cursor-pointer"
+                    >
+                      {term}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRecentSearches(removeRecentSearch(term))}
+                      aria-label={`Remove ${term} from recent searches`}
+                      className="min-h-[34px] px-2 border-l border-[#27272A] text-[#71717A] hover:text-[#FAFAFA] hover:bg-[#18181B] rounded-r-lg cursor-pointer"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
             <button
               type="button"
               onClick={() => setRecentSearches(clearRecentSearches())}
-              className="text-xs text-[#71717A] hover:text-[#E6A93C] whitespace-nowrap shrink-0 cursor-pointer ml-1"
+              className="min-h-[32px] px-2 text-xs font-medium text-[#71717A] hover:text-[#E6A93C] whitespace-nowrap shrink-0 cursor-pointer"
             >
               Clear history
             </button>
@@ -824,72 +924,196 @@ export const SearchPage = memo(function SearchPage({
         </div>
       </div>
 
-      {/* Music Genre Mode: Direct Spotify & Boomplay Search + Playable Previews */}
-      {selectedGenre === 'Music' && (
+      {/* Music Genre Mode: Temple Music (Uploaded Only) or Spotify & Boomplay Previews */}
+      {(selectedGenre === 'Music' || selectedGenre === 'Temple Music') && (
         <div className="mb-7 rounded-2xl border border-[#E5A93B]/35 bg-[#111114] p-4 sm:p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2 text-xs font-medium text-[#E5A93B]">
                 <Music2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Music Genre Search · Spotify &amp; Boomplay</span>
+                <span>
+                  {isTempleMusicPanelActive
+                    ? 'Temple Music · Uploaded Tracks Only'
+                    : 'Music Genre Search · Temple Music, Spotify & Boomplay'}
+                </span>
               </div>
               <h2 className="font-display text-lg font-bold text-[#FAFAFA] mt-0.5">
-                {searchQuery.trim()
-                  ? `Music results for “${searchQuery.trim()}”`
-                  : `${selectedMusicGenre === 'All' ? 'All Music Genres' : selectedMusicGenre} Tracks`}
+                {isTempleMusicPanelActive
+                  ? searchQuery.trim()
+                    ? `Uploaded Temple Music for “${searchQuery.trim()}”`
+                    : 'Temple Music (Uploaded Only)'
+                  : searchQuery.trim()
+                    ? `Music results for “${searchQuery.trim()}”`
+                    : `${selectedMusicGenre === 'All' ? 'All Music Genres' : selectedMusicGenre} Tracks`}
               </h2>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <a
-                href={buildSpotifySearchUrl(searchQuery, selectedMusicGenre)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 transition-colors whitespace-nowrap"
-              >
-                <span>Search on Spotify</span>
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-              </a>
-              <a
-                href={buildBoomplaySearchUrl(searchQuery, selectedMusicGenre)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#E5A93B]/45 bg-[#E5A93B]/15 px-4 py-2 text-xs font-bold text-[#E5A93B] hover:bg-[#E5A93B]/25 transition-colors whitespace-nowrap"
-              >
-                <span>Search on Boomplay</span>
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-              </a>
-            </div>
-          </div>
-
-          <div
-            role="tablist"
-            aria-label="Music sub-genres"
-            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
-          >
-            {MUSIC_GENRES.map((genre) => {
-              const active = selectedMusicGenre === genre.id;
-              return (
-                <button
-                  key={genre.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => void selectMusicGenre(genre.id, searchQuery.trim())}
-                  className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    active
-                      ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
-                      : 'border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:border-[#E5A93B]/70 hover:text-[#FAFAFA]'
-                  }`}
+            {!isTempleMusicPanelActive && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <a
+                  href={buildSpotifySearchUrl(searchQuery, selectedMusicGenre)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 transition-colors whitespace-nowrap"
                 >
-                  <Disc3 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{genre.label}</span>
-                </button>
-              );
-            })}
+                  <span>Search on Spotify</span>
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </a>
+                <a
+                  href={buildBoomplaySearchUrl(searchQuery, selectedMusicGenre)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#E5A93B]/45 bg-[#E5A93B]/15 px-4 py-2 text-xs font-bold text-[#E5A93B] hover:bg-[#E5A93B]/25 transition-colors whitespace-nowrap"
+                >
+                  <span>Search on Boomplay</span>
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </a>
+              </div>
+            )}
           </div>
 
-          {isLoadingMusicTracks && musicTracks.length === 0 ? (
+          {selectedGenre === 'Music' && (
+            <div
+              role="tablist"
+              aria-label="Music sub-genres"
+              className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
+            >
+              {MUSIC_GENRES.map((genre) => {
+                const active = selectedMusicGenre === genre.id;
+                return (
+                  <button
+                    key={genre.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => void selectMusicGenre(genre.id, searchQuery.trim())}
+                    className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      active
+                        ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
+                        : 'border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:border-[#E5A93B]/70 hover:text-[#FAFAFA]'
+                    }`}
+                  >
+                    <Disc3 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{genre.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {isTempleMusicPanelActive ? (
+            uploadedTempleTracks.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {uploadedTempleTracks.map((track) => {
+                  const isActive = activeMusicTrack?.id === track.id;
+                  const isThisPlaying = isActive && isMusicPlaying;
+                  const sourceMovie = track.movieId ? movieById.get(track.movieId) : undefined;
+                  return (
+                    <article
+                      key={track.id}
+                      className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3 transition-colors ${
+                        isActive
+                          ? 'border-[#E5A93B] bg-[#14120D]'
+                          : 'border-[#27272A] bg-[#09090B] hover:border-[#3F3F46]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <img
+                          src={track.artworkUrl || '/app-icon.jpg'}
+                          alt={`${track.title} cover`}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-12 w-12 rounded-lg border border-[#27272A] object-cover shrink-0 bg-[#18181B]"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <h3 className="text-xs font-semibold text-[#FAFAFA] truncate">{track.title}</h3>
+                          <p className="text-[11px] text-[#A1A1AA] truncate">{track.artist}</p>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] font-mono text-[#E5A93B] truncate">
+                              {track.genre || 'Temple Music'} · Full Song
+                            </span>
+                            {sourceMovie && (
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  downloadedMovieIds.has(sourceMovie.id)
+                                    ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                                    : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                                }`}
+                              >
+                                {downloadedMovieIds.has(sourceMovie.id) ? (
+                                  <>
+                                    <CheckCircle2 className="h-2.5 w-2.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                                    <span>Offline Available</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Download className="h-2.5 w-2.5 text-amber-400 shrink-0" aria-hidden="true" />
+                                    <span>Needs Download</span>
+                                  </>
+                                )}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-[#27272A]/80">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isActive) {
+                              void toggleMusicPlayPause();
+                            } else {
+                              void playMusicTrack(track, uploadedTempleTracks);
+                            }
+                          }}
+                          className="min-h-[40px] flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-[#E5A93B] px-3 py-1.5 text-[11px] font-bold text-[#09090B] hover:bg-[#F0B84F] whitespace-nowrap cursor-pointer"
+                        >
+                          {isThisPlaying ? (
+                            <>
+                              <Pause className="h-3 w-3 fill-current" aria-hidden="true" />
+                              <span>Pause</span>
+                            </>
+                          ) : (
+                            <>
+                              <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                              <span>Play Song</span>
+                            </>
+                          )}
+                        </button>
+
+                        {sourceMovie && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onDownload(sourceMovie)}
+                              aria-label={`Download ${track.title} offline`}
+                              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#E5A93B] cursor-pointer"
+                            >
+                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onSelectMovie(sourceMovie)}
+                              className="min-h-[40px] inline-flex items-center rounded-lg border border-[#27272A] bg-[#111114] px-2.5 text-[11px] font-medium text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#E5A93B] cursor-pointer"
+                            >
+                              Open
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-[#A1A1AA]">
+                {searchQuery.trim()
+                  ? `No uploaded Temple Music songs match “${searchQuery.trim()}”.`
+                  : 'No Temple Music songs uploaded yet. Only tracks uploaded directly to Temple Cinema appear here.'}
+              </p>
+            )
+          ) : isLoadingMusicTracks && musicTracks.length === 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {[1, 2, 3, 4].map((idx) => (
                 <div
@@ -1051,12 +1275,16 @@ export const SearchPage = memo(function SearchPage({
                 className="group flex flex-col overflow-hidden rounded-2xl border border-[#27272A] bg-[#111114] transition-transform duration-200 hover:-translate-y-0.5 hover:border-[#3F3F46]"
               >
                 <div
-                  onClick={() => onSelectMovie(movie)}
+                  onClick={() => {
+                    commitCurrentSearchToHistory();
+                    onSelectMovie(movie);
+                  }}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
+                      commitCurrentSearchToHistory();
                       onSelectMovie(movie);
                     }
                   }}
@@ -1111,6 +1339,32 @@ export const SearchPage = memo(function SearchPage({
 
                 <div className="flex flex-1 flex-col justify-between p-4 min-w-0">
                   <div className="min-w-0">
+                    <div className="flex items-center justify-between gap-2 mb-2.5">
+                      <span
+                        data-testid={`offline-status-badge-${movie.id}`}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold tracking-wide whitespace-nowrap ${
+                          isOfflineReady
+                            ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                            : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                        }`}
+                      >
+                        {isOfflineReady ? (
+                          <>
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                            <span>Offline Available</span>
+                          </>
+                        ) : (
+                          <>
+                            <Download className="h-3.5 w-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+                            <span>Needs Download</span>
+                          </>
+                        )}
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-[#71717A] truncate">
+                        {isOfflineReady ? 'Plays without data' : formatFileSize(movie.fileSizeBytes)}
+                      </span>
+                    </div>
+
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#A1A1AA] mb-1.5">
                       <span>{movie.genre}</span>
                       <span aria-hidden="true">·</span>
@@ -1119,18 +1373,15 @@ export const SearchPage = memo(function SearchPage({
                       <span className="font-mono tabular-nums">{movie.year}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">{movie.duration}</span>
-                      {isOfflineReady && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-[#E6A93C] font-medium">Offline Ready</span>
-                        </>
-                      )}
                     </div>
 
                     <h2 className="font-display text-lg font-semibold text-[#FAFAFA] leading-snug line-clamp-1 mb-1">
                       <button
                         type="button"
-                        onClick={() => onSelectMovie(movie)}
+                        onClick={() => {
+                          commitCurrentSearchToHistory();
+                          onSelectMovie(movie);
+                        }}
                         className="text-left hover:text-[#E6A93C] transition-colors cursor-pointer"
                       >
                         {movie.title}
@@ -1178,9 +1429,14 @@ export const SearchPage = memo(function SearchPage({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() =>
-                          isOfflineReady ? onSelectMovie(movie) : onDownload(movie)
-                        }
+                        onClick={() => {
+                          commitCurrentSearchToHistory();
+                          if (isOfflineReady) {
+                            onSelectMovie(movie);
+                          } else {
+                            onDownload(movie);
+                          }
+                        }}
                         className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-[#E6A93C] px-3.5 py-2 text-xs font-semibold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
                       >
                         {isOfflineReady ? (
@@ -1198,7 +1454,10 @@ export const SearchPage = memo(function SearchPage({
 
                       <button
                         type="button"
-                        onClick={() => onSelectMovie(movie)}
+                        onClick={() => {
+                          commitCurrentSearchToHistory();
+                          onSelectMovie(movie);
+                        }}
                         className="min-h-[44px] inline-flex items-center justify-center rounded-xl border border-[#27272A] bg-[#18181B] px-3 py-2 text-xs font-medium text-[#FAFAFA] hover:bg-[#27272A] transition-colors whitespace-nowrap cursor-pointer"
                       >
                         {t('watch')}
@@ -1207,7 +1466,10 @@ export const SearchPage = memo(function SearchPage({
                       {onPlayTrailer && (
                         <button
                           type="button"
-                          onClick={() => onPlayTrailer(movie)}
+                          onClick={() => {
+                            commitCurrentSearchToHistory();
+                            onPlayTrailer(movie);
+                          }}
                           title="Watch trailer preview"
                           className="min-h-[44px] inline-flex items-center justify-center rounded-xl border border-[#27272A] bg-[#18181B] px-2.5 py-2 text-xs font-medium text-[#E6A93C] hover:border-[#E6A93C] transition-colors whitespace-nowrap cursor-pointer"
                         >

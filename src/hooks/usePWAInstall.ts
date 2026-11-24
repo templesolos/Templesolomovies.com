@@ -10,6 +10,8 @@ export function usePWAInstall() {
     isAndroid: ctx.isAndroid,
     isDismissed: ctx.isDismissed,
     isBusy: ctx.isBusy,
+    isMicBusy: ctx.isMicBusy,
+    isInIframe: ctx.isInIframe,
     hasApkFile: ctx.hasApkFile,
     apkSizeBytes: ctx.apkSizeBytes,
     apkUrl: ctx.apkUrl,

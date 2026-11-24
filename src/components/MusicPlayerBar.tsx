@@ -1,5 +1,7 @@
-import { memo } from 'react';
+import { memo, useEffect } from 'react';
 import {
+  Bell,
+  BellOff,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -12,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useMusicPlayer, useMusicProgress } from '../contexts/MusicPlayerContext';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { BeatVisualizerBars, CoolBeatVolumePanel } from './CoolBeatControls';
 
 function formatClock(sec: number): string {
@@ -34,6 +37,8 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
     volumePct,
     beatMode,
     activeAudioElement,
+    showMusicNotifications,
+    notificationPermission,
     setVolumeBoost,
     setBeatMode,
     playTrack,
@@ -43,12 +48,20 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
     seekTo,
     setExpanded,
     dismissMiniPlayer,
+    toggleMusicNotifications,
     connectSpotify,
     disconnectSpotify,
   } = useMusicPlayer();
   const { currentTimeSec, durationSec } = useMusicProgress();
+  const { isMicBusy } = usePWAInstall();
 
-  if (!currentTrack || isMiniDismissed) {
+  useEffect(() => {
+    if (isMicBusy && isExpanded) {
+      setExpanded(false);
+    }
+  }, [isMicBusy, isExpanded, setExpanded]);
+
+  if (!currentTrack || isMiniDismissed || isMicBusy) {
     return null;
   }
 
@@ -91,8 +104,14 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
             )}
 
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-[#FAFAFA] truncate">
-                {currentTrack.title}
+              <p className="text-xs font-semibold text-[#FAFAFA] truncate flex items-center gap-1.5">
+                {isPlaying && (
+                  <span
+                    className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shrink-0"
+                    title="Playing in background until paused"
+                  />
+                )}
+                <span className="truncate">{currentTrack.title}</span>
               </p>
               <p className="text-[11px] text-[#A1A1AA] truncate">
                 {currentTrack.artist} ·{' '}
@@ -105,6 +124,9 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                     ? 'Phone Audio'
                     : '30s Preview'}
                 </span>
+                {isPlaying && (
+                  <span className="ml-1 text-emerald-400">· Background On</span>
+                )}
                 {volumePct > 100 && (
                   <span className="ml-1 text-emerald-300 font-mono">· {volumePct}%</span>
                 )}
@@ -123,6 +145,34 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                 heightClass="h-5"
               />
             </div>
+
+            {notificationPermission !== 'unsupported' && (
+              <button
+                type="button"
+                onClick={() => void toggleMusicNotifications()}
+                aria-label={
+                  showMusicNotifications && notificationPermission === 'granted'
+                    ? 'Now Playing notifications active (tap to mute)'
+                    : 'Show playing music in app notifications'
+                }
+                title={
+                  showMusicNotifications && notificationPermission === 'granted'
+                    ? 'Shown in app notifications'
+                    : 'Enable Now Playing notifications'
+                }
+                className={`min-h-[44px] min-w-[36px] flex items-center justify-center rounded-xl border transition-colors touch-manipulation cursor-pointer ${
+                  showMusicNotifications && notificationPermission === 'granted'
+                    ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
+                    : 'border-[#27272A] bg-[#111114] text-[#A1A1AA] hover:border-[#E5A93B] hover:text-[#E5A93B]'
+                }`}
+              >
+                {showMusicNotifications && notificationPermission !== 'denied' ? (
+                  <Bell className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <BellOff className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            )}
 
             <button
               type="button"
@@ -201,6 +251,25 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                     ? 'Phone Storage · Full Local Audio'
                     : '30-Second Legal Preview · HTML5 Audio'}
                 </p>
+                {notificationPermission !== 'unsupported' && (
+                  <button
+                    type="button"
+                    onClick={() => void toggleMusicNotifications()}
+                    className="mt-1 inline-flex items-center gap-1 text-[11px] text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
+                  >
+                    {showMusicNotifications && notificationPermission === 'granted' ? (
+                      <>
+                        <Bell className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                        <span className="text-emerald-400">In App Notifications · Plays in Background</span>
+                      </>
+                    ) : (
+                      <>
+                        <BellOff className="h-3 w-3 text-[#71717A]" aria-hidden="true" />
+                        <span>Tap to show Now Playing in Notifications</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
 
               <button

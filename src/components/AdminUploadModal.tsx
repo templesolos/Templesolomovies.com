@@ -611,12 +611,25 @@ export function AdminUploadModal({
           setActiveTab('manage');
           return;
         } catch (vaultErr) {
-          if (vaultErr instanceof StaticHostUploadError && isOverCloudinaryFreeLimit) {
-            throw new Error(
-              'Files over 100 MB are automatically directed to Temple Vault Server, but this static host has no backend configured. Use "Compress Movie (Fit < 95 MB)" below for fast browser compression or set VITE_API_BASE_URL.'
+          if (vaultErr instanceof StaticHostUploadError) {
+            if (isOverCloudinaryFreeLimit) {
+              throw new Error(
+                'Files over 100 MB are automatically directed to Temple Vault Server, but this static host has no backend configured. Use "Compress Movie (Fit < 95 MB)" below for fast browser compression or set VITE_API_BASE_URL.'
+              );
+            }
+            if (!cloudinaryConfig.isConfigured) {
+              setUploadTarget('cloudinary');
+              throw new Error(
+                'This host has no Node upload backend at /api/movies. Enter your public Cloudinary Cloud Name & Unsigned Upload Preset above and click Save Preset, or set VITE_API_BASE_URL.'
+              );
+            }
+            setUploadTarget('cloudinary');
+            setUploadStatusNote(
+              'Static host detected — switching automatically to Cloudinary Direct...'
             );
+          } else {
+            throw vaultErr;
           }
-          throw vaultErr;
         }
       }
 
@@ -1133,6 +1146,12 @@ export function AdminUploadModal({
                     )}
                   </div>
                 )}
+
+              <p className="text-[11px] text-[#71717A] leading-relaxed">
+                Catalog titles sync automatically across all domains via Cloud Firestore.{' '}
+                <strong className="text-[#D4D4D8]">Cloudinary Direct</strong> keeps video/audio files permanent across app rebuilds on every domain;{' '}
+                <strong className="text-[#D4D4D8]">Temple Vault Server</strong> handles large uploads up to 2 GB (requires persistent disk <code className="text-[#A1A1AA]">VAULT_STORAGE_DIR</code> + <code className="text-[#A1A1AA]">VITE_API_BASE_URL</code> for raw files).
+              </p>
             </div>
 
             {formError && (

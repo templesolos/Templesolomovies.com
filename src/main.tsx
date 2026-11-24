@@ -6,7 +6,11 @@ import { AuthProvider } from './contexts/AuthContext.tsx';
 import { LanguageProvider } from './contexts/LanguageContext.tsx';
 import { MusicPlayerProvider } from './contexts/MusicPlayerContext.tsx';
 import { PWAInstallProvider } from './contexts/PWAInstallContext.tsx';
-import { checkForAppUpdate, clearAppShellCaches } from './utils/appUpdater.ts';
+import {
+  checkForAppUpdate,
+  clearAppShellCaches,
+  isMusicPlaybackActive,
+} from './utils/appUpdater.ts';
 import './index.css';
 
 (window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {
@@ -37,7 +41,7 @@ if (typeof window !== 'undefined') {
     window.addEventListener('vite:preloadError', (event) => {
       event.preventDefault();
       try {
-        const reloadKey = 'tsm_preload_reload_v13';
+        const reloadKey = 'tsm_preload_reload_v17';
         if (!window.sessionStorage.getItem(reloadKey)) {
           window.sessionStorage.setItem(reloadKey, '1');
           void clearAppShellCaches(false).finally(() => {
@@ -51,9 +55,9 @@ if (typeof window !== 'undefined') {
     if ('serviceWorker' in navigator) {
       const initialController = navigator.serviceWorker.controller;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (!initialController) return;
+        if (!initialController || isMusicPlaybackActive()) return;
         try {
-          const reloadKey = 'tsm_sw_reload_v13';
+          const reloadKey = 'tsm_sw_reload_v17';
           if (!window.sessionStorage.getItem(reloadKey)) {
             window.sessionStorage.setItem(reloadKey, '1');
             window.location.reload();
@@ -79,7 +83,7 @@ if (typeof window !== 'undefined') {
     const runUpdateCheck = () => {
       void checkForAppUpdate({ forceReloadIfChanged: true });
     };
-    window.setTimeout(runUpdateCheck, 1500);
+    runUpdateCheck();
     window.addEventListener('online', runUpdateCheck);
     window.addEventListener('focus', runUpdateCheck);
     document.addEventListener('visibilitychange', () => {
@@ -87,7 +91,7 @@ if (typeof window !== 'undefined') {
         runUpdateCheck();
       }
     });
-    window.setInterval(runUpdateCheck, 5 * 60 * 1000);
+    window.setInterval(runUpdateCheck, 60 * 1000);
   }
 }
 

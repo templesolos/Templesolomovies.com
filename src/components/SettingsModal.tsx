@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Battery,
   BatteryCharging,
+  BatteryFull,
+  BatteryLow,
+  BatteryMedium,
   Bell,
   Check,
   Download,
@@ -12,16 +16,34 @@ import {
   RotateCcw,
   Settings,
   Trash2,
+  Volume2,
   Wifi,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   CURRENT_APP_BUILD_ID,
   checkForAppUpdate,
   forceRefreshToLatestVersion,
 } from '../utils/appUpdater';
+import {
+  computePerceptualGainFactor,
+  loadAudioBoostSettings,
+  resumeAudioBoostContext,
+  saveAudioBoostSettings,
+  subscribeAudioBoostSettings,
+  type AudioBoostSettings,
+} from '../utils/audioBoostEngine';
+import { useLowDataMode, type LowDataPreference } from '../utils/lowDataMode';
+import {
+  formatBatteryDuration,
+  resetPowerModeSettings,
+  usePowerModeSettings,
+  type PowerProfile,
+} from '../utils/powerMode';
 import { LANGUAGES, useLanguage, type AppLanguage } from '../contexts/LanguageContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import type { BatterySaverState } from '../hooks/useBatterySaver';
 import {
   DOWNLOAD_QUALITY_OPTIONS,
   VIDEO_QUALITY_OPTIONS,
@@ -34,6 +56,7 @@ interface SettingsModalProps {
   settings: AppSettings;
   dailyNotificationSentToday: boolean;
   isBatterySaverThrottling?: boolean;
+  batterySaver?: BatterySaverState;
   cacheSummary: CacheSummary;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onChangeLanguage: (lang: AppLanguage) => void;
@@ -49,6 +72,7 @@ export function SettingsModal({
   settings,
   dailyNotificationSentToday,
   isBatterySaverThrottling = false,
+  batterySaver,
   cacheSummary,
   onUpdateSettings,
   onChangeLanguage,
@@ -59,18 +83,41 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const { language, t } = useLanguage();
-  const { apkUrl, apkMimeType, hasApkFile, install, notifyDownloadStarted } = usePWAInstall();
+  const { apkUrl, apkMimeType, hasApkFile, isIOS, isInstalled, install, notifyDownloadStarted } = usePWAInstall();
+  const {
+    preference: lowDataPreference,
+    isLowDataActive,
+    connectionLabel,
+    setPreference: setLowDataPreference,
+  } = useLowDataMode();
+  const { powerMode, updatePowerMode } = usePowerModeSettings();
   const [isClearingCache, setIsClearingCache] = useState(false);
   const [justClearedCache, setJustClearedCache] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [boostSettings, setBoostSettings] = useState<AudioBoostSettings>(() =>
+    loadAudioBoostSettings()
+  );
+  const lastBoostedPctRef = useRef<number>(
+    boostSettings.volumePct > 100 ? boostSettings.volumePct : 200
+  );
   const onCloseRef = useRef(onClose);
   const onRefreshCacheSummaryRef = useRef(onRefreshCacheSummary);
   onCloseRef.current = onClose;
   onRefreshCacheSummaryRef.current = onRefreshCacheSummary;
 
   useEffect(() => {
+    return subscribeAudioBoostSettings((next) => {
+      setBoostSettings(next);
+      if (next.volumePct > 100) {
+        lastBoostedPctRef.current = next.volumePct;
+      }
+    });
+  }, []);
+
+  useEffect(() => {
     if (!isOpen) return;
     setJustClearedCache(false);
+    setBoostSettings(loadAudioBoostSettings());
     void onRefreshCacheSummaryRef.current();
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onCloseRef.current();
@@ -80,6 +127,41 @@ export function SettingsModal({
   }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const isVolumeBoosterEnabled = boostSettings.volumePct > 100;
+  const activeGainMultiplier = computePerceptualGainFactor(boostSettings.volumePct);
+
+  const handleToggleVolumeBooster = () => {
+    const nextVolumePct = isVolumeBoosterEnabled
+      ? 100
+      : Math.max(150, lastBoostedPctRef.current || 200);
+    if (!isVolumeBoosterEnabled) {
+      lastBoostedPctRef.current = nextVolumePct;
+    }
+    const next: AudioBoostSettings = {
+      ...boostSettings,
+      volumePct: nextVolumePct,
+    };
+    setBoostSettings(next);
+    saveAudioBoostSettings(next);
+    resumeAudioBoostContext();
+    onNotify(
+      nextVolumePct > 100
+        ? `Volume Booster enabled (${nextVolumePct}% Web Audio Gain).`
+        : 'Volume Booster turned off (standard 100% output).'
+    );
+  };
+
+  const handleSelectBoostPreset = (volumePct: number) => {
+    lastBoostedPctRef.current = volumePct;
+    const next: AudioBoostSettings = {
+      ...boostSettings,
+      volumePct,
+    };
+    setBoostSettings(next);
+    saveAudioBoostSettings(next);
+    resumeAudioBoostContext();
+  };
 
   const handleToggleNotifications = async () => {
     const nextEnabled = !settings.notificationsEnabled;
@@ -156,56 +238,113 @@ export function SettingsModal({
           </button>
         </div>
 
-        {/* Ordered Settings Rows 1 - 8 */}
+        {/* Ordered Settings Rows 1 - 9 */}
         <div className="divide-y divide-[#27272A] px-6 max-h-[72vh] overflow-y-auto">
-          {/* Quick 1-Tap Mobile Data Saver Bar */}
+          {/* Quick 1-Tap Mobile Data Saver & Low Data Mode Card */}
           {(() => {
             const isMaxDataSaver =
+              lowDataPreference === 'on' &&
               settings.videoQuality === '360p' &&
               settings.downloadQuality === '360p' &&
               settings.downloadWifiOnly &&
               settings.batterySaverEnabled;
             return (
               <div className="py-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#E5A93B]/35 bg-[#09090B] p-3.5">
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-[#FAFAFA] flex items-center gap-1.5">
-                      <Wifi className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
-                      <span>1-Tap Mobile Data Saver</span>
-                    </p>
-                    <p className="text-[11px] text-[#A1A1AA] mt-0.5">
-                      {isMaxDataSaver
-                        ? 'Active: 360p streaming, 360p downloads, Wi-Fi only & Battery Saver.'
-                        : 'Cuts mobile data up to 75% (360p streams, Wi-Fi-only downloads & Battery Saver).'}
-                    </p>
+                <div className="rounded-xl border border-[#E5A93B]/35 bg-[#09090B] p-3.5 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-xs font-bold text-[#FAFAFA] flex items-center gap-1.5">
+                          <Wifi className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
+                          <span>Low Data Mode</span>
+                        </p>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                            isLowDataActive
+                              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40'
+                              : 'bg-[#18181B] text-[#A1A1AA] border border-[#27272A]'
+                          }`}
+                        >
+                          {isLowDataActive ? `Active · ${connectionLabel}` : `Standby · ${connectionLabel}`}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#A1A1AA] mt-0.5">
+                        {isLowDataActive
+                          ? 'Saving data: 360p streams, compressed posters, tap-to-load media & paused background preloads.'
+                          : 'Automatically shrinks posters and caps streams at 360p on slow connections, or force Always On anytime.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isMaxDataSaver) {
+                          setLowDataPreference('auto');
+                          onUpdateSettings({
+                            videoQuality: 'auto',
+                            downloadQuality: '480p',
+                          });
+                          onNotify('Switched back to balanced Auto / 480p quality.');
+                        } else {
+                          setLowDataPreference('on');
+                          onUpdateSettings({
+                            videoQuality: '360p',
+                            downloadQuality: '360p',
+                            downloadWifiOnly: true,
+                            batterySaverEnabled: true,
+                          });
+                          onNotify('Low Data Mode & Mobile Data Saver enabled (360p + compressed posters).');
+                        }
+                      }}
+                      className={`min-h-[40px] rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        isMaxDataSaver
+                          ? 'border border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                          : 'bg-[#E5A93B] text-[#09090B] hover:bg-[#F5C563]'
+                      }`}
+                    >
+                      {isMaxDataSaver ? 'Max Data Saver On' : '1-Tap Max Data Saver'}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (isMaxDataSaver) {
-                        onUpdateSettings({
-                          videoQuality: 'auto',
-                          downloadQuality: '480p',
-                        });
-                        onNotify('Switched back to balanced Auto / 480p quality.');
-                      } else {
-                        onUpdateSettings({
-                          videoQuality: '360p',
-                          downloadQuality: '360p',
-                          downloadWifiOnly: true,
-                          batterySaverEnabled: true,
-                        });
-                        onNotify('Data Saver enabled (360p streaming & downloads + Wi-Fi only).');
-                      }
-                    }}
-                    className={`min-h-[40px] rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                      isMaxDataSaver
-                        ? 'border border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                        : 'bg-[#E5A93B] text-[#09090B] hover:bg-[#F5C563]'
-                    }`}
+
+                  <div
+                    role="radiogroup"
+                    aria-label="Low Data Mode"
+                    className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#111114] p-1"
                   >
-                    {isMaxDataSaver ? 'Data Saver Active' : 'Enable Data Saver'}
-                  </button>
+                    {(
+                      [
+                        { id: 'auto', label: 'Auto (Slow Net)' },
+                        { id: 'on', label: 'Always On' },
+                        { id: 'off', label: 'Off' },
+                      ] as Array<{ id: LowDataPreference; label: string }>
+                    ).map((opt) => {
+                      const active = lowDataPreference === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => {
+                            setLowDataPreference(opt.id);
+                            onNotify(
+                              opt.id === 'on'
+                                ? 'Low Data Mode forced On (360p streams & light posters).'
+                                : opt.id === 'off'
+                                ? 'Low Data Mode turned Off.'
+                                : 'Low Data Mode set to Auto (activates on slow connections).'
+                            );
+                          }}
+                          className={`min-h-[34px] flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                            active
+                              ? 'bg-[#E5A93B] text-[#09090B] font-semibold'
+                              : 'text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-[#18181B]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             );
@@ -398,66 +537,419 @@ export function SettingsModal({
             </button>
           </div>
 
-          {/* 5. Battery Saver */}
-          <div className="py-5 flex items-center justify-between gap-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <span className="font-mono text-xs font-semibold tabular-nums text-[#E5A93B] pt-0.5">
-                5.
-              </span>
-              <div>
-                <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">
-                  <BatteryCharging className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
-                  <span>{t('settingsBatterySaverLabel')}</span>
+          {/* 5. Power Mode & Battery Status Dashboard */}
+          {(() => {
+            const levelPct =
+              batterySaver?.batteryLevel !== null && batterySaver?.batteryLevel !== undefined
+                ? Math.round(batterySaver.batteryLevel * 100)
+                : null;
+            const apiSupported = Boolean(batterySaver?.apiSupported);
+            const isCharging = batterySaver?.isCharging ?? null;
+            const chargingEta = formatBatteryDuration(batterySaver?.chargingTimeSec ?? null);
+            const dischargingEta = formatBatteryDuration(batterySaver?.dischargingTimeSec ?? null);
+            const isAnyThrottleActive = Boolean(
+              batterySaver?.isThrottlingActive ||
+                batterySaver?.isCarouselThrottled ||
+                batterySaver?.isCapResolutionActive ||
+                isBatterySaverThrottling
+            );
+            const pollSeconds = Math.round((batterySaver?.httpPollIntervalMs ?? 5000) / 1000);
+            const sessionDelta = batterySaver?.sessionDeltaPct ?? null;
+            const sessionMinutes = batterySaver?.sessionDurationMin ?? 0;
+
+            const BatteryMetricIcon =
+              isCharging === true
+                ? BatteryCharging
+                : levelPct === null
+                  ? Battery
+                  : levelPct <= 25
+                    ? BatteryLow
+                    : levelPct <= 60
+                      ? BatteryMedium
+                      : BatteryFull;
+
+            const levelAccentClass =
+              levelPct === null
+                ? 'text-[#A1A1AA]'
+                : isCharging
+                  ? 'text-emerald-400'
+                  : levelPct <= 25
+                    ? 'text-red-400'
+                    : levelPct <= 50
+                      ? 'text-[#E5A93B]'
+                      : 'text-emerald-400';
+
+            const levelBarClass =
+              levelPct === null
+                ? 'bg-[#3F3F46]'
+                : isCharging
+                  ? 'bg-emerald-400'
+                  : levelPct <= 25
+                    ? 'bg-red-400'
+                    : levelPct <= 50
+                      ? 'bg-[#E5A93B]'
+                      : 'bg-emerald-400';
+
+            const timeEstimateDisplay = !apiSupported
+              ? 'API Limited'
+              : isCharging
+                ? chargingEta
+                  ? `${chargingEta} to full`
+                  : levelPct === 100
+                    ? 'Charged'
+                    : 'Charging'
+                : dischargingEta
+                  ? `${dischargingEta} left`
+                  : 'Estimating';
+
+            const powerStateDisplay = !apiSupported
+              ? batterySaver?.isDeviceLowPower
+                ? 'Low Signal'
+                : 'System Fallback'
+              : isCharging
+                ? 'Plugged In'
+                : levelPct !== null && levelPct <= 25
+                  ? 'Low Battery'
+                  : 'On Battery';
+
+            const handleSelectProfile = (nextProfile: PowerProfile) => {
+              updatePowerMode({ profile: nextProfile });
+              if (nextProfile === 'performance' && settings.batterySaverEnabled) {
+                onUpdateSettings({ batterySaverEnabled: false });
+              } else if (nextProfile !== 'performance' && !settings.batterySaverEnabled) {
+                onUpdateSettings({ batterySaverEnabled: true });
+              }
+              onNotify(
+                nextProfile === 'eco'
+                  ? 'Power Mode: Extend Playtime active (background throttling on).'
+                  : nextProfile === 'performance'
+                    ? 'Power Mode: Full Speed active (background throttling off).'
+                    : 'Power Mode: Balanced Auto active.'
+              );
+            };
+
+            const throttleToggles: Array<{
+              key: 'throttleChatSync' | 'pauseBackgroundCarousel' | 'capResolutionOnBattery';
+              label: string;
+              detail: string;
+              checked: boolean;
+            }> = [
+              {
+                key: 'throttleChatSync',
+                label: 'Throttle background chat & socket polling',
+                detail: `Slows inactive polling from 5s to 20s and backs off reconnect timers.`,
+                checked: powerMode.throttleChatSync,
+              },
+              {
+                key: 'pauseBackgroundCarousel',
+                label: 'Pause hero auto-carousel & view preloads',
+                detail: 'Stops background slide timers and next-image prefetching.',
+                checked: powerMode.pauseBackgroundCarousel,
+              },
+              {
+                key: 'capResolutionOnBattery',
+                label: 'Cap Auto stream quality at 480p on battery save',
+                detail: 'Reduces video decoder and network radio draw during low power.',
+                checked: powerMode.capResolutionOnBattery,
+              },
+            ];
+
+            return (
+              <div className="py-5 space-y-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <span className="font-mono text-xs font-semibold tabular-nums text-[#E5A93B] pt-0.5">
+                      5.
+                    </span>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[#FAFAFA]">
+                        <Zap className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
+                        <span>Power Mode</span>
+                        <span aria-hidden="true" className="text-[#52525B]">
+                          ·
+                        </span>
+                        <span
+                          className={`font-mono text-xs font-medium tabular-nums ${
+                            isAnyThrottleActive ? 'text-emerald-400' : 'text-[#A1A1AA]'
+                          }`}
+                        >
+                          {powerMode.profile === 'eco'
+                            ? 'Extending Playtime'
+                            : powerMode.profile === 'performance'
+                              ? 'Full Speed'
+                              : isAnyThrottleActive
+                                ? 'Auto Throttling Active'
+                                : 'Balanced Auto'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#A1A1AA] mt-0.5">
+                        Real-time Battery Status API telemetry and background process throttling to extend device playtime.
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={settings.batterySaverEnabled && powerMode.profile !== 'performance'}
+                    aria-label={t('settingsBatterySaverLabel')}
+                    onClick={() => {
+                      const nextEnabled = !(
+                        settings.batterySaverEnabled && powerMode.profile !== 'performance'
+                      );
+                      onUpdateSettings({ batterySaverEnabled: nextEnabled });
+                      updatePowerMode({ profile: nextEnabled ? 'auto' : 'performance' });
+                    }}
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A93B] ${
+                      settings.batterySaverEnabled && powerMode.profile !== 'performance'
+                        ? 'border-[#E5A93B] bg-[#E5A93B]'
+                        : 'border-[#3F3F46] bg-[#18181B]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 rounded-full transition-transform ${
+                        settings.batterySaverEnabled && powerMode.profile !== 'performance'
+                          ? 'translate-x-6 bg-[#09090B]'
+                          : 'translate-x-1 bg-[#A1A1AA]'
+                      }`}
+                    />
+                  </button>
                 </div>
-                <p className="text-xs text-[#A1A1AA] mt-0.5">
-                  {t('settingsBatterySaverDesc')}
-                </p>
-                <p
-                  className={`text-[11px] font-mono tabular-nums mt-1 ${
-                    settings.batterySaverEnabled && isBatterySaverThrottling
-                      ? 'text-emerald-400'
-                      : 'text-[#71717A]'
-                  }`}
-                >
-                  {!settings.batterySaverEnabled
-                    ? t('settingsBatterySaverOff')
-                    : isBatterySaverThrottling
-                    ? t('settingsBatterySaverActive')
-                    : t('settingsBatterySaverStandby')}
-                </p>
+
+                {/* Single-elevation Power Mode Dashboard Container */}
+                <div className="rounded-xl border border-[#27272A] bg-[#09090B] divide-y divide-[#27272A]">
+                  {/* Real-time Battery Status API Telemetry Grid */}
+                  <div className="p-4 space-y-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                      <div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-[#A1A1AA]">
+                          <BatteryMetricIcon
+                            className={`h-3.5 w-3.5 ${levelAccentClass}`}
+                            aria-hidden="true"
+                          />
+                          <span>Battery Level</span>
+                        </div>
+                        <p className={`mt-1 font-mono text-lg font-bold tabular-nums ${levelAccentClass}`}>
+                          {levelPct !== null ? `${levelPct}%` : 'N/A'}
+                        </p>
+                      </div>
+
+                      <div>
+                        <p className="text-[11px] text-[#A1A1AA]">Power State</p>
+                        <p className="mt-1 font-mono text-sm font-semibold text-[#FAFAFA] tabular-nums">
+                          {powerStateDisplay}
+                        </p>
+                        {sessionDelta !== null && (
+                          <p className="text-[11px] font-mono tabular-nums text-[#71717A] mt-0.5">
+                            {sessionDelta > 0 ? `+${sessionDelta}%` : `${sessionDelta}%`} / {sessionMinutes}m session
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <p className="text-[11px] text-[#A1A1AA]">
+                          {isCharging ? 'Charge ETA' : 'Playtime ETA'}
+                        </p>
+                        <p className="mt-1 font-mono text-sm font-semibold text-[#FAFAFA] tabular-nums">
+                          {timeEstimateDisplay}
+                        </p>
+                      </div>
+
+                      <div>
+                        <p className="text-[11px] text-[#A1A1AA]">Background Sync</p>
+                        <p
+                          className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
+                            batterySaver?.isThrottlingActive ? 'text-emerald-400' : 'text-[#FAFAFA]'
+                          }`}
+                        >
+                          {pollSeconds}s {batterySaver?.isThrottlingActive ? 'Eco' : 'Live'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Live charge level bar */}
+                    <div className="space-y-1">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#18181B]">
+                        <div
+                          className={`h-full transition-all duration-300 ${levelBarClass}`}
+                          style={{ width: `${levelPct ?? 0}%` }}
+                        />
+                      </div>
+                      {!apiSupported && (
+                        <p className="text-[11px] text-[#71717A]">
+                          Battery Status API is restricted by this browser. Using OS Data Saver, reduced-motion, and tab-visibility signals instead.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Power Profile Selector */}
+                  <div className="p-4 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#FAFAFA]">Power Profile</span>
+                      <span className="text-[11px] text-[#A1A1AA]">
+                        {powerMode.profile === 'eco'
+                          ? 'Throttles all enabled background tasks now'
+                          : powerMode.profile === 'performance'
+                            ? 'No background throttling'
+                            : 'Triggers at <=25% unplugged or low-power signal'}
+                      </span>
+                    </div>
+                    <div
+                      role="radiogroup"
+                      aria-label="Power Profile"
+                      className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#111114] p-1"
+                    >
+                      {(
+                        [
+                          { id: 'auto', label: 'Balanced Auto' },
+                          { id: 'eco', label: 'Extend Playtime' },
+                          { id: 'performance', label: 'Full Speed' },
+                        ] as Array<{ id: PowerProfile; label: string }>
+                      ).map((opt) => {
+                        const active = powerMode.profile === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => handleSelectProfile(opt.id)}
+                            className={`min-h-[34px] flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                              active
+                                ? 'bg-[#E5A93B] text-[#09090B] font-semibold'
+                                : 'text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-[#18181B]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Background Process Throttling Quick Toggles */}
+                  <div className="divide-y divide-[#27272A]/70 px-4">
+                    {throttleToggles.map((item) => {
+                      const toggleDisabled = powerMode.profile === 'performance';
+                      return (
+                        <div
+                          key={item.key}
+                          className="py-3 flex items-center justify-between gap-4"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-[#FAFAFA]">{item.label}</p>
+                            <p className="text-[11px] text-[#71717A] mt-0.5">{item.detail}</p>
+                          </div>
+
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={item.checked && !toggleDisabled}
+                            aria-label={item.label}
+                            disabled={toggleDisabled}
+                            onClick={() => updatePowerMode({ [item.key]: !item.checked })}
+                            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A93B] ${
+                              item.checked && !toggleDisabled
+                                ? 'border-[#E5A93B] bg-[#E5A93B]'
+                                : 'border-[#3F3F46] bg-[#18181B]'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-4 w-4 rounded-full transition-transform ${
+                                item.checked && !toggleDisabled
+                                  ? 'translate-x-6 bg-[#09090B]'
+                                  : 'translate-x-1 bg-[#A1A1AA]'
+                              }`}
+                            />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
+            );
+          })()}
+
+          {/* 6. Volume Booster (Web Audio API GainNode) */}
+          <div className="py-5 space-y-3">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <span className="font-mono text-xs font-semibold tabular-nums text-[#E5A93B] pt-0.5">
+                  6.
+                </span>
+                <div>
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">
+                    <Volume2 className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
+                    <span>Volume Booster</span>
+                  </div>
+                  <p className="text-xs text-[#A1A1AA] mt-0.5">
+                    Uses Web Audio API GainNode amplification to push movies, music, and phone media louder than 100% device volume.
+                  </p>
+                  <p
+                    className={`text-[11px] font-mono tabular-nums mt-1 ${
+                      isVolumeBoosterEnabled ? 'text-emerald-400' : 'text-[#71717A]'
+                    }`}
+                  >
+                    {isVolumeBoosterEnabled
+                      ? `Active · ${boostSettings.volumePct}% Web Audio Gain (${activeGainMultiplier.toFixed(1)}x amplification)`
+                      : 'Off · Standard 100% (1.0x) output'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isVolumeBoosterEnabled}
+                aria-label="Volume Booster"
+                onClick={handleToggleVolumeBooster}
+                className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A93B] ${
+                  isVolumeBoosterEnabled
+                    ? 'border-[#E5A93B] bg-[#E5A93B]'
+                    : 'border-[#3F3F46] bg-[#18181B]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-5 w-5 rounded-full transition-transform ${
+                    isVolumeBoosterEnabled
+                      ? 'translate-x-6 bg-[#09090B]'
+                      : 'translate-x-1 bg-[#A1A1AA]'
+                  }`}
+                />
+              </button>
             </div>
 
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.batterySaverEnabled}
-              aria-label={t('settingsBatterySaverLabel')}
-              onClick={() =>
-                onUpdateSettings({ batterySaverEnabled: !settings.batterySaverEnabled })
-              }
-              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A93B] ${
-                settings.batterySaverEnabled
-                  ? 'border-[#E5A93B] bg-[#E5A93B]'
-                  : 'border-[#3F3F46] bg-[#18181B]'
-              }`}
-            >
-              <span
-                className={`inline-block h-5 w-5 rounded-full transition-transform ${
-                  settings.batterySaverEnabled
-                    ? 'translate-x-6 bg-[#09090B]'
-                    : 'translate-x-1 bg-[#A1A1AA]'
-                }`}
-              />
-            </button>
+            {isVolumeBoosterEnabled && (
+              <div className="pl-6 flex flex-wrap items-center gap-2">
+                {[120, 150, 200].map((pct) => {
+                  const selected = boostSettings.volumePct === pct;
+                  return (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => handleSelectBoostPreset(pct)}
+                      className={`min-h-[34px] rounded-lg border px-3 py-1 font-mono text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
+                        selected
+                          ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
+                          : 'border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:border-[#E5A93B]/60 hover:text-[#FAFAFA]'
+                      }`}
+                    >
+                      {pct === 200 ? '200% MAX' : `${pct}%`}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {/* 6. Language */}
+          {/* 7. Language */}
           <div className="py-5 space-y-3">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-start gap-3">
                 <span className="font-mono text-xs font-semibold tabular-nums text-[#E5A93B] pt-0.5">
-                  6.
+                  7.
                 </span>
                 <div>
                   <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">
@@ -501,11 +993,11 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* 7. Clear Cache */}
+          {/* 8. Clear Cache */}
           <div className="py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3 min-w-0">
               <span className="font-mono text-xs font-semibold tabular-nums text-[#E5A93B] pt-0.5">
-                7.
+                8.
               </span>
               <div>
                 <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">
@@ -542,11 +1034,11 @@ export function SettingsModal({
             </button>
           </div>
 
-          {/* 8. About Temple Cinema */}
+          {/* 9. About Temple Cinema */}
           <div className="py-5">
             <div className="flex items-start gap-3">
               <span className="font-mono text-xs font-semibold tabular-nums text-[#E5A93B] pt-0.5">
-                8.
+                9.
               </span>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">
@@ -609,26 +1101,28 @@ export function SettingsModal({
                         />
                         <span>{isCheckingUpdate ? 'Updating...' : 'Update to Latest Version'}</span>
                       </button>
-                      {hasApkFile ? (
-                        <a
-                          href={apkUrl}
-                          type={apkMimeType}
-                          download="temple-cinema.apk"
-                          onClick={notifyDownloadStarted}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] transition-colors"
-                        >
-                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Download App (.apk)</span>
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => void install()}
-                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] transition-colors cursor-pointer"
-                        >
-                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Install App</span>
-                        </button>
+                      {!isInstalled && (
+                        hasApkFile && !isIOS ? (
+                          <a
+                            href={apkUrl}
+                            type={apkMimeType}
+                            download="temple-cinema.apk"
+                            onClick={notifyDownloadStarted}
+                            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] transition-colors"
+                          >
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Download App (.apk)</span>
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void install()}
+                            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] transition-colors cursor-pointer"
+                          >
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{isIOS ? 'Install on iPhone / iPad' : 'Install App'}</span>
+                          </button>
+                        )
                       )}
                       <a
                         href={WHATSAPP_CHANNEL_URL}
@@ -653,6 +1147,8 @@ export function SettingsModal({
             type="button"
             onClick={() => {
               onResetDefaults();
+              setLowDataPreference('auto');
+              resetPowerModeSettings();
               onNotify(`${t('settingsTitle')}: ${t('settingsResetDefaults')}`);
             }}
             className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A1A1AA] hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"

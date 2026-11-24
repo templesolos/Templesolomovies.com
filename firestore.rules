@@ -144,6 +144,87 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCatalogMovie(data, movieId) {
+      return data.keys().hasAll([
+          'id', 'title', 'genre', 'year', 'duration', 'quality', 'director', 'uploader',
+          'synopsis', 'posterUrl', 'videoUrl', 'fileName', 'fileSizeBytes', 'mimeType',
+          'downloads', 'featured', 'isSeeded', 'deleted', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'genre', 'category', 'country', 'ageRating', 'mediaKind',
+          'artist', 'musicGenre', 'year', 'duration', 'quality', 'director', 'uploader',
+          'synopsis', 'imdbRating', 'posterUrl', 'backdropUrl', 'trailerUrl', 'videoUrl',
+          'fileName', 'fileSizeBytes', 'mimeType', 'downloads', 'featured', 'isSeeded',
+          'deleted', 'ownerUid', 'vaultOrigin', 'cloudinaryUploaded', 'cloudinaryPublicId',
+          'posterPublicId', 'videoPublicId', 'publishedAtIso', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == movieId
+        && isValidId(data.id)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 140
+        && data.genre is string
+        && data.genre.size() >= 1
+        && data.genre.size() <= 40
+        && (!('category' in data) || (data.category is string && data.category.size() >= 1 && data.category.size() <= 32))
+        && (!('country' in data) || (data.country is string && data.country.size() >= 1 && data.country.size() <= 60))
+        && (!('ageRating' in data) || (data.ageRating is string && data.ageRating.size() >= 1 && data.ageRating.size() <= 16))
+        && (!('mediaKind' in data) || (data.mediaKind is string && data.mediaKind in ['video', 'music']))
+        && (!('artist' in data) || (data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 100))
+        && (!('musicGenre' in data) || (data.musicGenre is string && data.musicGenre.size() >= 1 && data.musicGenre.size() <= 60))
+        && data.year is number
+        && data.year >= 1900
+        && data.year <= 2035
+        && data.duration is string
+        && data.duration.size() >= 1
+        && data.duration.size() <= 32
+        && data.quality is string
+        && data.quality.size() >= 1
+        && data.quality.size() <= 24
+        && data.director is string
+        && data.director.size() >= 1
+        && data.director.size() <= 100
+        && data.uploader is string
+        && data.uploader.size() >= 1
+        && data.uploader.size() <= 80
+        && data.synopsis is string
+        && data.synopsis.size() >= 1
+        && data.synopsis.size() <= 1200
+        && (!('imdbRating' in data) || (data.imdbRating is number && data.imdbRating >= 0 && data.imdbRating <= 10))
+        && data.posterUrl is string
+        && data.posterUrl.size() >= 1
+        && data.posterUrl.size() <= 1000
+        && (!('backdropUrl' in data) || (data.backdropUrl is string && data.backdropUrl.size() >= 1 && data.backdropUrl.size() <= 1000))
+        && (!('trailerUrl' in data) || (data.trailerUrl is string && data.trailerUrl.size() >= 1 && data.trailerUrl.size() <= 1000))
+        && data.videoUrl is string
+        && data.videoUrl.size() <= 1000
+        && data.fileName is string
+        && data.fileName.size() >= 1
+        && data.fileName.size() <= 260
+        && data.fileSizeBytes is number
+        && data.fileSizeBytes >= 0
+        && data.fileSizeBytes <= 10737418240
+        && data.mimeType is string
+        && data.mimeType.size() >= 1
+        && data.mimeType.size() <= 120
+        && data.downloads is number
+        && data.downloads >= 0
+        && data.downloads <= 1000000000
+        && data.featured is bool
+        && data.isSeeded is bool
+        && data.deleted is bool
+        && (!('ownerUid' in data) || (data.ownerUid is string && isValidId(data.ownerUid)))
+        && (!('vaultOrigin' in data) || (data.vaultOrigin is string && data.vaultOrigin.size() >= 1 && data.vaultOrigin.size() <= 300))
+        && (!('cloudinaryUploaded' in data) || data.cloudinaryUploaded is bool)
+        && (!('cloudinaryPublicId' in data) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() >= 1 && data.cloudinaryPublicId.size() <= 300))
+        && (!('posterPublicId' in data) || (data.posterPublicId is string && data.posterPublicId.size() >= 1 && data.posterPublicId.size() <= 300))
+        && (!('videoPublicId' in data) || (data.videoPublicId is string && data.videoPublicId.size() >= 1 && data.videoPublicId.size() <= 300))
+        && (!('publishedAtIso' in data) || (data.publishedAtIso is string && data.publishedAtIso.size() >= 1 && data.publishedAtIso.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidMovieRating(data, ratingId) {
       return data.keys().hasAll(['ratingId', 'movieId', 'userId', 'rating', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ratingId', 'movieId', 'userId', 'rating', 'createdAt', 'updatedAt'])
@@ -228,6 +309,32 @@ service cloud.firestore {
         && data.language is string
         && data.language in ['en', 'es', 'fr', 'de', 'pt']
         && data.updatedAt is timestamp;
+    }
+
+    // Persistent cross-domain movie & music catalog (public non-PII read, admin-only write)
+    match /movies/{movieId} {
+      allow get: if isValidId(movieId);
+      allow list: if resource.data.deleted in [true, false];
+      allow create: if isAdmin()
+        && isValidId(movieId)
+        && isValidCatalogMovie(incoming(), movieId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(movieId)
+        && isValidCatalogMovie(incoming(), movieId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'genre', 'category', 'country', 'ageRating', 'mediaKind',
+          'artist', 'musicGenre', 'year', 'duration', 'quality', 'director', 'uploader',
+          'synopsis', 'imdbRating', 'posterUrl', 'backdropUrl', 'trailerUrl', 'videoUrl',
+          'fileName', 'fileSizeBytes', 'mimeType', 'downloads', 'featured', 'isSeeded',
+          'deleted', 'vaultOrigin', 'cloudinaryUploaded', 'cloudinaryPublicId',
+          'posterPublicId', 'videoPublicId', 'publishedAtIso', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(movieId);
     }
 
     // Public non-PII profile

@@ -30,6 +30,8 @@ interface PWAInstallContextValue {
   isAndroid: boolean;
   isDismissed: boolean;
   isBusy: boolean;
+  isMicBusy: boolean;
+  isInIframe: boolean;
   hasApkFile: boolean;
   apkSizeBytes: number;
   apkUrl: string;
@@ -90,8 +92,9 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
   });
   const [mediaElementPlaying, setMediaElementPlaying] = useState(false);
 
+  const isMicBusy = busyFlags.mic;
   const isBusy =
-    busyFlags.playback || busyFlags.upload || busyFlags.mic || mediaElementPlaying;
+    busyFlags.playback || busyFlags.upload || isMicBusy || mediaElementPlaying;
 
   const setBusyActivity = useCallback((source: AppBusyActivitySource, active: boolean) => {
     setBusyFlags((prev) => {
@@ -254,7 +257,7 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
 
   const triggerDownloadApp = useCallback(async () => {
     if (typeof document === 'undefined' || isInstalled || isBusy) return;
-    if (hasApkFile) {
+    if (hasApkFile && !isIOS) {
       const link = document.createElement('a');
       link.href = directDownloadUrl;
       link.type = APK_MIME_TYPE;
@@ -268,7 +271,7 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    if (deferredPrompt) {
+    if (deferredPrompt && !isIOS) {
       await runNativeInstallPrompt();
       return;
     }
@@ -277,6 +280,7 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
   }, [
     isInstalled,
     isBusy,
+    isIOS,
     hasApkFile,
     directDownloadUrl,
     directDownloadFilename,
@@ -310,6 +314,8 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
       isAndroid,
       isDismissed,
       isBusy,
+      isMicBusy,
+      isInIframe,
       hasApkFile,
       apkSizeBytes,
       apkUrl: resolveApiUrl(APK_DOWNLOAD_URL),
@@ -333,6 +339,8 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
       isAndroid,
       isDismissed,
       isBusy,
+      isMicBusy,
+      isInIframe,
       hasApkFile,
       apkSizeBytes,
       directDownloadUrl,
@@ -397,7 +405,7 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
             </div>
 
             <div className="mt-4 space-y-3">
-              {hasApkFile && (
+              {hasApkFile && !isIOS && (
                 <a
                   href={directDownloadUrl}
                   type={APK_MIME_TYPE}
@@ -413,7 +421,7 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                 </a>
               )}
 
-              {deferredPrompt && (
+              {deferredPrompt && !isIOS && (
                 <button
                   type="button"
                   onClick={() => void runNativeInstallPrompt()}
@@ -440,7 +448,7 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                     </span>
                   </div>
                   <p className="text-sm leading-relaxed text-[#FAFAFA]">
-                    Tap{' '}
+                    In {isIOSSafari ? 'Safari' : 'Safari (or your iOS browser Share menu)'}, tap{' '}
                     <span className="inline-flex items-center gap-1 rounded border border-[#E5A93B]/40 bg-black px-1.5 py-0.5 text-xs font-semibold text-[#E5A93B]">
                       <Share className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Share</span>
@@ -448,6 +456,11 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                     then <span className="font-semibold text-[#E5A93B]">&apos;Add to Home Screen&apos;</span>{' '}
                     to install Temple Cinema as a standalone app.
                   </p>
+                  {!isIOSSafari && (
+                    <p className="text-xs leading-relaxed text-[#A1A1AA]">
+                      Tip: Apple gives the cleanest fullscreen Home Screen app experience when opened in <span className="font-semibold text-[#FAFAFA]">Safari</span>.
+                    </p>
+                  )}
                 </div>
               ) : (
                 !hasApkFile &&

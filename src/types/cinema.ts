@@ -100,6 +100,7 @@ export interface Movie extends MovieMetadata {
   featured: boolean;
   isSeeded?: boolean;
   ownerUid?: string;
+  vaultOrigin?: string;
   createdAt: string;
   cloudinaryPublicId?: string;
   posterPublicId?: string;
@@ -285,6 +286,11 @@ export interface ChessRoomState {
 }
 
 export type ServerWsEvent =
+  | {
+      type: 'server:version';
+      version: string;
+      builtAt?: string;
+    }
   | {
       type: 'ws:init';
       movies: Movie[];

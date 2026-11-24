@@ -17,13 +17,15 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
 
       - name: Install dependencies
-        run: npm ci
+        run: npm install --no-audit --no-fund
 
       - name: TypeScript check
         run: npm run lint
+
+      - name: Firestore rules security lint
+        run: npx eslint firestore.rules
 
       - name: Production Vite + PWA build
         run: npm run build

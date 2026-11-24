@@ -24,5 +24,9 @@ export const DIRTY_DOZEN_CASES = [
   { name: 'Negative or oversized progressSeconds poisoning', path: '/users/u1/watchProgress/m1', actor: 'u1', expected: 'PERMISSION_DENIED' },
   { name: 'Cross-user settings preferences read/write', path: '/users/u2/settings/preferences', actor: 'u1', expected: 'PERMISSION_DENIED' },
   { name: 'Invalid videoQuality enum poisoning on settings', path: '/users/u1/settings/preferences', actor: 'u1', expected: 'PERMISSION_DENIED' },
+  { name: 'Ordinary user creating catalog movie in /movies', path: '/movies/movie-spoof-1', actor: 'u1', expected: 'PERMISSION_DENIED' },
+  { name: 'Ordinary user deleting catalog movie in /movies', path: '/movies/movie-obsidian-dawn', actor: 'u1', expected: 'PERMISSION_DENIED' },
+  { name: 'Oversized title or shadow field poisoning on /movies', path: '/movies/movie-obsidian-dawn', actor: 'admin', expected: 'PERMISSION_DENIED' },
+  { name: 'Forged createdAt timestamp on /movies create', path: '/movies/movie-test-1', actor: 'admin', expected: 'PERMISSION_DENIED' },
 ] as const;
 

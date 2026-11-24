@@ -429,9 +429,205 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CatalogMovie": {
+      "title": "CatalogMovie",
+      "description": "Persistent cross-domain movie or music release in the templesolosmovies.com catalog.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "genre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "ageRating": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "mediaKind": {
+          "type": "string",
+          "enum": ["video", "music"]
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "musicGenre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "year": {
+          "type": "number"
+        },
+        "duration": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "quality": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "director": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "uploader": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "synopsis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "imdbRating": {
+          "type": "number"
+        },
+        "posterUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "backdropUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "trailerUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "videoUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "fileSizeBytes": {
+          "type": "number"
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "downloads": {
+          "type": "number"
+        },
+        "featured": {
+          "type": "boolean"
+        },
+        "isSeeded": {
+          "type": "boolean"
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vaultOrigin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "cloudinaryUploaded": {
+          "type": "boolean"
+        },
+        "cloudinaryPublicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "posterPublicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "videoPublicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "publishedAtIso": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "genre",
+        "year",
+        "duration",
+        "quality",
+        "director",
+        "uploader",
+        "synopsis",
+        "posterUrl",
+        "videoUrl",
+        "fileName",
+        "fileSizeBytes",
+        "mimeType",
+        "downloads",
+        "featured",
+        "isSeeded",
+        "deleted",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
+    "/movies/{movieId}": {
+      "schema": { "$ref": "#/entities/CatalogMovie" },
+      "description": "Public non-PII catalog of uploaded and edited movies synced across all domains and container rebuilds."
+    },
     "/users/{userId}/public/profile": {
       "schema": { "$ref": "#/entities/PublicUserProfile" },
       "description": "Public display name and genre preference for a member."

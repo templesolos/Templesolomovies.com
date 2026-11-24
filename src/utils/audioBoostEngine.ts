@@ -67,6 +67,13 @@ export function subscribeAudioBoostSettings(
   };
 }
 
+const corsBlockedUrls = new Set<string>();
+
+export function markUrlCorsBlocked(url?: string | null): void {
+  if (!url || typeof url !== 'string') return;
+  corsBlockedUrls.add(url.trim());
+}
+
 /**
  * Checks whether a media URL can safely pass through Web Audio `createMediaElementSource`
  * without triggering silent cross-origin tainting or CORS load failures.
@@ -74,7 +81,7 @@ export function subscribeAudioBoostSettings(
 export function isCorsSafeMediaUrl(url?: string | null): boolean {
   if (!url || typeof url !== 'string') return false;
   const trimmed = url.trim();
-  if (!trimmed) return false;
+  if (!trimmed || corsBlockedUrls.has(trimmed)) return false;
   if (trimmed.startsWith('blob:') || trimmed.startsWith('data:')) return true;
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
 
@@ -98,6 +105,18 @@ export function isCorsSafeMediaUrl(url?: string | null): boolean {
       host.endsWith('.run.app') ||
       host.endsWith('.onrender.com') ||
       host.endsWith('.railway.app') ||
+      host.endsWith('.netlify.app') ||
+      host.endsWith('.vercel.app') ||
+      host === 'templesolosmovies.com' ||
+      host.endsWith('.templesolosmovies.com') ||
+      host === 'audio-ssl.itunes.apple.com' ||
+      host.endsWith('.mzstatic.com') ||
+      host === 'p.scdn.co' ||
+      host === 'archive.org' ||
+      host.endsWith('.archive.org') ||
+      host === 'firebasestorage.googleapis.com' ||
+      host === 'storage.googleapis.com' ||
+      host === 'commondatastorage.googleapis.com' ||
       host === 'localhost' ||
       host === '127.0.0.1'
     ) {
@@ -136,13 +155,65 @@ interface AttachedMediaGraph {
   bassFilter: BiquadFilterNode;
   trebleFilter: BiquadFilterNode;
   gainNode: GainNode;
+  softClipper: WaveShaperNode;
   compressor: DynamicsCompressorNode;
   analyser: AnalyserNode;
   freqBuffer: Uint8Array<ArrayBuffer>;
 }
 
+function buildSoftClipperCurve(samples = 2048): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(new ArrayBuffer(samples * Float32Array.BYTES_PER_ELEMENT));
+  // Linear below ~0.75 so normal volume is 100% transparent, gentle tanh saturation above to prevent speaker crackle at 4x boost
+  const drive = 1.35;
+  const norm = Math.tanh(drive);
+  for (let i = 0; i < samples; i += 1) {
+    const x = (i * 2) / (samples - 1) - 1;
+    curve[i] = Math.abs(x) < 0.45 ? x : Math.tanh(x * drive) / norm;
+  }
+  return curve;
+}
+
+export function computePerceptualGainFactor(volumePct: number): number {
+  const clamped = Math.min(200, Math.max(0, volumePct));
+  if (clamped <= 100) {
+    return clamped / 100;
+  }
+  // 100% -> 1.0x (0 dB), 150% -> ~2.35x (+7.4 dB), 200% -> 4.0x (+12 dB) real perceived extra loudness
+  const extraRatio = (clamped - 100) / 100;
+  return 1.0 + Math.pow(extraRatio, 1.15) * 3.0;
+}
+
+export function isElementWebAudioBoosted(el?: HTMLMediaElement | null): boolean {
+  return Boolean(el && elementGraphMap.has(el));
+}
+
 const elementGraphMap = new WeakMap<HTMLMediaElement, AttachedMediaGraph>();
 let sharedAudioContext: AudioContext | null = null;
+let desiredPlaybackActive = false;
+let audioLifecycleBound = false;
+
+function ensureAudioContextAwake(): void {
+  if (!desiredPlaybackActive) return;
+  if (sharedAudioContext && sharedAudioContext.state !== 'running' && sharedAudioContext.state !== 'closed') {
+    void sharedAudioContext.resume().catch(() => {});
+  }
+}
+
+function bindBackgroundAudioLifecycle(): void {
+  if (audioLifecycleBound || typeof window === 'undefined' || typeof document === 'undefined') return;
+  audioLifecycleBound = true;
+  document.addEventListener('visibilitychange', ensureAudioContextAwake);
+  window.addEventListener('pageshow', ensureAudioContextAwake);
+  window.addEventListener('focus', ensureAudioContextAwake);
+}
+
+export function setDesiredMediaPlayback(active: boolean): void {
+  desiredPlaybackActive = active;
+  if (active) {
+    bindBackgroundAudioLifecycle();
+    ensureAudioContextAwake();
+  }
+}
 
 function getSharedAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -155,6 +226,10 @@ function getSharedAudioContext(): AudioContext | null {
   if (!Ctx) return null;
   try {
     sharedAudioContext = new Ctx();
+    sharedAudioContext.addEventListener('statechange', () => {
+      ensureAudioContextAwake();
+    });
+    bindBackgroundAudioLifecycle();
     return sharedAudioContext;
   } catch {
     return null;
@@ -179,17 +254,22 @@ export function attachMediaBoostGraph(
 
       const trebleFilter = ctx.createBiquadFilter();
       trebleFilter.type = 'highshelf';
-      trebleFilter.frequency.value = 8200;
+      trebleFilter.frequency.value = 7800;
 
       const gainNode = ctx.createGain();
 
-      // Soft-knee limiter protects mobile speakers from harsh clipping at 200% boost
+      // Gentle soft-clipper shapes peaks above 0 dBFS so quiet & mid audio get real +12 dB lift without harsh clipping
+      const softClipper = ctx.createWaveShaper();
+      softClipper.curve = buildSoftClipperCurve();
+      softClipper.oversample = '2x';
+
+      // Fast brickwall peak ceiling only guards extreme peaks (-0.5 dBFS) without crushing overall volume
       const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -5;
-      compressor.knee.value = 14;
-      compressor.ratio.value = 10;
-      compressor.attack.value = 0.003;
-      compressor.release.value = 0.14;
+      compressor.threshold.value = -0.5;
+      compressor.knee.value = 1.5;
+      compressor.ratio.value = 20;
+      compressor.attack.value = 0.001;
+      compressor.release.value = 0.06;
 
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 64;
@@ -198,7 +278,8 @@ export function attachMediaBoostGraph(
       source.connect(bassFilter);
       bassFilter.connect(trebleFilter);
       trebleFilter.connect(gainNode);
-      gainNode.connect(compressor);
+      gainNode.connect(softClipper);
+      softClipper.connect(compressor);
       compressor.connect(analyser);
       analyser.connect(ctx.destination);
 
@@ -209,6 +290,7 @@ export function attachMediaBoostGraph(
         bassFilter,
         trebleFilter,
         gainNode,
+        softClipper,
         compressor,
         analyser,
         freqBuffer,
@@ -226,7 +308,7 @@ export function attachMediaBoostGraph(
 export function resumeAudioBoostContext(el?: HTMLMediaElement | null): void {
   const existing = el ? elementGraphMap.get(el) : undefined;
   const ctx = existing?.ctx || sharedAudioContext;
-  if (ctx && ctx.state === 'suspended') {
+  if (ctx && ctx.state !== 'running' && ctx.state !== 'closed') {
     void ctx.resume().catch(() => {});
   }
 }
@@ -256,17 +338,23 @@ export function applyAudioBoostToElement(
     // Ignore read-only volume errors
   }
 
-  const now = graph.ctx.currentTime;
-  const targetGain = clampedPct / 100; // 0.0 .. 2.0 (200%)
-  graph.gainNode.gain.setTargetAtTime(targetGain, now, 0.025);
-
+  const targetGain = computePerceptualGainFactor(clampedPct);
   const bassGainDb =
-    settings.beatMode === 'club' ? 8.0 : settings.beatMode === 'cool' ? 4.8 : 0;
+    settings.beatMode === 'club' ? 7.5 : settings.beatMode === 'cool' ? 4.5 : 0;
   const trebleGainDb =
-    settings.beatMode === 'club' ? 3.2 : settings.beatMode === 'cool' ? 2.0 : 0;
+    settings.beatMode === 'club' ? 3.5 : settings.beatMode === 'cool' ? 2.0 : 0;
 
-  graph.bassFilter.gain.setTargetAtTime(bassGainDb, now, 0.04);
-  graph.trebleFilter.gain.setTargetAtTime(trebleGainDb, now, 0.04);
+  if (graph.ctx.state !== 'running') {
+    graph.gainNode.gain.value = targetGain;
+    graph.bassFilter.gain.value = bassGainDb;
+    graph.trebleFilter.gain.value = trebleGainDb;
+    void graph.ctx.resume().catch(() => {});
+  } else {
+    const now = graph.ctx.currentTime;
+    graph.gainNode.gain.setTargetAtTime(targetGain, now, 0.015);
+    graph.bassFilter.gain.setTargetAtTime(bassGainDb, now, 0.03);
+    graph.trebleFilter.gain.setTargetAtTime(trebleGainDb, now, 0.03);
+  }
 }
 
 /**

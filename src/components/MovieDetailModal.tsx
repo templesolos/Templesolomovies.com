@@ -4,15 +4,19 @@ import {
   Bookmark,
   Captions,
   Check,
+  Copy,
   Download,
   Edit3,
   Film,
   History,
   ListVideo,
   Maximize2,
+  MessageCircle,
   MessageSquare,
+  Music2,
   PictureInPicture2,
   Play,
+  QrCode,
   RotateCcw,
   RotateCw,
   Share2,
@@ -23,13 +27,17 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import QRCode from 'qrcode';
+import { isAudioMediaFile, moviesToTempleMusicTracks } from '../constants/musicGenres';
 import { useLanguage } from '../contexts/LanguageContext';
+import { useMusicPlayer } from '../contexts/MusicPlayerContext';
 import {
   getOptimizedPosterUrl,
   getOptimizedVideoUrl,
   resolveApiUrl,
 } from '../services/cloudinary';
 import { resolveOfflineMovieUrl } from '../hooks/useDownloadManager';
+import { buildPublicShareUrl } from '../utils/appUpdater';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { SubmitReviewInput } from '../hooks/useMovieReviews';
 import type {
@@ -42,10 +50,24 @@ import type {
   VideoQualitySetting,
   WatchProgressEntry,
 } from '../types/cinema';
+import {
+  applyAudioBoostToElement,
+  attachMediaBoostGraph,
+  isCorsSafeMediaUrl,
+  loadAudioBoostSettings,
+  markUrlCorsBlocked,
+  needsAnonymousCorsAttribute,
+  resumeAudioBoostContext,
+  saveAudioBoostSettings,
+  subscribeAudioBoostSettings,
+  type AudioBoostSettings,
+  type BeatMode,
+} from '../utils/audioBoostEngine';
 import { formatFileSize, formatPlaybackTime } from '../utils/format';
 import { generateSubtitleVttUrl } from '../utils/movieMetadata';
 import { getYouTubeEmbedUrl } from '../utils/youtube';
 import { BecauseYouWatchedRow } from './BecauseYouWatchedRow';
+import { BeatVisualizerBars, CoolBeatVolumePanel } from './CoolBeatControls';
 import { MovieReviewsSection } from './MovieReviewsSection';
 
 interface MovieDetailModalProps {
@@ -82,6 +104,7 @@ interface MovieDetailModalProps {
   onDeleteReview: (movieId: string, targetUserId?: string) => Promise<void>;
   onRequireAuthForReview: () => void;
   onMoviePlayed?: (movieId: string) => void;
+  onShareMovie?: (movie: Movie) => Promise<void> | void;
   onShareSuccess?: (message: string) => void;
   onUpdate: (
     movieId: string,
@@ -104,6 +127,7 @@ const GENRES: MovieGenre[] = [
   'Nollywood',
   'Sci-Fi',
   'Music',
+  'Temple Music',
   'Drama',
   'Thriller',
   'Comedy',
@@ -184,11 +208,13 @@ export function MovieDetailModal({
   onDeleteReview,
   onRequireAuthForReview,
   onMoviePlayed,
+  onShareMovie,
   onShareSuccess,
   onUpdate,
   onDelete,
 }: MovieDetailModalProps) {
   const { t } = useLanguage();
+  const { playTrack, pauseMusic } = useMusicPlayer();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
@@ -196,6 +222,9 @@ export function MovieDetailModal({
   const [hoveredStar, setHoveredStar] = useState<number>(0);
   const [isSubmittingRating, setIsSubmittingRating] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [qrError, setQrError] = useState<string | null>(null);
 
   const [editTitle, setEditTitle] = useState('');
   const [editGenre, setEditGenre] = useState<MovieGenre>('Drama');
@@ -235,12 +264,16 @@ export function MovieDetailModal({
   const [readingProgress, setReadingProgress] = useState<number>(0);
   const [historyCleared, setHistoryCleared] = useState<boolean>(false);
   const [offlineBlobUrl, setOfflineBlobUrl] = useState<string | null>(null);
+  const [boostSettings, setBoostSettings] = useState<AudioBoostSettings>(() =>
+    loadAudioBoostSettings()
+  );
 
   const modalScrollRef = useRef<HTMLDivElement | null>(null);
   const stickyHeaderRef = useRef<HTMLDivElement | null>(null);
   const detailsSectionRef = useRef<HTMLDivElement | null>(null);
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const orientationLockedRef = useRef<boolean>(false);
   const hasRestoredInitialSeekRef = useRef(false);
   const historyClearedGuardRef = useRef(false);
@@ -264,21 +297,25 @@ export function MovieDetailModal({
     return idx >= 0 && idx + 1 < episodes.length ? episodes[idx + 1] : undefined;
   }, [activeEpisode, episodes]);
 
+  const getActiveMediaElement = useCallback((): HTMLMediaElement | null => {
+    return audioRef.current || videoRef.current;
+  }, []);
+
   const flushPlaybackProgress = useCallback(() => {
     if (isTrailerMode || historyClearedGuardRef.current) return;
-    const video = videoRef.current;
-    if (video && movie && Number.isFinite(video.duration) && video.duration > 0) {
+    const mediaEl = getActiveMediaElement();
+    if (mediaEl && movie && Number.isFinite(mediaEl.duration) && mediaEl.duration > 0) {
       if (!hasRestoredInitialSeekRef.current && savedProgress && savedProgress.progressSeconds > 0) {
         return;
       }
-      onSaveProgress?.(movie.id, video.currentTime, video.duration);
+      onSaveProgress?.(movie.id, mediaEl.currentTime, mediaEl.duration);
       return;
     }
     const latest = latestPlaybackRef.current;
     if (latest && latest.duration > 0) {
       onSaveProgress?.(latest.movieId, latest.time, latest.duration);
     }
-  }, [isTrailerMode, movie, onSaveProgress, savedProgress]);
+  }, [getActiveMediaElement, isTrailerMode, movie, onSaveProgress, savedProgress]);
 
   const handleClearReadHistory = useCallback(() => {
     if (!movie) return;
@@ -287,13 +324,13 @@ export function MovieDetailModal({
     lastSavedWallMsRef.current = Date.now();
     hasRestoredInitialSeekRef.current = false;
 
-    const video = videoRef.current;
-    if (video) {
-      if (!video.paused) {
-        video.pause();
+    const mediaEl = getActiveMediaElement();
+    if (mediaEl) {
+      if (!mediaEl.paused) {
+        mediaEl.pause();
       }
       try {
-        video.currentTime = 0;
+        mediaEl.currentTime = 0;
       } catch {
         // Ignore seek errors before metadata is ready
       }
@@ -399,22 +436,32 @@ export function MovieDetailModal({
 
   const handlePrimaryPlayClick = useCallback(
     async (fromTrailerSwitch = false) => {
+      pauseMusic();
       setHasStartedPlaying(true);
       setLandscapeNoticeDismissed(false);
 
-      if (isMobileOrTabletViewport() && isPortraitViewport()) {
+      const mediaEl = audioRef.current || videoRef.current;
+      if (mediaEl) {
+        resumeAudioBoostContext(mediaEl);
+      }
+
+      if (!audioRef.current && isMobileOrTabletViewport() && isPortraitViewport()) {
         void attemptLandscapePlayback(true);
       }
 
       if (fromTrailerSwitch) {
         window.setTimeout(() => {
-          void videoRef.current?.play().catch(() => {});
+          const target = audioRef.current || videoRef.current;
+          if (target) {
+            resumeAudioBoostContext(target);
+            void target.play().catch(() => {});
+          }
         }, 80);
-      } else {
-        void videoRef.current?.play().catch(() => {});
+      } else if (mediaEl) {
+        void mediaEl.play().catch(() => {});
       }
     },
-    [attemptLandscapePlayback]
+    [attemptLandscapePlayback, pauseMusic]
   );
 
   const onCloseRef = useRef(onClose);
@@ -441,6 +488,9 @@ export function MovieDetailModal({
     setHoveredStar(0);
     setIsSubmittingRating(false);
     setLinkCopied(false);
+    setQrOpen(false);
+    setQrDataUrl(null);
+    setQrError(null);
     setIsTrailerMode(initialTrailerMode);
     setNextEpisodeCountdown(null);
     setReportOpen(false);
@@ -490,7 +540,7 @@ export function MovieDetailModal({
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', updateReadingProgress);
     };
-  }, [movie?.id, reviews.length, episodes.length, isEditing, reportOpen, updateReadingProgress]);
+  }, [movie?.id, reviews.length, episodes.length, isEditing, reportOpen, qrOpen, updateReadingProgress]);
 
   // Track viewport orientation & fullscreen transitions; auto-unlock when leaving fullscreen
   useEffect(() => {
@@ -630,18 +680,158 @@ export function MovieDetailModal({
     };
   }, [movie?.id, isTrailerMode, activeEpisode?.id]);
 
+  useEffect(() => {
+    return subscribeAudioBoostSettings((next) => {
+      setBoostSettings(next);
+    });
+  }, []);
+
+  const movieDeepLinkUrl = useMemo(
+    () => (movie ? buildPublicShareUrl({ movie: movie.id }) : ''),
+    [movie?.id]
+  );
+
+  const smsShareMessage = useMemo(() => {
+    if (!movie || !movieDeepLinkUrl) return '';
+    return `Watch "${movie.title}" (${movie.year}) on Temple Cinema! Stream or download here: ${movieDeepLinkUrl}`;
+  }, [movie?.id, movie?.title, movie?.year, movieDeepLinkUrl]);
+
+  const smsShareHref = useMemo(() => {
+    if (!smsShareMessage) return '#';
+    const isAppleMobile =
+      typeof navigator !== 'undefined' &&
+      (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+    const separator = isAppleMobile ? '&' : '?';
+    return `sms:${separator}body=${encodeURIComponent(smsShareMessage)}`;
+  }, [smsShareMessage]);
+
+  useEffect(() => {
+    let active = true;
+    if (!qrOpen || !movieDeepLinkUrl) {
+      return;
+    }
+    setQrError(null);
+    void QRCode.toDataURL(movieDeepLinkUrl, {
+      width: 512,
+      margin: 3,
+      errorCorrectionLevel: 'M',
+      color: {
+        dark: '#09090B',
+        light: '#FFFFFF',
+      },
+    })
+      .then((dataUrl) => {
+        if (!active) return;
+        setQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (!active) return;
+        setQrError('Unable to generate QR code for this movie link.');
+      });
+    return () => {
+      active = false;
+    };
+  }, [qrOpen, movieDeepLinkUrl]);
+
+  const isOfflineLocalBlob = Boolean(movie && !activeEpisode && offlineBlobUrl);
+  const rawBaseVideoUrl = movie
+    ? isOfflineLocalBlob
+      ? offlineBlobUrl || movie.videoUrl
+      : activeEpisode?.videoUrl || movie.videoUrl
+    : '';
+  const isAudioTrack = Boolean(
+    movie &&
+      !activeEpisode &&
+      !isTrailerMode &&
+      isAudioMediaFile(
+        movie.mimeType,
+        movie.fileName,
+        isOfflineLocalBlob || !movie.videoUrl ? undefined : movie.videoUrl
+      )
+  );
+  const baseVideoUrl = !movie
+    ? ''
+    : isOfflineLocalBlob
+      ? rawBaseVideoUrl
+      : getOptimizedVideoUrl(rawBaseVideoUrl, videoQuality, isLowNetwork);
+  const youtubeEmbedUrl = movie ? getYouTubeEmbedUrl(movie.trailerUrl) : null;
+  const youtubeAutoplayEmbedUrl = movie
+    ? getYouTubeEmbedUrl(movie.trailerUrl, { autoplay: true })
+    : null;
+  const effectiveVideoUrl = !movie
+    ? ''
+    : isTrailerMode && !youtubeEmbedUrl
+      ? movie.trailerUrl || baseVideoUrl
+      : baseVideoUrl;
+
+  const [corsBlockedUrl, setCorsBlockedUrl] = useState<string | null>(null);
+  const allowCorsBoost = Boolean(
+    effectiveVideoUrl &&
+      corsBlockedUrl !== effectiveVideoUrl &&
+      isCorsSafeMediaUrl(effectiveVideoUrl)
+  );
+
+  useEffect(() => {
+    if (!movie || (isTrailerMode && Boolean(youtubeEmbedUrl))) return;
+    const mediaEl = isAudioTrack ? audioRef.current : videoRef.current;
+    if (!mediaEl) return;
+
+    if (allowCorsBoost) {
+      attachMediaBoostGraph(mediaEl, boostSettings);
+    } else {
+      applyAudioBoostToElement(mediaEl, boostSettings);
+    }
+  }, [movie?.id, effectiveVideoUrl, isAudioTrack, isTrailerMode, youtubeEmbedUrl, boostSettings, allowCorsBoost]);
+
+  const handleVolumeBoostChange = useCallback(
+    (volumePct: number) => {
+      const next: AudioBoostSettings = {
+        volumePct: Math.min(200, Math.max(0, Math.round(volumePct))),
+        beatMode: boostSettings.beatMode,
+      };
+      setBoostSettings(next);
+      saveAudioBoostSettings(next);
+      const mediaEl = getActiveMediaElement();
+      if (mediaEl) {
+        if (allowCorsBoost) {
+          attachMediaBoostGraph(mediaEl, next);
+          resumeAudioBoostContext(mediaEl);
+        } else {
+          applyAudioBoostToElement(mediaEl, next);
+        }
+      }
+    },
+    [allowCorsBoost, boostSettings.beatMode, getActiveMediaElement]
+  );
+
+  const handleBeatModeChange = useCallback(
+    (beatMode: BeatMode) => {
+      const next: AudioBoostSettings = {
+        volumePct: boostSettings.volumePct,
+        beatMode,
+      };
+      setBoostSettings(next);
+      saveAudioBoostSettings(next);
+      const mediaEl = getActiveMediaElement();
+      if (mediaEl) {
+        if (allowCorsBoost) {
+          attachMediaBoostGraph(mediaEl, next);
+          resumeAudioBoostContext(mediaEl);
+        } else {
+          applyAudioBoostToElement(mediaEl, next);
+        }
+      }
+    },
+    [allowCorsBoost, boostSettings.volumePct, getActiveMediaElement]
+  );
+
   if (!movie) return null;
 
-  const isOfflineLocalBlob = Boolean(!activeEpisode && offlineBlobUrl);
-  const rawBaseVideoUrl = isOfflineLocalBlob
-    ? offlineBlobUrl || movie.videoUrl
-    : activeEpisode?.videoUrl || movie.videoUrl;
-  const baseVideoUrl = isOfflineLocalBlob
-    ? rawBaseVideoUrl
-    : getOptimizedVideoUrl(rawBaseVideoUrl, videoQuality, isLowNetwork);
-  const youtubeEmbedUrl = getYouTubeEmbedUrl(movie.trailerUrl);
-  const youtubeAutoplayEmbedUrl = getYouTubeEmbedUrl(movie.trailerUrl, { autoplay: true });
-  const effectiveVideoUrl = isTrailerMode && !youtubeEmbedUrl ? movie.trailerUrl || baseVideoUrl : baseVideoUrl;
+  const corsAnonymousActive =
+    allowCorsBoost && needsAnonymousCorsAttribute(effectiveVideoUrl);
+  const activeBoostElement = isAudioTrack ? audioRef.current : videoRef.current;
+  const templeMusicTrackObj = isAudioTrack ? moviesToTempleMusicTracks([movie])[0] : undefined;
   const audioOptions = movie.audioLanguages?.length ? movie.audioLanguages : ['English', 'French', 'Spanish'];
   const subtitleOptions = movie.subtitleLanguages?.length
     ? movie.subtitleLanguages
@@ -849,11 +1039,170 @@ export function MovieDetailModal({
                 allowFullScreen
                 className="w-full aspect-video max-h-[420px] border-0 bg-black"
               />
+            ) : isAudioTrack ? (
+              <div className="relative overflow-hidden bg-gradient-to-br from-[#18140C] via-[#101014] to-[#09090B] px-5 py-7 sm:px-8 sm:py-9">
+                <div className="mx-auto flex max-w-2xl flex-col sm:flex-row items-center gap-5">
+                  <div
+                    className={`relative h-32 w-32 sm:h-36 sm:w-36 shrink-0 rounded-2xl border overflow-hidden shadow-xl transition-all duration-300 ${
+                      isPlaying && boostSettings.beatMode !== 'off'
+                        ? 'border-[#E6A93C] shadow-[0_0_28px_rgba(229,169,59,0.28)]'
+                        : 'border-[#27272A]'
+                    }`}
+                  >
+                    <img
+                      src={getOptimizedPosterUrl(movie.backdropUrl || movie.posterUrl, 480, isLowNetwork) || '/app-icon.jpg'}
+                      alt={`${movie.title} cover art`}
+                      className="h-full w-full object-cover"
+                    />
+                    <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between rounded-md bg-black/75 px-2 py-1">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[#E6A93C]">
+                        <Music2 className="h-3 w-3" aria-hidden="true" />
+                        <span>TEMPLE MUSIC</span>
+                      </span>
+                      <BeatVisualizerBars
+                        mediaElement={audioRef.current}
+                        isPlaying={isPlaying}
+                        beatMode={boostSettings.beatMode}
+                        barCount={5}
+                        heightClass="h-3"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex-1 min-w-0 w-full space-y-3 text-center sm:text-left">
+                    <div>
+                      <p className="font-mono text-[11px] uppercase tracking-wider text-[#E6A93C]">
+                        {movie.musicGenre || movie.genre || 'Temple Music'} · Full Song
+                      </p>
+                      <h3 className="font-display text-xl sm:text-2xl font-bold text-[#FAFAFA] truncate">
+                        {movie.title}
+                      </h3>
+                      <p className="text-sm text-[#A1A1AA] truncate">
+                        {movie.artist || movie.director || movie.uploader}
+                      </p>
+                    </div>
+
+                    <audio
+                      ref={audioRef}
+                      key={`${effectiveVideoUrl}-audio-${corsAnonymousActive ? 'cors' : 'plain'}`}
+                      src={effectiveVideoUrl}
+                      crossOrigin={corsAnonymousActive ? 'anonymous' : undefined}
+                      controls
+                      preload={isLowNetwork ? 'none' : 'metadata'}
+                      onLoadedMetadata={() => {
+                        const el = audioRef.current;
+                        if (!el) return;
+                        if (allowCorsBoost) {
+                          attachMediaBoostGraph(el, boostSettings);
+                        } else {
+                          applyAudioBoostToElement(el, boostSettings);
+                        }
+                        if (
+                          !hasRestoredInitialSeekRef.current &&
+                          savedProgress &&
+                          savedProgress.progressSeconds > 0
+                        ) {
+                          const safeDuration =
+                            Number.isFinite(el.duration) && el.duration > 0
+                              ? el.duration
+                              : savedProgress.durationSeconds;
+                          const target = Math.min(
+                            savedProgress.progressSeconds,
+                            Math.max(0, safeDuration - 0.5)
+                          );
+                          if (target > 0) {
+                            el.currentTime = target;
+                            setResumedFromSeconds(target);
+                          }
+                        }
+                        hasRestoredInitialSeekRef.current = true;
+                      }}
+                      onPlay={() => {
+                        pauseMusic();
+                        const el = audioRef.current;
+                        if (el) {
+                          if (allowCorsBoost) {
+                            attachMediaBoostGraph(el, boostSettings);
+                            resumeAudioBoostContext(el);
+                          } else {
+                            applyAudioBoostToElement(el, boostSettings);
+                          }
+                        }
+                        historyClearedGuardRef.current = false;
+                        setHistoryCleared(false);
+                        setIsPlaying(true);
+                        setHasStartedPlaying(true);
+                        onMoviePlayed?.(movie.id);
+                      }}
+                      onError={() => {
+                        if (corsAnonymousActive && effectiveVideoUrl) {
+                          markUrlCorsBlocked(effectiveVideoUrl);
+                          setCorsBlockedUrl(effectiveVideoUrl);
+                        }
+                      }}
+                      onTimeUpdate={() => {
+                        const el = audioRef.current;
+                        if (historyClearedGuardRef.current || !el || !Number.isFinite(el.duration) || el.duration <= 0) {
+                          return;
+                        }
+                        latestPlaybackRef.current = {
+                          movieId: movie.id,
+                          time: el.currentTime,
+                          duration: el.duration,
+                        };
+                        const now = Date.now();
+                        if (now - lastSavedWallMsRef.current >= 2000) {
+                          lastSavedWallMsRef.current = now;
+                          onSaveProgress?.(movie.id, el.currentTime, el.duration);
+                        }
+                      }}
+                      onPause={() => {
+                        setIsPlaying(false);
+                        const el = audioRef.current;
+                        if (historyClearedGuardRef.current || !el || !Number.isFinite(el.duration) || el.duration <= 0) {
+                          return;
+                        }
+                        latestPlaybackRef.current = {
+                          movieId: movie.id,
+                          time: el.currentTime,
+                          duration: el.duration,
+                        };
+                        lastSavedWallMsRef.current = Date.now();
+                        onSaveProgress?.(movie.id, el.currentTime, el.duration);
+                      }}
+                      onEnded={() => {
+                        setIsPlaying(false);
+                        latestPlaybackRef.current = null;
+                        setResumedFromSeconds(0);
+                        onClearProgress?.(movie.id);
+                      }}
+                      className="w-full"
+                    />
+
+                    {templeMusicTrackObj && (
+                      <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            audioRef.current?.pause();
+                            void playTrack(templeMusicTrackObj, [templeMusicTrackObj]);
+                          }}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-[#E6A93C]/50 bg-[#E6A93C]/15 px-3 py-1.5 text-xs font-semibold text-[#E6A93C] hover:bg-[#E6A93C]/25 cursor-pointer"
+                        >
+                          <Music2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Open in Mini Player</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
             ) : (
             <video
               ref={videoRef}
-              key={`${effectiveVideoUrl}-${isTrailerMode ? 'trailer' : 'full'}`}
+              key={`${effectiveVideoUrl}-${isTrailerMode ? 'trailer' : 'full'}-${corsAnonymousActive ? 'cors' : 'plain'}`}
               src={effectiveVideoUrl}
+              crossOrigin={corsAnonymousActive ? 'anonymous' : undefined}
               poster={getOptimizedPosterUrl(movie.backdropUrl || movie.posterUrl, 720, isLowNetwork)}
               controls
               playsInline
@@ -863,6 +1212,11 @@ export function MovieDetailModal({
               onLoadedMetadata={() => {
                 const video = videoRef.current;
                 if (!video) return;
+                if (allowCorsBoost) {
+                  attachMediaBoostGraph(video, boostSettings);
+                } else {
+                  applyAudioBoostToElement(video, boostSettings);
+                }
                 if (
                   !isTrailerMode &&
                   !activeEpisode &&
@@ -883,6 +1237,16 @@ export function MovieDetailModal({
                 hasRestoredInitialSeekRef.current = true;
               }}
               onPlay={() => {
+                pauseMusic();
+                const video = videoRef.current;
+                if (video) {
+                  if (allowCorsBoost) {
+                    attachMediaBoostGraph(video, boostSettings);
+                    resumeAudioBoostContext(video);
+                  } else {
+                    applyAudioBoostToElement(video, boostSettings);
+                  }
+                }
                 historyClearedGuardRef.current = false;
                 setHistoryCleared(false);
                 setIsPlaying(true);
@@ -944,6 +1308,12 @@ export function MovieDetailModal({
                 lastSavedWallMsRef.current = Date.now();
                 onSaveProgress?.(movie.id, video.currentTime, video.duration);
               }}
+              onError={() => {
+                if (corsAnonymousActive && effectiveVideoUrl) {
+                  markUrlCorsBlocked(effectiveVideoUrl);
+                  setCorsBlockedUrl(effectiveVideoUrl);
+                }
+              }}
               onEnded={() => {
                 setIsPlaying(false);
                 if (isTrailerMode) return;
@@ -969,7 +1339,7 @@ export function MovieDetailModal({
             )}
 
             {/* Primary Cinema Play Overlay (triggers playback + attempts landscape fullscreen on portrait mobile) */}
-            {!hasStartedPlaying && !isPlaying && !isTrailerMode && (
+            {!hasStartedPlaying && !isPlaying && !isTrailerMode && !isAudioTrack && (
               <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-t from-[#0A0A0C]/85 via-[#0A0A0C]/30 to-transparent px-4">
                 <button
                   type="button"
@@ -1084,6 +1454,11 @@ export function MovieDetailModal({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {isLowNetwork && (
+                <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-mono font-semibold text-emerald-300">
+                  Low Data · 360p
+                </span>
+              )}
               <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#0A0A0C] px-2.5 py-1.5 text-xs text-[#D4D4D8]">
                 <Volume2 className="h-3.5 w-3.5 text-[#E6A93C] shrink-0" aria-hidden="true" />
                 <span className="sr-only">Audio language</span>
@@ -1163,6 +1538,21 @@ export function MovieDetailModal({
             </div>
           </div>
 
+          {/* Extra Volume 200% Boost + Cool Beat Controls (Movies, Series & Temple Music) */}
+          {(!isTrailerMode || !youtubeEmbedUrl) && (
+            <div className="border-t border-[#27272A] bg-[#0B0B0E] px-4 py-2.5">
+              <CoolBeatVolumePanel
+                volumePct={boostSettings.volumePct}
+                beatMode={boostSettings.beatMode}
+                isPlaying={isPlaying}
+                mediaElement={activeBoostElement}
+                compact
+                onChangeVolume={handleVolumeBoostChange}
+                onChangeBeatMode={handleBeatModeChange}
+              />
+            </div>
+          )}
+
           {!isTrailerMode && resumedFromSeconds > 0 && (
             <div className="flex items-center justify-between gap-3 border-t border-[#27272A]/80 bg-[#111114] px-4 py-2 text-xs">
               <span className="font-mono tabular-nums text-[#E5A93B]">
@@ -1171,9 +1561,9 @@ export function MovieDetailModal({
               <button
                 type="button"
                 onClick={() => {
-                  const video = videoRef.current;
-                  if (video) {
-                    video.currentTime = 0;
+                  const mediaEl = getActiveMediaElement();
+                  if (mediaEl) {
+                    mediaEl.currentTime = 0;
                   }
                   latestPlaybackRef.current = null;
                   setResumedFromSeconds(0);
@@ -1613,7 +2003,13 @@ export function MovieDetailModal({
               <button
                 type="button"
                 onClick={async () => {
-                  const shareUrl = `${window.location.origin}/?movie=${encodeURIComponent(movie.id)}`;
+                  if (onShareMovie) {
+                    await onShareMovie(movie);
+                    setLinkCopied(true);
+                    window.setTimeout(() => setLinkCopied(false), 2500);
+                    return;
+                  }
+                  const shareUrl = buildPublicShareUrl({ movie: movie.id });
                   const copyToClipboard = async () => {
                     if (navigator.clipboard?.writeText) {
                       await navigator.clipboard.writeText(shareUrl);
@@ -1662,6 +2058,36 @@ export function MovieDetailModal({
                 )}
                 <span>{linkCopied ? t('linkCopied') : t('shareLink')}</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setQrOpen((prev) => !prev)}
+                aria-expanded={qrOpen}
+                aria-controls="movie-qr-share-panel"
+                className={`min-h-[44px] inline-flex items-center gap-2 rounded-lg border px-4 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
+                  qrOpen
+                    ? 'border-[#E5A93B] bg-[#E5A93B]/15 text-[#E5A93B]'
+                    : 'border-[#27272A] bg-[#18181B] text-[#FAFAFA] hover:bg-[#27272A]'
+                }`}
+              >
+                <QrCode className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
+                <span>{qrOpen ? t('hideQrCode') : t('generateQrCode')}</span>
+              </button>
+
+              <a
+                href={smsShareHref}
+                onClick={() => {
+                  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText && smsShareMessage) {
+                    void navigator.clipboard.writeText(smsShareMessage).catch(() => {});
+                  }
+                  onShareSuccess?.(`Opening SMS share with direct link for "${movie.title}".`);
+                }}
+                aria-label={`SMS Share ${movie.title}`}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-[#27272A] bg-[#18181B] px-4 py-2.5 text-sm font-medium text-[#FAFAFA] hover:border-[#E5A93B] hover:bg-[#27272A] transition-colors cursor-pointer"
+              >
+                <MessageCircle className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
+                <span>{t('smsShare')}</span>
+              </a>
 
               <button
                 type="button"
@@ -1750,6 +2176,106 @@ export function MovieDetailModal({
               </div>
             )}
           </div>
+
+          {/* Scannable QR Code Panel for Physical Venue Sharing */}
+          {qrOpen && (
+            <section
+              id="movie-qr-share-panel"
+              aria-label={`QR code for ${movie.title}`}
+              className="rounded-xl border border-[#E5A93B]/40 bg-[#0A0A0C] p-4 sm:p-5"
+            >
+              <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 sm:gap-5">
+                <div className="shrink-0 rounded-xl bg-white p-3 shadow-lg">
+                  {qrDataUrl ? (
+                    <img
+                      src={qrDataUrl}
+                      alt={`Scannable QR code for ${movie.title}`}
+                      className="h-44 w-44 sm:h-48 sm:w-48 block"
+                    />
+                  ) : (
+                    <div className="h-44 w-44 sm:h-48 sm:w-48 flex items-center justify-center text-center text-xs font-medium text-[#52525B] px-3">
+                      {qrError || 'Generating QR code...'}
+                    </div>
+                  )}
+                </div>
+
+                <div className="min-w-0 flex-1 w-full space-y-3 text-center sm:text-left">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-mono text-[10px] uppercase tracking-wider text-[#E5A93B]">
+                        Physical Venue &amp; Poster Scan
+                      </p>
+                      <h3 className="font-display text-base font-bold text-[#FAFAFA] truncate">
+                        {movie.title}
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setQrOpen(false)}
+                      aria-label="Close QR code panel"
+                      className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA] cursor-pointer shrink-0"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                    Fans at live screenings, pop-up cinemas, or events can scan this QR code with their phone camera to jump straight to this title.
+                  </p>
+
+                  <code className="block w-full truncate rounded-lg border border-[#27272A] bg-[#111114] px-3 py-2 font-mono text-[11px] text-[#D4D4D8] select-all">
+                    {movieDeepLinkUrl}
+                  </code>
+
+                  <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          if (navigator.clipboard?.writeText) {
+                            await navigator.clipboard.writeText(movieDeepLinkUrl);
+                          } else {
+                            const area = document.createElement('textarea');
+                            area.value = movieDeepLinkUrl;
+                            area.style.position = 'fixed';
+                            area.style.opacity = '0';
+                            document.body.appendChild(area);
+                            area.select();
+                            document.execCommand('copy');
+                            area.remove();
+                          }
+                          setLinkCopied(true);
+                          onShareSuccess?.(`Copied direct link for "${movie.title}" to clipboard.`);
+                          window.setTimeout(() => setLinkCopied(false), 2500);
+                        } catch {
+                          onShareSuccess?.(`Share link: ${movieDeepLinkUrl}`);
+                        }
+                      }}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#18181B] px-3.5 py-2 text-xs font-medium text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
+                    >
+                      {linkCopied ? (
+                        <Check className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />
+                      )}
+                      <span>{linkCopied ? t('linkCopied') : 'Copy Deep-Link'}</span>
+                    </button>
+
+                    {qrDataUrl && (
+                      <a
+                        href={qrDataUrl}
+                        download={`${movie.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || movie.id}-qr.png`}
+                        className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-2 text-xs font-semibold text-[#09090B] hover:bg-[#F0B84F]"
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Download QR (PNG)</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* Inline Report Broken Link Drawer */}
           {reportOpen && (

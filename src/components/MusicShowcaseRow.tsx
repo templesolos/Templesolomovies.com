@@ -1,13 +1,29 @@
-import { memo, useState, type FormEvent } from 'react';
-import { Disc3, ExternalLink, Music2, Pause, Play, Search } from 'lucide-react';
+import { memo, useMemo, useState, type FormEvent } from 'react';
+import { Disc3, Download, ExternalLink, Music2, Pause, Play, Search, Upload } from 'lucide-react';
 import {
   buildBoomplaySearchUrl,
   buildSpotifySearchUrl,
+  moviesToTempleMusicTracks,
   MUSIC_GENRES,
 } from '../constants/musicGenres';
 import { useMusicPlayer } from '../contexts/MusicPlayerContext';
+import type { Movie } from '../types/cinema';
 
-export const MusicShowcaseRow = memo(function MusicShowcaseRow() {
+interface MusicShowcaseRowProps {
+  movies?: Movie[];
+  onOpenMovie?: (movie: Movie) => void;
+  onDownloadMovie?: (movie: Movie) => void;
+  isAdmin?: boolean;
+  onOpenUpload?: () => void;
+}
+
+export const MusicShowcaseRow = memo(function MusicShowcaseRow({
+  movies = [],
+  onOpenMovie,
+  onDownloadMovie,
+  isAdmin = false,
+  onOpenUpload,
+}: MusicShowcaseRowProps) {
   const {
     tracks,
     currentTrack,
@@ -27,9 +43,29 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow() {
 
   const [draftQuery, setDraftQuery] = useState('');
 
+  const allUploadedTempleTracks = useMemo(
+    () => moviesToTempleMusicTracks(movies, ''),
+    [movies]
+  );
+
+  const filteredTempleTracks = useMemo(
+    () => moviesToTempleMusicTracks(movies, draftQuery),
+    [movies, draftQuery]
+  );
+
+  const movieById = useMemo(() => {
+    const map = new Map<string, Movie>();
+    for (const m of movies) map.set(m.id, m);
+    return map;
+  }, [movies]);
+
+  const isTempleMusicMode = selectedGenre === 'Temple Music';
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void searchTracks(draftQuery.trim(), selectedGenre);
+    if (!isTempleMusicMode) {
+      void searchTracks(draftQuery.trim(), selectedGenre);
+    }
   };
 
   const spotifyDirectSearchUrl = buildSpotifySearchUrl(draftQuery, selectedGenre);
@@ -47,41 +83,59 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow() {
           <div>
             <div className="flex items-center gap-2 text-xs font-medium text-[#E5A93B] mb-1">
               <Music2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Music Genres · Spotify &amp; Boomplay Search</span>
+              <span>
+                {isTempleMusicMode
+                  ? 'Temple Music · Uploaded Vault Tracks Only'
+                  : 'Music Genres · Temple Music, Spotify & Boomplay'}
+              </span>
             </div>
             <h2
               id="music-soundtracks-heading"
               className="font-display text-2xl font-bold tracking-tight text-[#FAFAFA]"
             >
-              Music Previews &amp; Spotify Player
+              {isTempleMusicMode ? 'Temple Music (Uploaded Only)' : 'Temple Music & Music Player'}
             </h2>
             <p className="text-xs text-[#A1A1AA] mt-1">
-              Pick a music genre or search any song/artist to play 30s previews, open Spotify &amp; Boomplay search, or stream full tracks with Spotify Premium.
+              {isTempleMusicMode
+                ? 'Search and listen to full songs uploaded to Temple Cinema (only your uploaded tracks appear here — works online and offline).'
+                : 'Select Temple Music to browse and listen only to songs you uploaded, or explore global genres & 200% Cool Beat playback.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {spotifyStatus.connected ? (
+            {isAdmin && onOpenUpload && (
               <button
                 type="button"
-                onClick={() => setExpanded(true)}
-                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                onClick={onOpenUpload}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-[#E5A93B]/50 bg-[#E5A93B]/15 px-4 py-2 text-xs font-bold text-[#E5A93B] hover:bg-[#E5A93B]/25 cursor-pointer"
               >
-                <span>
-                  {spotifyStatus.isPremium
-                    ? `Spotify Premium (${spotifyStatus.displayName || 'Connected'})`
-                    : `Spotify Free (${spotifyStatus.displayName || '30s Previews'})`}
-                </span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void connectSpotify()}
-                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
-              >
-                <span>Log in with Spotify</span>
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Upload Music</span>
               </button>
             )}
+
+            {!isTempleMusicMode &&
+              (spotifyStatus.connected ? (
+                <button
+                  type="button"
+                  onClick={() => setExpanded(true)}
+                  className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                >
+                  <span>
+                    {spotifyStatus.isPremium
+                      ? `Spotify Premium (${spotifyStatus.displayName || 'Connected'})`
+                      : `Spotify Free (${spotifyStatus.displayName || '30s Previews'})`}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void connectSpotify()}
+                  className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                >
+                  <span>Log in with Spotify</span>
+                </button>
+              ))}
           </div>
         </div>
 
@@ -98,9 +152,11 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow() {
                 value={draftQuery}
                 onChange={(e) => setDraftQuery(e.target.value)}
                 placeholder={
-                  selectedGenre !== 'All'
-                    ? `Search ${selectedGenre} songs or artists...`
-                    : 'Search songs, artists, soundtracks...'
+                  isTempleMusicMode
+                    ? 'Search uploaded Temple Music songs or artists...'
+                    : selectedGenre !== 'All'
+                      ? `Search ${selectedGenre} songs or artists...`
+                      : 'Search songs, artists, soundtracks...'
                 }
                 aria-label="Search music tracks"
                 className="w-full rounded-xl border border-[#27272A] bg-[#111114] py-2.5 pl-10 pr-3 text-base text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
@@ -114,26 +170,28 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow() {
             </button>
           </form>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <a
-              href={spotifyDirectSearchUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
-            >
-              <span>Search Spotify</span>
-              <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            </a>
-            <a
-              href={boomplayDirectSearchUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#E5A93B]/45 bg-[#E5A93B]/10 px-3.5 py-2 text-xs font-semibold text-[#E5A93B] hover:bg-[#E5A93B]/20 transition-colors whitespace-nowrap"
-            >
-              <span>Search Boomplay</span>
-              <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            </a>
-          </div>
+          {!isTempleMusicMode && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <a
+                href={spotifyDirectSearchUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors whitespace-nowrap"
+              >
+                <span>Search Spotify</span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              </a>
+              <a
+                href={boomplayDirectSearchUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#E5A93B]/45 bg-[#E5A93B]/10 px-3.5 py-2 text-xs font-semibold text-[#E5A93B] hover:bg-[#E5A93B]/20 transition-colors whitespace-nowrap"
+              >
+                <span>Search Boomplay</span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              </a>
+            </div>
+          )}
         </div>
 
         {/* Music Genres Filter Bar */}
@@ -144,6 +202,7 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow() {
         >
           {MUSIC_GENRES.map((genre) => {
             const active = selectedGenre === genre.id;
+            const isTempleTab = genre.id === 'Temple Music';
             return (
               <button
                 key={genre.id}
@@ -160,19 +219,147 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow() {
                 }`}
               >
                 <Disc3 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{genre.label}</span>
+                <span>
+                  {genre.label}
+                  {isTempleTab && allUploadedTempleTracks.length > 0
+                    ? ` (${allUploadedTempleTracks.length})`
+                    : ''}
+                </span>
               </button>
             );
           })}
         </div>
 
-        {noticeMessage && (
+        {noticeMessage && !isTempleMusicMode && (
           <p className="rounded-xl border border-[#E5A93B]/35 bg-[#E5A93B]/10 px-4 py-2.5 text-xs text-[#F5C563]">
             {noticeMessage}
           </p>
         )}
 
-        {trackError && tracks.length === 0 ? (
+        {/* Uploaded-Only Temple Music Grid */}
+        {isTempleMusicMode ? (
+          filteredTempleTracks.length === 0 ? (
+            <div className="rounded-2xl border border-[#27272A] bg-[#111114] p-7 text-center space-y-3">
+              <Music2 className="mx-auto h-9 w-9 text-[#E5A93B]/80" aria-hidden="true" />
+              <div className="space-y-1">
+                <p className="font-display text-base font-bold text-[#FAFAFA]">
+                  {allUploadedTempleTracks.length === 0
+                    ? 'No Temple Music uploaded yet'
+                    : `No uploaded songs match “${draftQuery.trim()}”`}
+                </p>
+                <p className="text-xs text-[#A1A1AA] max-w-md mx-auto">
+                  {allUploadedTempleTracks.length === 0
+                    ? 'Only songs uploaded directly to Temple Cinema appear inside Temple Music.'
+                    : 'Try searching by song title, artist name, or music style.'}
+                </p>
+              </div>
+              {draftQuery.trim() ? (
+                <button
+                  type="button"
+                  onClick={() => setDraftQuery('')}
+                  className="min-h-[42px] rounded-xl border border-[#27272A] bg-[#09090B] px-4 py-2 text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
+                >
+                  Show all uploaded songs ({allUploadedTempleTracks.length})
+                </button>
+              ) : isAdmin && onOpenUpload ? (
+                <button
+                  type="button"
+                  onClick={onOpenUpload}
+                  className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#E5A93B] px-5 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
+                >
+                  <Upload className="h-4 w-4" aria-hidden="true" />
+                  <span>Upload First Temple Music Track</span>
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              {filteredTempleTracks.map((track) => {
+                const active = currentTrack?.id === track.id;
+                const playingThis = active && isPlaying;
+                const sourceMovie = track.movieId ? movieById.get(track.movieId) : undefined;
+                return (
+                  <article
+                    key={track.id}
+                    className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
+                      active
+                        ? 'border-[#E5A93B] bg-[#14120D]'
+                        : 'border-[#27272A] bg-[#111114] hover:border-[#3F3F46]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={track.artworkUrl || '/app-icon.jpg'}
+                        alt={`${track.title} cover`}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-14 w-14 rounded-lg border border-[#27272A] object-cover shrink-0 bg-[#18181B]"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <h3 className="font-display text-sm font-semibold text-[#FAFAFA] truncate">
+                          {track.title}
+                        </h3>
+                        <p className="text-xs text-[#A1A1AA] truncate">{track.artist}</p>
+                        <p className="text-[11px] font-mono text-[#E5A93B] truncate mt-0.5">
+                          {track.genre || 'Temple Music'} · Full Song
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#27272A]/80">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (active) {
+                            void togglePlayPause();
+                          } else {
+                            void playTrack(track, filteredTempleTracks);
+                          }
+                        }}
+                        className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] whitespace-nowrap cursor-pointer"
+                      >
+                        {playingThis ? (
+                          <>
+                            <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                            <span>Pause</span>
+                          </>
+                        ) : (
+                          <>
+                            <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                            <span>Play Song</span>
+                          </>
+                        )}
+                      </button>
+
+                      {sourceMovie && onDownloadMovie && (
+                        <button
+                          type="button"
+                          onClick={() => onDownloadMovie(sourceMovie)}
+                          title={`Save ${track.title} for offline listening`}
+                          aria-label={`Save ${track.title} offline`}
+                          className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#E5A93B] cursor-pointer"
+                        >
+                          <Download className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      )}
+
+                      {sourceMovie && onOpenMovie && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenMovie(sourceMovie)}
+                          title={`Open ${track.title} details`}
+                          className="min-h-[44px] inline-flex items-center justify-center rounded-lg border border-[#27272A] bg-[#09090B] px-3 text-[11px] font-semibold text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#E5A93B] cursor-pointer"
+                        >
+                          Open
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )
+        ) : trackError && tracks.length === 0 ? (
           <div className="rounded-xl border border-[#27272A] bg-[#111114] p-6 text-center text-xs text-[#A1A1AA]">
             {trackError}
           </div>
@@ -287,3 +474,4 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow() {
     </section>
   );
 });
+

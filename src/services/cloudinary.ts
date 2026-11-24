@@ -1,3 +1,5 @@
+import { isLowDataModeActive } from '../utils/lowDataMode';
+
 export interface CloudinaryConfig {
   cloudName: string;
   uploadPreset: string;
@@ -146,14 +148,18 @@ export function isAudioUploadFile(file: File): boolean {
   return mime.startsWith('audio/') || ALLOWED_AUDIO_MIME.has(mime) || ALLOWED_AUDIO_EXT.test(file.name || '');
 }
 
-export function resolveApiUrl(apiPath: string): string {
-  if (/^https?:\/\//i.test(apiPath)) return apiPath;
-  const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
-  const envBase = String(
+export function getApiBaseUrl(): string {
+  return String(
     (import.meta.env as Record<string, string | undefined> | undefined)?.VITE_API_BASE_URL || ''
   )
     .trim()
     .replace(/\/+$/, '');
+}
+
+export function resolveApiUrl(apiPath: string): string {
+  if (/^https?:\/\//i.test(apiPath)) return apiPath;
+  const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
+  const envBase = getApiBaseUrl();
   return envBase ? `${envBase}${normalizedPath}` : normalizedPath;
 }
 
@@ -813,10 +819,7 @@ export async function uploadToCloudinaryUnsigned(
 }
 
 function isDeviceSaveDataPreferred(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const conn = (navigator as Navigator & { connection?: NetworkConnHint }).connection;
-  const eff = conn?.effectiveType || '';
-  return Boolean(conn?.saveData) || eff === '2g' || eff === 'slow-2g' || eff === '3g';
+  return isLowDataModeActive();
 }
 
 export function getOptimizedPosterUrl(url: string, width = 540, forceDataSaver = false): string {
@@ -824,7 +827,8 @@ export function getOptimizedPosterUrl(url: string, width = 540, forceDataSaver =
     return url;
   }
   const lowData = forceDataSaver || isDeviceSaveDataPreferred();
-  const targetWidth = lowData ? Math.min(width, 360) : width;
+  const maxWidth = width >= 720 ? 480 : 280;
+  const targetWidth = lowData ? Math.min(width, maxWidth) : width;
   const qualityParam = lowData ? 'q_auto:low' : 'q_auto:good';
   return url.replace('/upload/', `/upload/f_auto,${qualityParam},w_${targetWidth},c_limit/`);
 }

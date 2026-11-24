@@ -19,6 +19,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import {
   clearCloudinaryResumeState,
+  CLOUDINARY_FREE_VIDEO_LIMIT_BYTES,
   CloudinaryStorageRejectedError,
   CloudinaryUploadPausedError,
   compressPosterIfNeeded,
@@ -537,8 +538,13 @@ export function UploadMovieModal({
 
   const startMovieUpload = async (overrideVideo?: File, overrideQuality?: MovieQuality) => {
     const activeVideo = overrideVideo || videoFile;
+    const isMusicMode = uploadMediaKind === 'music';
     if (!activeVideo) {
-      setError('Please choose a video file to upload.');
+      setError(
+        isMusicMode
+          ? 'Please choose a song or music video file (MP3, M4A, WAV, FLAC, OGG, or MP4).'
+          : 'Please choose a video file to upload.'
+      );
       return;
     }
     const videoValidationErr = validateSelectedVideoFile(activeVideo);
@@ -547,7 +553,7 @@ export function UploadMovieModal({
       return;
     }
     if (!title.trim()) {
-      setError('Please enter a movie title.');
+      setError(isMusicMode ? 'Please enter a song title.' : 'Please enter a movie title.');
       return;
     }
     if (trailerUrl.trim() && !/^https?:\/\//i.test(trailerUrl.trim())) {
@@ -630,6 +636,12 @@ export function UploadMovieModal({
       }
 
       if (err instanceof StaticHostUploadError) {
+        if (activeVideo.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES) {
+          setError(
+            'Files over 100 MB automatically require Temple Vault Server, which is unavailable on this static host without VITE_API_BASE_URL. Use "Compress Movie (Fit < 95 MB)" below or set VITE_API_BASE_URL.'
+          );
+          return;
+        }
         const cloudCfg = getCloudinaryConfig();
         if (cloudCfg.isConfigured) {
           try {
@@ -927,6 +939,16 @@ export function UploadMovieModal({
                 </>
               )}
             </div>
+
+            {videoFile && videoFile.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES && (
+              <div className="mt-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-100">
+                Over 100 MB detected (<strong>{formatFileSize(videoFile.size)}</strong>) — routed to <strong>Temple Vault Server</strong> (up to 2 GB, pause &amp; resume anytime) and synced across all domains via Cloud Firestore.
+              </div>
+            )}
+
+            <p className="mt-2 text-[11px] text-[#71717A]">
+              All published titles sync in real time across every domain via Cloud Firestore. Files under 100 MB with Cloudinary stay permanently hosted across rebuilds; files up to 2 GB use Temple Vault Server (mount persistent disk on <code className="text-[#A1A1AA]">./storage</code> or <code className="text-[#A1A1AA]">VAULT_STORAGE_DIR</code>).
+            </p>
 
             {videoFile && isAudioSelected ? (
               <div className="mt-3 rounded-xl border border-emerald-500/35 bg-[#09090B] px-3.5 py-2.5 flex items-center gap-3">

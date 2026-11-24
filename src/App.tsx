@@ -49,7 +49,18 @@ import {
   resolveStaticPosterAsset,
   STATIC_SHOWCASE_MOVIES,
 } from './data/staticShowcaseCatalog';
+import {
+  resolveMovieMediaWithVaultOrigin,
+  useFirestoreMovies,
+} from './hooks/useFirestoreMovies';
 import { resolveApiUrl } from './services/cloudinary';
+import { isLowDataModeActive, useLowDataMode } from './utils/lowDataMode';
+import { loadPowerModeSettings } from './utils/powerMode';
+import {
+  buildPublicShareUrl,
+  checkForAppUpdate,
+  CURRENT_APP_BUILD_ID,
+} from './utils/appUpdater';
 import { Header, type AppMainView } from './components/Header';
 import { HeroSpotlight } from './components/HeroSpotlight';
 import { CategoryChipsBar, filterMoviesByCategory } from './components/CategoryChipsBar';
@@ -215,38 +226,10 @@ function mergeMoviesWithLocalPersistence(baseMovies: Movie[]): Movie[] {
   return combined;
 }
 
-interface NetworkInformationLike {
-  saveData?: boolean;
-  effectiveType?: string;
-  addEventListener?: (type: 'change', listener: () => void) => void;
-  removeEventListener?: (type: 'change', listener: () => void) => void;
-}
-
-function getNetworkConnection(): NetworkInformationLike | undefined {
-  if (typeof navigator === 'undefined') return undefined;
-  return (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
-}
-
-function detectLowNetwork(): boolean {
-  const conn = getNetworkConnection();
-  if (!conn) return false;
-  if (conn.saveData) return true;
-  return conn.effectiveType === '2g' || conn.effectiveType === 'slow-2g';
-}
+const FIRESTORE_MIGRATED_KEY = 'tsm_migrated_to_firestore_v1';
 
 function normalizeMovieWithApiBase(movie: Movie): Movie {
-  const posterUrl = movie.posterUrl.startsWith('/storage/')
-    ? resolveApiUrl(movie.posterUrl)
-    : movie.posterUrl;
-  const backdropUrl =
-    movie.backdropUrl && movie.backdropUrl.startsWith('/storage/')
-      ? resolveApiUrl(movie.backdropUrl)
-      : movie.backdropUrl;
-  const videoUrl =
-    movie.videoUrl && movie.videoUrl.startsWith('/storage/')
-      ? resolveApiUrl(movie.videoUrl)
-      : movie.videoUrl;
-  return { ...movie, posterUrl, backdropUrl, videoUrl };
+  return resolveMovieMediaWithVaultOrigin(movie);
 }
 
 function normalizeMoviesForStaticHost(list: Movie[]): Movie[] {
@@ -442,6 +425,17 @@ export default function App() {
     tryDispatchDailyNotification,
   } = useAppSettings(user?.uid, authReady, language, setLanguage);
 
+  const {
+    firestoreMovies,
+    firestoreDeletedIds,
+    firestoreLoaded,
+    upsertFirestoreMovie,
+    patchFirestoreMovie,
+    markFirestoreMovieDeleted,
+  } = useFirestoreMovies();
+
+  const latestApiMoviesRef = useRef<Movie[] | null>(null);
+
   const [movies, setMovies] = useState<Movie[]>(() => loadCachedMovies());
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
@@ -471,6 +465,7 @@ export default function App() {
 
   const [selectedMovie, setSelectedMovie] = useState<Movie | null>(null);
   const [selectedMovieInitialTrailer, setSelectedMovieInitialTrailer] = useState(false);
+  const handledDeepLinkIdRef = useRef<string | null>(null);
   const [downloadPickerMovie, setDownloadPickerMovie] = useState<Movie | null>(null);
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
   const [isStatsOpen, setIsStatsOpen] = useState(false);
@@ -493,8 +488,14 @@ export default function App() {
   const [isOffline, setIsOffline] = useState(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
-  const [isLowNetwork, setIsLowNetwork] = useState<boolean>(() => detectLowNetwork());
-  const { setBusyActivity } = usePWAInstall();
+  const {
+    preference: lowDataPreference,
+    isLowDataActive,
+    connectionLabel,
+    setPreference: setLowDataPreference,
+  } = useLowDataMode();
+  const isLowNetwork = isLowDataActive;
+  const { setBusyActivity, isMicBusy } = usePWAInstall();
   const { pauseMusic, currentTrack, isMiniDismissed } = useMusicPlayer();
 
   useEffect(() => {
@@ -504,6 +505,13 @@ export default function App() {
       pauseMusic();
     }
   }, [selectedMovie, isWatchPartyOpen, setBusyActivity, pauseMusic]);
+
+  useEffect(() => {
+    if (isMicBusy) {
+      setNotice(null);
+      pauseMusic();
+    }
+  }, [isMicBusy, pauseMusic]);
 
   useEffect(() => {
     setBusyActivity('upload', Boolean(isUploadOpen || isAdminPanelOpen));
@@ -529,17 +537,13 @@ export default function App() {
     const goOnline = () => setIsOffline(false);
     const goOffline = () => setIsOffline(true);
     const onMapsQuotaExceeded = () => setMapsQuotaExceeded(true);
-    const onConnChange = () => setIsLowNetwork(detectLowNetwork());
-    const conn = getNetworkConnection();
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
     window.addEventListener('gmp-quota-exceeded', onMapsQuotaExceeded);
-    conn?.addEventListener?.('change', onConnChange);
     return () => {
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
       window.removeEventListener('gmp-quota-exceeded', onMapsQuotaExceeded);
-      conn?.removeEventListener?.('change', onConnChange);
     };
   }, []);
 
@@ -634,6 +638,166 @@ export default function App() {
     }
   }, [isAdmin, collectionView, isUploadOpen]);
 
+  const buildCombinedCatalog = useCallback(
+    (baseMovies: Movie[], fallbackToStatic = true): Movie[] => {
+      const customMovies = loadCustomMovies();
+      const edits = loadCustomEdits();
+      const localDeleted = loadDeletedMovieIds();
+      const firestoreById = new Map(firestoreMovies.map((m) => [m.id, m]));
+      const baseById = new Map(baseMovies.map((m) => [m.id, m]));
+      const seen = new Set<string>();
+      const combined: Movie[] = [];
+
+      const isDeletedId = (id: string) =>
+        firestoreDeletedIds.has(id) || localDeleted.has(id);
+
+      const pushNormalized = (raw: Movie) => {
+        if (!raw || !raw.id || isDeletedId(raw.id) || seen.has(raw.id)) return;
+        seen.add(raw.id);
+        const fsOverride = firestoreById.get(raw.id);
+        const baseMatch = baseById.get(raw.id);
+        let merged = raw;
+        if (fsOverride) {
+          merged = {
+            ...raw,
+            ...fsOverride,
+            downloads: Math.max(fsOverride.downloads || 0, baseMatch?.downloads || 0),
+            videoUrl: fsOverride.videoUrl || baseMatch?.videoUrl || raw.videoUrl,
+            posterUrl: fsOverride.posterUrl || baseMatch?.posterUrl || raw.posterUrl,
+          };
+        }
+        const patch = edits[raw.id];
+        combined.push(
+          resolveMovieMediaWithVaultOrigin(
+            enrichMovie(patch ? { ...merged, ...patch } : merged)
+          )
+        );
+      };
+
+      // Priority 1: Firestore custom uploads (newest-first) synced across all domains
+      for (const m of firestoreMovies) {
+        if (!m.isSeeded) pushNormalized(m);
+      }
+      // Priority 2: Legacy localStorage custom uploads (not yet migrated)
+      for (const m of customMovies) {
+        pushNormalized(m);
+      }
+      // Priority 3: Backend API / static base catalog (with Firestore overrides applied)
+      for (const m of baseMovies) {
+        pushNormalized(m);
+      }
+      // Priority 4: Remaining Firestore seeded docs if baseMovies lacked them
+      for (const m of firestoreMovies) {
+        pushNormalized(m);
+      }
+      // Priority 5: Bundled showcase catalog fallback when offline/static
+      if (fallbackToStatic) {
+        for (const m of STATIC_SHOWCASE_MOVIES) {
+          pushNormalized(m);
+        }
+      }
+
+      return combined;
+    },
+    [firestoreMovies, firestoreDeletedIds]
+  );
+
+  const buildCombinedCatalogRef = useRef(buildCombinedCatalog);
+  buildCombinedCatalogRef.current = buildCombinedCatalog;
+
+  // Recompute catalog live whenever Firestore catalog updates across any domain
+  useEffect(() => {
+    const base =
+      latestApiMoviesRef.current && latestApiMoviesRef.current.length > 0
+        ? latestApiMoviesRef.current
+        : normalizeMoviesForStaticHost(STATIC_SHOWCASE_MOVIES);
+    const next = buildCombinedCatalog(base, true);
+    if (next.length > 0 || firestoreLoaded) {
+      setMovies(next);
+      saveCachedMovies(next);
+      if (firestoreLoaded) {
+        setIsLoading(false);
+      }
+    }
+  }, [buildCombinedCatalog, firestoreLoaded]);
+
+  // One-time migration: push any legacy browser-only custom uploads/edits/deletes to Firestore
+  const migrationInFlightRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || !isAdmin || !firestoreLoaded || migrationInFlightRef.current) return;
+    try {
+      if (window.localStorage.getItem(FIRESTORE_MIGRATED_KEY) === '1') return;
+    } catch {
+      // Proceed cleanly
+    }
+
+    const legacyCustom = loadCustomMovies();
+    const legacyEdits = loadCustomEdits();
+    const legacyDeleted = loadDeletedMovieIds();
+    if (
+      legacyCustom.length === 0 &&
+      Object.keys(legacyEdits).length === 0 &&
+      legacyDeleted.size === 0
+    ) {
+      try {
+        window.localStorage.setItem(FIRESTORE_MIGRATED_KEY, '1');
+      } catch {
+        // Ignore storage errors
+      }
+      return;
+    }
+
+    migrationInFlightRef.current = true;
+    void (async () => {
+      try {
+        const fsIds = new Set(firestoreMovies.map((m) => m.id));
+        for (const customMovie of legacyCustom) {
+          if (legacyDeleted.has(customMovie.id) || firestoreDeletedIds.has(customMovie.id)) {
+            continue;
+          }
+          if (!fsIds.has(customMovie.id)) {
+            await upsertFirestoreMovie(normalizeMovieWithApiBase(enrichMovie(customMovie)));
+          }
+        }
+        for (const [movieId, patch] of Object.entries(legacyEdits)) {
+          if (legacyDeleted.has(movieId) || firestoreDeletedIds.has(movieId)) continue;
+          const target =
+            firestoreMovies.find((m) => m.id === movieId) ||
+            latestApiMoviesRef.current?.find((m) => m.id === movieId) ||
+            STATIC_SHOWCASE_MOVIES.find((m) => m.id === movieId);
+          if (target) {
+            await patchFirestoreMovie(movieId, patch, target);
+          }
+        }
+        for (const delId of legacyDeleted) {
+          if (firestoreDeletedIds.has(delId)) continue;
+          const seededMatch = STATIC_SHOWCASE_MOVIES.find((m) => m.id === delId);
+          if (seededMatch) {
+            await markFirestoreMovieDeleted(seededMatch);
+          }
+        }
+        try {
+          window.localStorage.setItem(FIRESTORE_MIGRATED_KEY, '1');
+        } catch {
+          // Ignore storage errors
+        }
+      } catch (err) {
+        console.warn('[Firestore Migration] Deferred legacy sync retry:', err);
+      } finally {
+        migrationInFlightRef.current = false;
+      }
+    })();
+  }, [
+    authReady,
+    isAdmin,
+    firestoreLoaded,
+    firestoreMovies,
+    firestoreDeletedIds,
+    upsertFirestoreMovie,
+    patchFirestoreMovie,
+    markFirestoreMovieDeleted,
+  ]);
+
   useEffect(() => {
     let active = true;
     let retryTimer: number | null = null;
@@ -641,11 +805,10 @@ export default function App() {
 
     const applyOfflineFallback = () => {
       if (!active) return;
-      setMovies((prev) => {
-        const base =
-          prev.length > 0 ? normalizeMoviesForStaticHost(prev) : STATIC_SHOWCASE_MOVIES;
-        return mergeMoviesWithLocalPersistence(base);
-      });
+      const staticBase = normalizeMoviesForStaticHost(STATIC_SHOWCASE_MOVIES);
+      const merged = buildCombinedCatalogRef.current(staticBase, true);
+      setMovies(merged);
+      saveCachedMovies(merged);
       setIsLoading(false);
     };
 
@@ -659,7 +822,10 @@ export default function App() {
       const timeoutMs = loadCachedMovies().length > 0 ? 5000 : 7000;
       const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const res = await fetch(resolveApiUrl('/api/movies'), { signal: controller.signal });
+        const res = await fetch(resolveApiUrl('/api/movies'), {
+          signal: controller.signal,
+          cache: 'no-store',
+        });
         const contentType = (res.headers.get('content-type') || '').toLowerCase();
         if (res.status === 404 || !contentType.includes('application/json')) {
           applyOfflineFallback();
@@ -670,9 +836,11 @@ export default function App() {
         }
         const data = (await res.json()) as { movies?: Movie[] };
         if (active && Array.isArray(data.movies)) {
-          const merged = mergeMoviesWithLocalPersistence(
-            data.movies.map((m) => normalizeMovieWithApiBase(enrichMovie(m)))
+          const normalizedBase = data.movies.map((m) =>
+            normalizeMovieWithApiBase(enrichMovie(m))
           );
+          latestApiMoviesRef.current = normalizedBase;
+          const merged = buildCombinedCatalogRef.current(normalizedBase, true);
           setMovies(merged);
           saveCachedMovies(merged);
           const sharedId = new URLSearchParams(window.location.search).get('movie');
@@ -712,9 +880,12 @@ export default function App() {
     // Warm up top interactive views during browser idle time on fast connections
     let idleHandle: number | null = null;
     let fallbackTimer: number | null = null;
+    const powerPrefs = loadPowerModeSettings();
+    const skipIdlePrefetch =
+      isLowDataModeActive() || (powerPrefs.profile === 'eco' && powerPrefs.pauseBackgroundCarousel);
     if (
       typeof window !== 'undefined' &&
-      !detectLowNetwork() &&
+      !skipIdlePrefetch &&
       (typeof navigator === 'undefined' || navigator.onLine !== false)
     ) {
       const prefetchCoreViews = () => {
@@ -925,7 +1096,11 @@ export default function App() {
         try {
           const data = JSON.parse(event.data) as ServerWsEvent;
           if (data.type === 'ws:init') {
-            const merged = mergeMoviesWithLocalPersistence(data.movies.map(enrichMovie));
+            const normalizedBase = data.movies.map((m) =>
+              normalizeMovieWithApiBase(enrichMovie(m))
+            );
+            latestApiMoviesRef.current = normalizedBase;
+            const merged = buildCombinedCatalogRef.current(normalizedBase, true);
             setMovies((prev) => {
               if (
                 prev.length === merged.length &&
@@ -939,8 +1114,17 @@ export default function App() {
             setMessages(data.messages);
             setOnlineUsers(data.onlineUsers);
             setIsLoading(false);
+          } else if (data.type === 'server:version') {
+            if (
+              !import.meta.env.DEV &&
+              data.version &&
+              data.version !== 'dev' &&
+              data.version !== CURRENT_APP_BUILD_ID
+            ) {
+              void checkForAppUpdate({ forceReloadIfChanged: true });
+            }
           } else if (data.type === 'movie:created') {
-            const enrichedMovie = enrichMovie(data.movie);
+            const enrichedMovie = normalizeMovieWithApiBase(enrichMovie(data.movie));
             setMovies((prev) => {
               if (prev.some((m) => m.id === enrichedMovie.id)) return prev;
               const next = [enrichedMovie, ...prev];
@@ -1044,25 +1228,32 @@ export default function App() {
       };
     };
 
-    const handleOnlineReconnect = () => {
+    const handleImmediateReconnect = () => {
       if (unmounted) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       consecutiveFailures = 0;
       if (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED) {
+        if (reconnectTimerRef.current) {
+          window.clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = null;
+        }
         connect();
       }
     };
 
-    const startTimer = window.setTimeout(() => {
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-        connect();
-      }
-    }, 350);
-    window.addEventListener('online', handleOnlineReconnect);
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      connect();
+    }
+    window.addEventListener('online', handleImmediateReconnect);
+    window.addEventListener('pageshow', handleImmediateReconnect);
+    document.addEventListener('visibilitychange', handleImmediateReconnect);
 
     return () => {
       unmounted = true;
-      window.clearTimeout(startTimer);
-      window.removeEventListener('online', handleOnlineReconnect);
+      window.removeEventListener('online', handleImmediateReconnect);
+      window.removeEventListener('pageshow', handleImmediateReconnect);
+      document.removeEventListener('visibilitychange', handleImmediateReconnect);
       if (reconnectTimerRef.current) {
         window.clearTimeout(reconnectTimerRef.current);
       }
@@ -1334,9 +1525,48 @@ export default function App() {
     [activeUserId, sendWs]
   );
 
+  // Open intended movie modal directly when arriving via ?movie=<id> across online, offline, or cached loads
+  useEffect(() => {
+    if (movies.length === 0) return;
+    const sharedId = new URLSearchParams(window.location.search).get('movie');
+    if (!sharedId || handledDeepLinkIdRef.current === sharedId) return;
+    const match = movies.find((m) => m.id === sharedId);
+    if (match) {
+      handledDeepLinkIdRef.current = sharedId;
+      setSelectedMovieInitialTrailer(false);
+      setSelectedMovie(match);
+    }
+  }, [movies]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const sharedId = new URLSearchParams(window.location.search).get('movie');
+      if (!sharedId) {
+        handledDeepLinkIdRef.current = null;
+        setSelectedMovie(null);
+        setSelectedMovieInitialTrailer(false);
+        return;
+      }
+      const match = movies.find((m) => m.id === sharedId);
+      if (match) {
+        handledDeepLinkIdRef.current = sharedId;
+        setSelectedMovieInitialTrailer(false);
+        setSelectedMovie(match);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [movies]);
+
   const handleOpenMovie = useCallback((movie: Movie, trailerMode = false) => {
+    handledDeepLinkIdRef.current = movie.id;
     setSelectedMovieInitialTrailer(trailerMode);
     setSelectedMovie(movie);
+    if (typeof window !== 'undefined') {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('movie', movie.id);
+      window.history.replaceState({}, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
+    }
   }, []);
 
   const handleOpenMovieDirect = useCallback(
@@ -1477,46 +1707,67 @@ export default function App() {
       showNotice('Only the administrator can edit movie details.');
       return;
     }
+    const existingMovie = movies.find((m) => m.id === movieId);
     const customList = loadCustomMovies();
     if (customList.some((m) => m.id === movieId)) {
       const nextCustom = customList.map((m) =>
         m.id === movieId ? enrichMovie({ ...m, ...updates }) : m
       );
       saveCustomMovies(nextCustom);
-      setMovies((prev) => {
-        const next = prev.map((m) => (m.id === movieId ? enrichMovie({ ...m, ...updates }) : m));
-        saveCachedMovies(next);
-        return next;
-      });
-      setSelectedMovie((prev) =>
-        prev && prev.id === movieId ? enrichMovie({ ...prev, ...updates }) : prev
-      );
-      showNotice('Movie details updated.');
-      return;
+    } else {
+      const edits = loadCustomEdits();
+      edits[movieId] = { ...(edits[movieId] || {}), ...updates };
+      saveCustomEdits(edits);
     }
 
-    const token = await getIdToken();
-    const res = await fetch(resolveApiUrl(`/api/movies/${encodeURIComponent(movieId)}`), {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify(updates),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { movie: Movie };
-      const enriched = enrichMovie(data.movie);
-      setMovies((prev) => {
-        const next = prev.map((m) => (m.id === movieId ? enriched : m));
-        saveCachedMovies(next);
-        return next;
-      });
-      setSelectedMovie(enriched);
-      showNotice('Movie details updated.');
-    } else {
-      showNotice('Only the administrator can update movie details.');
+    let backendUpdatedMovie: Movie | null = null;
+    try {
+      const token = await getIdToken();
+      if (token) {
+        const res = await fetch(resolveApiUrl(`/api/movies/${encodeURIComponent(movieId)}`), {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(updates),
+        });
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && contentType.includes('application/json')) {
+          const data = (await res.json()) as { movie?: Movie };
+          if (data.movie) {
+            backendUpdatedMovie = normalizeMovieWithApiBase(enrichMovie(data.movie));
+          }
+        }
+      }
+    } catch {
+      // Static host or offline — Firestore persists across all domains
     }
+
+    try {
+      await patchFirestoreMovie(movieId, updates, backendUpdatedMovie || existingMovie);
+    } catch {
+      // Handled by Firestore error notice fallback
+    }
+
+    const updatedRecord =
+      backendUpdatedMovie ||
+      (existingMovie ? normalizeMovieWithApiBase(enrichMovie({ ...existingMovie, ...updates })) : null);
+    setMovies((prev) => {
+      const next = prev.map((m) =>
+        m.id === movieId
+          ? updatedRecord || normalizeMovieWithApiBase(enrichMovie({ ...m, ...updates }))
+          : m
+      );
+      saveCachedMovies(next);
+      return next;
+    });
+    setSelectedMovie((prev) =>
+      prev && prev.id === movieId
+        ? updatedRecord || normalizeMovieWithApiBase(enrichMovie({ ...prev, ...updates }))
+        : prev
+    );
+    showNotice('Movie details updated across all domains.');
   };
 
   const handleDeleteMovie = async (movieId: string) => {
@@ -1524,40 +1775,47 @@ export default function App() {
       showNotice('Only the administrator can remove movies.');
       return;
     }
-    const token = await getIdToken();
-    const res = await fetch(resolveApiUrl(`/api/movies/${encodeURIComponent(movieId)}`), {
-      method: 'DELETE',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (res.ok) {
-      setMovies((prev) => {
-        const next = prev.filter((m) => m.id !== movieId);
-        saveCachedMovies(next);
-        return next;
-      });
-      showNotice('Movie removed from catalog.');
-    } else {
-      showNotice('Only the administrator can remove movies from the catalog.');
-    }
-  };
+    const targetMovie = movies.find((m) => m.id === movieId);
 
-  const handleUploadedMovie = (movie: Movie) => {
-    const enriched = enrichMovie(movie);
-    if (enriched.cloudinaryUploaded) {
-      const currentCustom = loadCustomMovies();
-      saveCustomMovies([enriched, ...currentCustom.filter((m) => m.id !== enriched.id)]);
+    const customList = loadCustomMovies();
+    if (customList.some((m) => m.id === movieId)) {
+      saveCustomMovies(customList.filter((m) => m.id !== movieId));
     }
+    const deletedIds = loadDeletedMovieIds();
+    deletedIds.add(movieId);
+    saveDeletedMovieIds(deletedIds);
+
+    try {
+      const token = await getIdToken();
+      if (token) {
+        await fetch(resolveApiUrl(`/api/movies/${encodeURIComponent(movieId)}`), {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+    } catch {
+      // Ignore static host / offline backend absence
+    }
+
+    if (targetMovie) {
+      try {
+        await markFirestoreMovieDeleted(targetMovie);
+      } catch {
+        // Ignore transient write errors
+      }
+    }
+
     setMovies((prev) => {
-      if (prev.some((m) => m.id === enriched.id)) return prev;
-      const next = [enriched, ...prev];
+      const next = prev.filter((m) => m.id !== movieId);
       saveCachedMovies(next);
       return next;
     });
-    showNotice(`"${enriched.title}" published to templesolosmovies.com!`);
+    setSelectedMovie((prev) => (prev && prev.id === movieId ? null : prev));
+    showNotice('Movie removed across all domains.');
   };
 
-  const handleCreateCloudinaryMovie = (movie: Movie) => {
-    const enriched = enrichMovie(movie);
+  const handleUploadedMovie = (movie: Movie) => {
+    const enriched = normalizeMovieWithApiBase(enrichMovie(movie));
     const currentCustom = loadCustomMovies();
     saveCustomMovies([enriched, ...currentCustom.filter((m) => m.id !== enriched.id)]);
 
@@ -1565,6 +1823,37 @@ export default function App() {
     if (deletedIds.has(enriched.id)) {
       deletedIds.delete(enriched.id);
       saveDeletedMovieIds(deletedIds);
+    }
+
+    if (isAdmin) {
+      void upsertFirestoreMovie(enriched).catch(() => {
+        showNotice('Saved locally, but Cloud Firestore sync will retry shortly.');
+      });
+    }
+
+    setMovies((prev) => {
+      const next = [enriched, ...prev.filter((m) => m.id !== enriched.id)];
+      saveCachedMovies(next);
+      return next;
+    });
+    showNotice(`"${enriched.title}" published to templesolosmovies.com & synced across all domains!`);
+  };
+
+  const handleCreateCloudinaryMovie = (movie: Movie) => {
+    const enriched = normalizeMovieWithApiBase(enrichMovie(movie));
+    const currentCustom = loadCustomMovies();
+    saveCustomMovies([enriched, ...currentCustom.filter((m) => m.id !== enriched.id)]);
+
+    const deletedIds = loadDeletedMovieIds();
+    if (deletedIds.has(enriched.id)) {
+      deletedIds.delete(enriched.id);
+      saveDeletedMovieIds(deletedIds);
+    }
+
+    if (isAdmin) {
+      void upsertFirestoreMovie(enriched).catch(() => {
+        showNotice('Saved locally, but Cloud Firestore sync will retry shortly.');
+      });
     }
 
     setMovies((prev) => {
@@ -1576,6 +1865,7 @@ export default function App() {
 
   const handleAdminEditMovie = async (movieId: string, updates: AdminMovieUpdatePayload) => {
     if (!isAdmin) return;
+    const existingMovie = movies.find((m) => m.id === movieId);
     const customList = loadCustomMovies();
     const isLocalCustom = customList.some((m) => m.id === movieId);
 
@@ -1588,56 +1878,74 @@ export default function App() {
       const edits = loadCustomEdits();
       edits[movieId] = { ...(edits[movieId] || {}), ...updates };
       saveCustomEdits(edits);
+    }
 
-      try {
-        const token = await getIdToken();
-        if (token) {
-          await fetch(resolveApiUrl(`/api/movies/${encodeURIComponent(movieId)}`), {
-            method: 'PATCH',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify(updates),
-          });
-        }
-      } catch {
-        // Keep localStorage override cleanly
+    try {
+      const token = await getIdToken();
+      if (token) {
+        await fetch(resolveApiUrl(`/api/movies/${encodeURIComponent(movieId)}`), {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(updates),
+        });
       }
+    } catch {
+      // Keep Firestore + localStorage sync cleanly
+    }
+
+    try {
+      await patchFirestoreMovie(movieId, updates, existingMovie);
+    } catch {
+      // Ignore transient write errors
     }
 
     setMovies((prev) => {
-      const next = prev.map((m) => (m.id === movieId ? enrichMovie({ ...m, ...updates }) : m));
+      const next = prev.map((m) =>
+        m.id === movieId ? normalizeMovieWithApiBase(enrichMovie({ ...m, ...updates })) : m
+      );
       saveCachedMovies(next);
       return next;
     });
     setSelectedMovie((prev) =>
-      prev && prev.id === movieId ? enrichMovie({ ...prev, ...updates }) : prev
+      prev && prev.id === movieId
+        ? normalizeMovieWithApiBase(enrichMovie({ ...prev, ...updates }))
+        : prev
     );
   };
 
   const handleAdminDeleteMovie = async (movieId: string) => {
     if (!isAdmin) return;
+    const targetMovie = movies.find((m) => m.id === movieId);
     const customList = loadCustomMovies();
     const isLocalCustom = customList.some((m) => m.id === movieId);
 
     if (isLocalCustom) {
       saveCustomMovies(customList.filter((m) => m.id !== movieId));
-    } else {
-      const deletedIds = loadDeletedMovieIds();
-      deletedIds.add(movieId);
-      saveDeletedMovieIds(deletedIds);
+    }
+    const deletedIds = loadDeletedMovieIds();
+    deletedIds.add(movieId);
+    saveDeletedMovieIds(deletedIds);
 
+    try {
+      const token = await getIdToken();
+      if (token) {
+        await fetch(resolveApiUrl(`/api/movies/${encodeURIComponent(movieId)}`), {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+    } catch {
+      // Keep Firestore + localStorage deletion cleanly
+    }
+
+    if (targetMovie) {
       try {
-        const token = await getIdToken();
-        if (token) {
-          await fetch(resolveApiUrl(`/api/movies/${encodeURIComponent(movieId)}`), {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${token}` },
-          });
-        }
+        await markFirestoreMovieDeleted(targetMovie);
       } catch {
-        // Keep localStorage deletion cleanly
+        // Ignore transient write errors
       }
     }
 
@@ -1843,9 +2151,67 @@ export default function App() {
     navigateToView('downloads', 'catalog');
   }, [navigateToView]);
 
-  const handleShareSiteLink = useCallback(() => {
-    showNotice('Preview link copied — ready to share!');
-  }, [showNotice]);
+  const generateMovieDeepLink = useCallback((movie: Movie): string => {
+    return buildPublicShareUrl({ movie: movie.id });
+  }, []);
+
+  const copyShareUrlToClipboard = useCallback(async (url: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url);
+      return;
+    }
+    if (typeof document !== 'undefined') {
+      const area = document.createElement('textarea');
+      area.value = url;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    }
+  }, []);
+
+  const handleShareMovie = useCallback(
+    async (movie: Movie) => {
+      const shareUrl = generateMovieDeepLink(movie);
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        try {
+          await navigator.share({
+            title: movie.title,
+            text: `Watch ${movie.title} (${movie.year}) on templesolosmovies.com`,
+            url: shareUrl,
+          });
+          await copyShareUrlToClipboard(shareUrl).catch(() => {});
+          showNotice(`Shared direct link for "${movie.title}"!`);
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') {
+            return;
+          }
+        }
+      }
+      try {
+        await copyShareUrlToClipboard(shareUrl);
+        showNotice(`Copied direct link for "${movie.title}" to clipboard.`);
+      } catch {
+        showNotice(`Share link: ${shareUrl}`);
+      }
+    },
+    [copyShareUrlToClipboard, generateMovieDeepLink, showNotice]
+  );
+
+  const handleShareSiteLink = useCallback(
+    (movieOverride?: Movie | null) => {
+      const targetMovie = movieOverride ?? selectedMovie;
+      if (targetMovie) {
+        showNotice(`Copied direct link for "${targetMovie.title}" — ready for fans!`);
+        return;
+      }
+      showNotice('Fan share link copied — ready to share!');
+    },
+    [selectedMovie, showNotice]
+  );
 
   const handleRemoveWatchHistory = useCallback(
     (movieId: string) => {
@@ -1918,7 +2284,11 @@ export default function App() {
   return (
     <div className="min-h-screen w-full max-w-full bg-[#0A0A0C] text-[#FAFAFA] flex flex-col">
       {mapsQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+        <div
+          className={`bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center shadow-sm ${
+            isMicBusy ? 'relative' : 'sticky top-0 z-50'
+          }`}
+        >
           <span>
             Google Maps Platform quota reached. If you are the app owner, visit{' '}
             <a
@@ -1949,7 +2319,9 @@ export default function App() {
         onOpenWatchParty={() => setIsWatchPartyOpen(true)}
         onScrollToChat={scrollToChat}
         onSelectCollection={handleSelectCollection}
-        onShareSite={handleShareSiteLink}
+        onSelectLanguage={updateLanguagePreference}
+        activeMovie={selectedMovie}
+        onShareSite={() => handleShareSiteLink(selectedMovie)}
         onLoggedOut={() => {
           setCollectionView('all');
           showNotice('You have logged out.');
@@ -1990,16 +2362,43 @@ export default function App() {
         </div>
       )}
 
-      {!isOffline && isLowNetwork && (
+      {!isOffline && isLowNetwork && !isMicBusy && (
         <div
           role="status"
-          className="border-b border-[#27272A] bg-[#111114] px-4 py-1.5 text-center text-[11px] font-medium text-[#A1A1AA]"
+          className="border-b border-[#27272A] bg-[#111114] px-4 py-1.5 text-[11px] font-medium text-[#A1A1AA]"
         >
-          {t('lowNetworkBanner')}
+          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center">
+            <span>
+              <strong className="text-[#E5A93B]">Low Data Mode</strong> ({connectionLabel}): 360p streams, compressed posters &amp; paused background preloads.
+            </span>
+            <span className="inline-flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsSettingsOpen(true)}
+                className="underline decoration-[#E5A93B]/60 text-[#FAFAFA] hover:text-[#E5A93B] cursor-pointer"
+              >
+                Data Settings
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLowDataPreference(lowDataPreference === 'on' ? 'auto' : 'off');
+                  showNotice(
+                    lowDataPreference === 'on'
+                      ? 'Low Data Mode switched to Auto.'
+                      : 'Low Data Mode paused for this device.'
+                  );
+                }}
+                className="rounded border border-[#27272A] bg-[#09090B] px-2 py-0.5 text-[10px] font-semibold text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#FAFAFA] cursor-pointer"
+              >
+                {lowDataPreference === 'on' ? 'Set Auto' : 'Pause'}
+              </button>
+            </span>
+          </div>
         </div>
       )}
 
-      {notice && (
+      {notice && !isMicBusy && (
         <div
           role="status"
           className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] lg:bottom-5 left-1/2 z-50 -translate-x-1/2 max-w-[calc(100vw-2rem)] break-words text-center rounded-lg border border-[#E5A93B]/40 bg-[#18181B] px-4 py-2.5 text-xs font-medium text-[#FAFAFA] shadow-xl"
@@ -2008,7 +2407,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex-1 w-full max-w-full pb-20 lg:pb-6">
+      <main className={`flex-1 w-full max-w-full ${isMicBusy ? 'pb-6' : 'pb-20 lg:pb-6'}`}>
         {mainView === 'home' && (
           <>
             {isLoading && movies.length === 0 ? (
@@ -2031,6 +2430,7 @@ export default function App() {
                   onToggleSave={handleToggleSave}
                   onStartWatchParty={handleStartMovieWatchParty}
                   onOpenUpload={handleOpenUpload}
+                  pauseBackgroundActivity={batterySaver.isCarouselThrottled}
                 />
 
                 {/* 2. Category chips: All, Movies, Series, Anime, Nollywood, K-Drama */}
@@ -2044,7 +2444,13 @@ export default function App() {
                   <>
                     <ErrorBoundary sectionName="Music" compact>
                       <Suspense fallback={null}>
-                        <MusicShowcaseRow />
+                        <MusicShowcaseRow
+                          movies={movies}
+                          onOpenMovie={handleOpenMovieDirect}
+                          onDownloadMovie={handleDownloadMovie}
+                          isAdmin={isAdmin}
+                          onOpenUpload={handleOpenUpload}
+                        />
                       </Suspense>
                     </ErrorBoundary>
                     <ErrorBoundary sectionName="Phone Storage Media" compact>
@@ -2115,7 +2521,13 @@ export default function App() {
                       <>
                         <ErrorBoundary sectionName="Music" compact>
                           <Suspense fallback={null}>
-                            <MusicShowcaseRow />
+                            <MusicShowcaseRow
+                              movies={movies}
+                              onOpenMovie={handleOpenMovieDirect}
+                              onDownloadMovie={handleDownloadMovie}
+                              isAdmin={isAdmin}
+                              onOpenUpload={handleOpenUpload}
+                            />
                           </Suspense>
                         </ErrorBoundary>
                         <ErrorBoundary sectionName="Phone Storage Media" compact>
@@ -2750,7 +3162,11 @@ export default function App() {
             isOffline={isOffline}
             isPendingRatingSync={Boolean(pendingRatingsByMovie[selectedMovie.id])}
             isLowNetwork={isLowNetwork || settings.videoQuality === '360p'}
-            videoQuality={settings.videoQuality}
+            videoQuality={
+              settings.videoQuality === 'auto' && batterySaver.isCapResolutionActive
+                ? '480p'
+                : settings.videoQuality
+            }
             downloadQuality={settings.downloadQuality}
             onSaveProgress={(id, pos, dur) => void saveProgress(id, pos, dur)}
             onClearProgress={(id) => void clearProgress(id)}
@@ -2759,6 +3175,7 @@ export default function App() {
               showNotice(`Removed "${selectedMovie.title}" from Continue Watching.`);
             }}
             onClose={() => {
+              handledDeepLinkIdRef.current = null;
               setSelectedMovie(null);
               setSelectedMovieInitialTrailer(false);
               if (new URLSearchParams(window.location.search).has('movie')) {
@@ -2780,6 +3197,7 @@ export default function App() {
               showNotice('Log in or sign up to write a formal movie review.');
             }}
             onMoviePlayed={handleRecordWatched}
+            onShareMovie={handleShareMovie}
             onShareSuccess={showNotice}
             onUpdate={handleUpdateMovie}
             onDelete={handleDeleteMovie}
@@ -2846,6 +3264,7 @@ export default function App() {
             settings={settings}
             dailyNotificationSentToday={dailyNotificationSentToday}
             isBatterySaverThrottling={batterySaver.isThrottlingActive}
+            batterySaver={batterySaver}
             cacheSummary={cacheSummary}
             onUpdateSettings={updateSettings}
             onChangeLanguage={updateLanguagePreference}

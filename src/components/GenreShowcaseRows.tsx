@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Bookmark, Film, Play, Star } from 'lucide-react';
+import { isUploadedTempleMusic } from '../constants/musicGenres';
 import { useLanguage } from '../contexts/LanguageContext';
 import { getOptimizedPosterUrl } from '../services/cloudinary';
 import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
@@ -19,6 +20,7 @@ const SHOWCASE_GENRES: MovieGenre[] = [
   'Action',
   'Nollywood',
   'Sci-Fi',
+  'Temple Music',
   'Music',
   'Thriller',
   'Drama',
@@ -80,6 +82,13 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
   const groupedByGenre = useMemo(() => {
     const map = new Map<MovieGenre, Movie[]>();
     for (const movie of movies) {
+      if (isUploadedTempleMusic(movie)) {
+        const templeList = map.get('Temple Music') || [];
+        if (templeList.length < 4) {
+          templeList.push(movie);
+          map.set('Temple Music', templeList);
+        }
+      }
       const list = map.get(movie.genre);
       if (list) {
         if (list.length < 4) list.push(movie);

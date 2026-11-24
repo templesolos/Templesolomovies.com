@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { getOptimizedPosterUrl } from '../services/cloudinary';
+import { useLowDataMode } from '../utils/lowDataMode';
 import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
 import type { Movie } from '../types/cinema';
 
@@ -27,6 +28,7 @@ interface HeroSpotlightProps {
   onToggleSave: (movie: Movie) => void;
   onStartWatchParty?: (movie: Movie) => void;
   onOpenUpload: () => void;
+  pauseBackgroundActivity?: boolean;
 }
 
 const SLIDE_INTERVAL_MS = 5500;
@@ -44,8 +46,11 @@ export const HeroSpotlight = memo(function HeroSpotlight({
   onToggleSave,
   onStartWatchParty,
   onOpenUpload,
+  pauseBackgroundActivity = false,
 }: HeroSpotlightProps) {
   const { t } = useLanguage();
+  const { isLowDataActive } = useLowDataMode();
+  const shouldThrottleCarousel = isLowDataActive || pauseBackgroundActivity;
   const [activeIndex, setActiveIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const [isInViewport, setIsInViewport] = useState(true);
@@ -87,7 +92,7 @@ export const HeroSpotlight = memo(function HeroSpotlight({
   }, []);
 
   useEffect(() => {
-    if (slides.length <= 1 || isPaused || !isInViewport) return;
+    if (slides.length <= 1 || isPaused || !isInViewport || shouldThrottleCarousel) return;
     let timerId: number | null = null;
 
     const schedule = () => {
@@ -115,20 +120,18 @@ export const HeroSpotlight = memo(function HeroSpotlight({
       if (timerId !== null) window.clearInterval(timerId);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [slides.length, isPaused, isInViewport]);
+  }, [slides.length, isPaused, isInViewport, shouldThrottleCarousel]);
 
-  // Preload next slide image only while hero is visible and not on cellular Save-Data
+  // Preload next slide image only while hero is visible and background activity isn't throttled
   useEffect(() => {
-    if (slides.length <= 1 || !isInViewport) return;
-    const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
-    if (conn?.saveData) return;
+    if (slides.length <= 1 || !isInViewport || shouldThrottleCarousel) return;
     const nextMovie = slides[(safeIndex + 1) % slides.length];
     const nextSrc = nextMovie?.backdropUrl || nextMovie?.posterUrl;
     if (!nextSrc) return;
     const img = new Image();
     img.referrerPolicy = 'no-referrer';
     img.src = getOptimizedPosterUrl(nextSrc, 960);
-  }, [slides, safeIndex, isInViewport]);
+  }, [slides, safeIndex, isInViewport, shouldThrottleCarousel]);
 
   const goPrev = () => {
     if (slides.length <= 1) return;
@@ -167,7 +170,8 @@ export const HeroSpotlight = memo(function HeroSpotlight({
 
   const primaryHeroImage = getOptimizedPosterUrl(
     currentMovie?.backdropUrl || currentMovie?.posterUrl || '',
-    960
+    isLowDataActive ? 480 : 960,
+    isLowDataActive
   );
   const hasPrimaryError = currentMovie ? Boolean(failedImages[currentMovie.id]) : false;
   const fallbackHeroImage = currentMovie

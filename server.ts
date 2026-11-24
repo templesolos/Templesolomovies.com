@@ -34,12 +34,17 @@ const execFileAsync = promisify(execFile);
 
 const PORT = Number(process.env.PORT || 3000);
 const ROOT_DIR = process.cwd();
-const STORAGE_DIR = path.join(ROOT_DIR, 'storage');
+const STORAGE_DIR = process.env.VAULT_STORAGE_DIR
+  ? path.resolve(process.env.VAULT_STORAGE_DIR)
+  : process.env.STORAGE_DIR
+    ? path.resolve(process.env.STORAGE_DIR)
+    : path.join(ROOT_DIR, 'storage');
 const MOVIES_DIR = path.join(STORAGE_DIR, 'movies');
 const POSTERS_DIR = path.join(STORAGE_DIR, 'posters');
 const CHUNKS_DIR = path.join(STORAGE_DIR, 'chunks');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const DB_PATH = path.join(STORAGE_DIR, 'db.json');
+const DB_BACKUP_PATH = path.join(STORAGE_DIR, 'db.backup.json');
 const FIREBASE_CONFIG_PATH = path.join(ROOT_DIR, 'firebase-applet-config.json');
 
 interface ReleaseSubscription {
@@ -191,7 +196,440 @@ async function isAdminUser(verifiedUser: VerifiedFirebaseUser | null): Promise<b
   }
 }
 
-function pruneAbandonedChunkSessions(maxAgeMs = 6 * 60 * 60 * 1000) {
+interface ServerBuildInfo {
+  version: string;
+  cacheVersion: string;
+  builtAt: string;
+}
+
+function getServerBuildInfo(): ServerBuildInfo {
+  const distDir = path.join(ROOT_DIR, 'dist');
+  const hasDistBuild = fs.existsSync(path.join(distDir, 'index.html'));
+  const runningProd =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.npm_lifecycle_event === 'start' && hasDistBuild);
+
+  let cacheVersion = 'v17';
+  const publicVersionPath = path.join(PUBLIC_DIR, 'version.json');
+  try {
+    if (fs.existsSync(publicVersionPath)) {
+      const pubParsed = JSON.parse(fs.readFileSync(publicVersionPath, 'utf-8')) as Partial<ServerBuildInfo>;
+      if (typeof pubParsed.cacheVersion === 'string' && pubParsed.cacheVersion.trim()) {
+        cacheVersion = pubParsed.cacheVersion.trim();
+      }
+    }
+  } catch {
+    // Ignore public version manifest parse errors
+  }
+
+  if (runningProd) {
+    const distVersionPath = path.join(distDir, 'version.json');
+    try {
+      if (fs.existsSync(distVersionPath)) {
+        const distParsed = JSON.parse(fs.readFileSync(distVersionPath, 'utf-8')) as Partial<ServerBuildInfo>;
+        return {
+          version:
+            typeof distParsed.version === 'string' && distParsed.version.trim()
+              ? distParsed.version.trim()
+              : cacheVersion,
+          cacheVersion:
+            typeof distParsed.cacheVersion === 'string' && distParsed.cacheVersion.trim()
+              ? distParsed.cacheVersion.trim()
+              : cacheVersion,
+          builtAt:
+            typeof distParsed.builtAt === 'string' && distParsed.builtAt.trim()
+              ? distParsed.builtAt.trim()
+              : new Date().toISOString(),
+        };
+      }
+    } catch {
+      // Fall through to fallback
+    }
+    return {
+      version: process.env.npm_package_version || cacheVersion,
+      cacheVersion,
+      builtAt: new Date().toISOString(),
+    };
+  }
+
+  return {
+    version: 'dev',
+    cacheVersion,
+    builtAt: '',
+  };
+}
+
+interface FirestoreRestValue {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  timestampValue?: string;
+  nullValue?: null;
+}
+
+function decodeFirestoreRestFields(
+  fields: Record<string, FirestoreRestValue> | undefined
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!fields || typeof fields !== 'object') return out;
+  for (const [key, val] of Object.entries(fields)) {
+    if (!val || typeof val !== 'object') continue;
+    if (typeof val.stringValue === 'string') out[key] = val.stringValue;
+    else if (typeof val.booleanValue === 'boolean') out[key] = val.booleanValue;
+    else if (typeof val.integerValue === 'string') out[key] = Number(val.integerValue);
+    else if (typeof val.doubleValue === 'number') out[key] = val.doubleValue;
+    else if (typeof val.timestampValue === 'string') out[key] = val.timestampValue;
+  }
+  return out;
+}
+
+function sanitizeFirestoreDocId(rawId: string): string {
+  const cleaned = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  return cleaned || `movie-${randomUUID().slice(0, 8)}`;
+}
+
+function resolveVaultOriginFromRequest(req?: express.Request): string | undefined {
+  const envUrl = process.env.PUBLIC_VAULT_URL?.trim();
+  if (envUrl && /^https?:\/\//i.test(envUrl)) {
+    return envUrl.replace(/\/+$/, '').slice(0, 300);
+  }
+  if (!req) return undefined;
+  const originHeader = String(req.headers.origin || '').trim();
+  const hostHeader = String(req.get('x-forwarded-host') || req.get('host') || '')
+    .split(',')[0]
+    .trim();
+  const protoHeader = String(req.get('x-forwarded-proto') || req.protocol || 'https')
+    .split(',')[0]
+    .trim();
+  let candidate = '';
+  if (originHeader && /^https?:\/\//i.test(originHeader)) {
+    candidate = originHeader;
+  } else if (hostHeader) {
+    candidate = `${protoHeader}://${hostHeader}`;
+  }
+  if (!candidate) return undefined;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+      return undefined;
+    }
+    if (parsed.hostname.startsWith('ais-dev-')) {
+      parsed.hostname = `ais-pre-${parsed.hostname.slice('ais-dev-'.length)}`;
+    }
+    return parsed.origin.slice(0, 300);
+  } catch {
+    return undefined;
+  }
+}
+
+function movieToFirestoreRestFields(
+  movie: Movie,
+  deleted = false
+): Record<string, FirestoreRestValue> {
+  const cleanId = sanitizeFirestoreDocId(movie.id);
+  const yearNum = Number(movie.year);
+  const clampedYear = Number.isFinite(yearNum)
+    ? Math.min(2035, Math.max(1900, Math.round(yearNum)))
+    : new Date().getFullYear();
+  const rawSize = Number(movie.fileSizeBytes);
+  const clampedSize = Number.isFinite(rawSize)
+    ? Math.min(10737418240, Math.max(0, Math.round(rawSize)))
+    : 0;
+  const rawDownloads = Number(movie.downloads);
+  const clampedDownloads = Number.isFinite(rawDownloads)
+    ? Math.min(1000000000, Math.max(0, Math.round(rawDownloads)))
+    : 0;
+
+  const fields: Record<string, FirestoreRestValue> = {
+    id: { stringValue: cleanId },
+    title: { stringValue: (movie.title || 'Untitled').trim().slice(0, 140) || 'Untitled' },
+    genre: { stringValue: (movie.genre || 'Drama').trim().slice(0, 40) || 'Drama' },
+    year: { integerValue: String(clampedYear) },
+    duration: { stringValue: (movie.duration || '1h 45m').trim().slice(0, 32) || '1h 45m' },
+    quality: { stringValue: (movie.quality || '1080p HD').trim().slice(0, 24) || '1080p HD' },
+    director: { stringValue: (movie.director || 'Independent').trim().slice(0, 100) || 'Independent' },
+    uploader: { stringValue: (movie.uploader || 'TempleSolo Admin').trim().slice(0, 80) || 'TempleSolo Admin' },
+    synopsis: {
+      stringValue:
+        (movie.synopsis || `${movie.title || 'Movie'} on Temple Cinema.`).trim().slice(0, 1200) ||
+        'Temple Cinema release.',
+    },
+    posterUrl: { stringValue: (movie.posterUrl || '/app-icon.jpg').trim().slice(0, 1000) || '/app-icon.jpg' },
+    videoUrl: { stringValue: (movie.videoUrl || '').trim().slice(0, 1000) },
+    fileName: { stringValue: (movie.fileName || `${cleanId}.mp4`).trim().slice(0, 260) || `${cleanId}.mp4` },
+    fileSizeBytes: { integerValue: String(clampedSize) },
+    mimeType: { stringValue: (movie.mimeType || 'video/mp4').trim().slice(0, 120) || 'video/mp4' },
+    downloads: { integerValue: String(clampedDownloads) },
+    featured: { booleanValue: Boolean(movie.featured) },
+    isSeeded: { booleanValue: Boolean(movie.isSeeded) },
+    deleted: { booleanValue: Boolean(deleted) },
+  };
+
+  if (movie.createdAt && typeof movie.createdAt === 'string') {
+    fields.publishedAtIso = { stringValue: movie.createdAt.trim().slice(0, 40) };
+  }
+  if (movie.category && movie.category.trim()) {
+    fields.category = { stringValue: movie.category.trim().slice(0, 32) };
+  }
+  if (movie.country && movie.country.trim()) {
+    fields.country = { stringValue: movie.country.trim().slice(0, 60) };
+  }
+  if (movie.ageRating && movie.ageRating.trim()) {
+    fields.ageRating = { stringValue: movie.ageRating.trim().slice(0, 16) };
+  }
+  if (movie.mediaKind === 'video' || movie.mediaKind === 'music') {
+    fields.mediaKind = { stringValue: movie.mediaKind };
+  }
+  if (movie.artist && movie.artist.trim()) {
+    fields.artist = { stringValue: movie.artist.trim().slice(0, 100) };
+  }
+  if (movie.musicGenre && movie.musicGenre.trim()) {
+    fields.musicGenre = { stringValue: movie.musicGenre.trim().slice(0, 60) };
+  }
+  if (typeof movie.imdbRating === 'number' && Number.isFinite(movie.imdbRating)) {
+    fields.imdbRating = { doubleValue: Math.round(Math.min(10, Math.max(0, movie.imdbRating)) * 10) / 10 };
+  }
+  if (movie.backdropUrl && movie.backdropUrl.trim()) {
+    fields.backdropUrl = { stringValue: movie.backdropUrl.trim().slice(0, 1000) };
+  }
+  if (movie.trailerUrl && movie.trailerUrl.trim()) {
+    fields.trailerUrl = { stringValue: movie.trailerUrl.trim().slice(0, 1000) };
+  }
+  if (movie.ownerUid && /^[a-zA-Z0-9_-]{1,128}$/.test(movie.ownerUid)) {
+    fields.ownerUid = { stringValue: movie.ownerUid };
+  }
+  if (movie.vaultOrigin && movie.vaultOrigin.trim()) {
+    fields.vaultOrigin = { stringValue: movie.vaultOrigin.trim().slice(0, 300) };
+  }
+  if (typeof movie.cloudinaryUploaded === 'boolean') {
+    fields.cloudinaryUploaded = { booleanValue: movie.cloudinaryUploaded };
+  }
+  if (movie.cloudinaryPublicId && movie.cloudinaryPublicId.trim()) {
+    fields.cloudinaryPublicId = { stringValue: movie.cloudinaryPublicId.trim().slice(0, 300) };
+  }
+  if (movie.posterPublicId && movie.posterPublicId.trim()) {
+    fields.posterPublicId = { stringValue: movie.posterPublicId.trim().slice(0, 300) };
+  }
+  if (movie.videoPublicId && movie.videoPublicId.trim()) {
+    fields.videoPublicId = { stringValue: movie.videoPublicId.trim().slice(0, 300) };
+  }
+
+  return fields;
+}
+
+async function fetchCatalogFromFirestoreRest(timeoutMs = 4500): Promise<{
+  active: Movie[];
+  deletedIds: Set<string>;
+} | null> {
+  const { projectId, firestoreDatabaseId } = getFirebaseConfig();
+  if (!projectId) return null;
+  const dbId = firestoreDatabaseId || '(default)';
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents:runQuery`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'movies' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'deleted' },
+              op: 'IN',
+              value: {
+                arrayValue: {
+                  values: [{ booleanValue: false }, { booleanValue: true }],
+                },
+              },
+            },
+          },
+        },
+      }),
+    });
+
+    if (!resp.ok) {
+      return null;
+    }
+
+    const rows = (await resp.json()) as Array<{
+      document?: { name?: string; fields?: Record<string, FirestoreRestValue> };
+    }>;
+    const active: Movie[] = [];
+    const deletedIds = new Set<string>();
+
+    for (const row of rows) {
+      const docObj = row?.document;
+      if (!docObj?.fields) continue;
+      const docNameParts = String(docObj.name || '').split('/');
+      const rawDocId = docNameParts[docNameParts.length - 1] || '';
+      const decoded = decodeFirestoreRestFields(docObj.fields);
+      const id = sanitizeFirestoreDocId(String(decoded.id || rawDocId));
+      if (!id) continue;
+
+      if (decoded.deleted === true) {
+        deletedIds.add(id);
+        continue;
+      }
+
+      const createdAt =
+        typeof decoded.publishedAtIso === 'string' && decoded.publishedAtIso
+          ? decoded.publishedAtIso
+          : typeof decoded.createdAt === 'string' && decoded.createdAt
+            ? decoded.createdAt
+            : new Date().toISOString();
+
+      active.push({
+        id,
+        title: String(decoded.title || 'Untitled'),
+        genre: (String(decoded.genre || 'Drama') as MovieGenre),
+        ...(typeof decoded.category === 'string' ? { category: decoded.category as Movie['category'] } : {}),
+        ...(typeof decoded.country === 'string' ? { country: decoded.country } : {}),
+        ...(typeof decoded.ageRating === 'string' ? { ageRating: decoded.ageRating } : {}),
+        ...(decoded.mediaKind === 'music' || decoded.mediaKind === 'video'
+          ? { mediaKind: decoded.mediaKind }
+          : {}),
+        ...(typeof decoded.artist === 'string' ? { artist: decoded.artist } : {}),
+        ...(typeof decoded.musicGenre === 'string' ? { musicGenre: decoded.musicGenre } : {}),
+        year: Number(decoded.year) || new Date().getFullYear(),
+        duration: String(decoded.duration || '1h 45m'),
+        quality: (String(decoded.quality || '1080p HD') as MovieQuality),
+        director: String(decoded.director || 'Independent'),
+        uploader: String(decoded.uploader || 'TempleSolo Admin'),
+        synopsis: String(decoded.synopsis || ''),
+        ...(typeof decoded.imdbRating === 'number' ? { imdbRating: decoded.imdbRating } : {}),
+        posterUrl: String(decoded.posterUrl || '/app-icon.jpg'),
+        ...(typeof decoded.backdropUrl === 'string' ? { backdropUrl: decoded.backdropUrl } : {}),
+        ...(typeof decoded.trailerUrl === 'string' ? { trailerUrl: decoded.trailerUrl } : {}),
+        videoUrl: String(decoded.videoUrl || ''),
+        fileName: String(decoded.fileName || `${id}.mp4`),
+        fileSizeBytes: Number(decoded.fileSizeBytes) || 0,
+        mimeType: String(decoded.mimeType || 'video/mp4'),
+        downloads: Number(decoded.downloads) || 0,
+        featured: Boolean(decoded.featured),
+        isSeeded: Boolean(decoded.isSeeded),
+        ...(typeof decoded.ownerUid === 'string' ? { ownerUid: decoded.ownerUid } : {}),
+        ...(typeof decoded.vaultOrigin === 'string' ? { vaultOrigin: decoded.vaultOrigin } : {}),
+        ...(typeof decoded.cloudinaryUploaded === 'boolean'
+          ? { cloudinaryUploaded: decoded.cloudinaryUploaded }
+          : {}),
+        ...(typeof decoded.cloudinaryPublicId === 'string'
+          ? { cloudinaryPublicId: decoded.cloudinaryPublicId }
+          : {}),
+        ...(typeof decoded.posterPublicId === 'string'
+          ? { posterPublicId: decoded.posterPublicId }
+          : {}),
+        ...(typeof decoded.videoPublicId === 'string'
+          ? { videoPublicId: decoded.videoPublicId }
+          : {}),
+        createdAt,
+      });
+    }
+
+    return { active, deletedIds };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function mirrorMovieToFirestoreRest(
+  movie: Movie,
+  idToken: string | undefined,
+  options: { deleted?: boolean } = {}
+): Promise<void> {
+  if (!idToken) return;
+  const { projectId, firestoreDatabaseId } = getFirebaseConfig();
+  if (!projectId) return;
+  const dbId = firestoreDatabaseId || '(default)';
+  const cleanId = sanitizeFirestoreDocId(movie.id);
+  const docResourceName = `projects/${projectId}/databases/${dbId}/documents/movies/${cleanId}`;
+  const docUrl = `https://firestore.googleapis.com/v1/${docResourceName}`;
+
+  try {
+    if (options.deleted && !movie.isSeeded) {
+      await fetch(docUrl, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      return;
+    }
+
+    const existsResp = await fetch(docUrl, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    }).catch(() => null);
+    const exists = Boolean(existsResp?.ok);
+
+    const fields = movieToFirestoreRestFields(movie, Boolean(options.deleted));
+    const commitUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents:commit`;
+
+    if (exists) {
+      const updateFieldPaths = Object.keys(fields).filter(
+        (key) => key !== 'id' && key !== 'ownerUid'
+      );
+      delete fields.id;
+      delete fields.ownerUid;
+
+      await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: docResourceName,
+                fields,
+              },
+              updateMask: {
+                fieldPaths: updateFieldPaths,
+              },
+              updateTransforms: [
+                { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+              currentDocument: { exists: true },
+            },
+          ],
+        }),
+      });
+    } else {
+      await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: docResourceName,
+                fields,
+              },
+              updateTransforms: [
+                { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+                { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+              ],
+              currentDocument: { exists: false },
+            },
+          ],
+        }),
+      });
+    }
+  } catch (err) {
+    console.warn(`[Firestore Sync] REST mirror warning for ${cleanId}:`, err);
+  }
+}
+
+function pruneAbandonedChunkSessions(maxAgeMs = 48 * 60 * 60 * 1000) {
   try {
     if (!fs.existsSync(CHUNKS_DIR)) return;
     const cutoff = Date.now() - maxAgeMs;
@@ -228,32 +666,43 @@ function ensureDirectories() {
   console.log(`[Storage] Verified writable directories under ${STORAGE_DIR}`);
 }
 
-function loadDatabase(): DatabaseState {
-  if (fs.existsSync(DB_PATH)) {
-    try {
-      const raw = fs.readFileSync(DB_PATH, 'utf-8');
-      const parsed = JSON.parse(raw) as Partial<DatabaseState>;
-      return {
-        movies: Array.isArray(parsed.movies) ? parsed.movies : [],
-        messages: Array.isArray(parsed.messages)
-          ? parsed.messages.map((m) => ({
-              ...m,
-              likedBy: Array.isArray(m.likedBy) ? m.likedBy : [],
-            }))
-          : [],
-        upcomingMovies: Array.isArray(parsed.upcomingMovies) ? parsed.upcomingMovies : [],
-        releaseSubscriptions: Array.isArray(parsed.releaseSubscriptions)
-          ? parsed.releaseSubscriptions
-          : [],
-        movieRequests: Array.isArray(parsed.movieRequests) ? parsed.movieRequests : [],
-        brokenLinkReports: Array.isArray(parsed.brokenLinkReports)
-          ? parsed.brokenLinkReports
-          : [],
-      };
-    } catch {
-      // Fall back to fresh seed if JSON is corrupted
-    }
+function parseDatabaseFile(filePath: string): DatabaseState | null {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const raw = fs.readFileSync(filePath, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<DatabaseState>;
+    return {
+      movies: Array.isArray(parsed.movies) ? parsed.movies : [],
+      messages: Array.isArray(parsed.messages)
+        ? parsed.messages.map((m) => ({
+            ...m,
+            likedBy: Array.isArray(m.likedBy) ? m.likedBy : [],
+          }))
+        : [],
+      upcomingMovies: Array.isArray(parsed.upcomingMovies) ? parsed.upcomingMovies : [],
+      releaseSubscriptions: Array.isArray(parsed.releaseSubscriptions)
+        ? parsed.releaseSubscriptions
+        : [],
+      movieRequests: Array.isArray(parsed.movieRequests) ? parsed.movieRequests : [],
+      brokenLinkReports: Array.isArray(parsed.brokenLinkReports)
+        ? parsed.brokenLinkReports
+        : [],
+    };
+  } catch {
+    return null;
   }
+}
+
+function loadDatabase(): DatabaseState {
+  const primary = parseDatabaseFile(DB_PATH);
+  if (primary) return primary;
+
+  const backup = parseDatabaseFile(DB_BACKUP_PATH);
+  if (backup) {
+    console.warn('[Storage Recovery] Recovered catalog from db.backup.json');
+    return backup;
+  }
+
   return {
     movies: [],
     messages: [],
@@ -315,9 +764,19 @@ function sendCachedJsonEntry(
 
 function saveDatabase(state: DatabaseState) {
   invalidateCatalogCache();
+  const serialized = JSON.stringify(state, null, 2);
   const tempPath = `${DB_PATH}.tmp`;
-  fs.writeFileSync(tempPath, JSON.stringify(state, null, 2), 'utf-8');
+  fs.writeFileSync(tempPath, serialized, 'utf-8');
   fs.renameSync(tempPath, DB_PATH);
+  if (state.movies.length > 0) {
+    try {
+      const backupTempPath = `${DB_BACKUP_PATH}.tmp`;
+      fs.writeFileSync(backupTempPath, serialized, 'utf-8');
+      fs.renameSync(backupTempPath, DB_BACKUP_PATH);
+    } catch {
+      // Non-fatal backup write failure
+    }
+  }
 }
 
 interface SeedMovieSpec {
@@ -1021,9 +1480,77 @@ async function compressPosterImage(inputPath: string, maxWidth = 540): Promise<s
   return inputPath;
 }
 
+function syncCatalogSnapshotIntoDatabase(
+  db: DatabaseState,
+  remote: { active: Movie[]; deletedIds: Set<string> }
+): boolean {
+  let changed = false;
+
+  if (remote.deletedIds.size > 0) {
+    const beforeLen = db.movies.length;
+    db.movies = db.movies.filter((m) => !remote.deletedIds.has(m.id));
+    if (db.movies.length !== beforeLen) {
+      changed = true;
+    }
+  }
+
+  for (const fsMovie of remote.active) {
+    const existingIdx = db.movies.findIndex((m) => m.id === fsMovie.id);
+    if (existingIdx === -1) {
+      db.movies.unshift(fsMovie);
+      changed = true;
+    } else {
+      const current = db.movies[existingIdx];
+      const merged: Movie = {
+        ...current,
+        ...fsMovie,
+        downloads: Math.max(current.downloads || 0, fsMovie.downloads || 0),
+        videoUrl: fsMovie.videoUrl || current.videoUrl,
+        posterUrl: fsMovie.posterUrl || current.posterUrl,
+      };
+      if (JSON.stringify(merged) !== JSON.stringify(current)) {
+        db.movies[existingIdx] = merged;
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) {
+    saveDatabase(db);
+  }
+  return changed;
+}
+
 async function startServer() {
   ensureDirectories();
   const db = seedMetadataFast(loadDatabase());
+  const initialRemoteCatalog = await fetchCatalogFromFirestoreRest(4000);
+  if (initialRemoteCatalog) {
+    const hydrated = syncCatalogSnapshotIntoDatabase(db, initialRemoteCatalog);
+    if (hydrated) {
+      console.log(
+        `[Firestore Sync] Hydrated server catalog from Cloud Firestore (${initialRemoteCatalog.active.length} entries, ${initialRemoteCatalog.deletedIds.size} tombstones).`
+      );
+    }
+  }
+  let lastFirestoreSyncAt = Date.now();
+  let firestoreRefreshInFlight = false;
+
+  const maybeRefreshCatalogFromFirestoreRest = () => {
+    const now = Date.now();
+    if (firestoreRefreshInFlight || now - lastFirestoreSyncAt < 30_000) return;
+    firestoreRefreshInFlight = true;
+    lastFirestoreSyncAt = now;
+    void fetchCatalogFromFirestoreRest(4000)
+      .then((remote) => {
+        if (remote) {
+          syncCatalogSnapshotIntoDatabase(db, remote);
+        }
+      })
+      .finally(() => {
+        firestoreRefreshInFlight = false;
+      });
+  };
 
   const app = express();
 
@@ -1138,8 +1665,36 @@ async function startServer() {
     next();
   });
 
+  app.get('/version.json', (_req, res) => {
+    const buildInfo = getServerBuildInfo();
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json(buildInfo);
+  });
+
   if (fs.existsSync(PUBLIC_DIR)) {
-    app.use(express.static(PUBLIC_DIR, { maxAge: '1d', etag: true, lastModified: true }));
+    app.use(
+      express.static(PUBLIC_DIR, {
+        maxAge: '1d',
+        etag: true,
+        lastModified: true,
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (
+            base === 'version.json' ||
+            base === 'sw.js' ||
+            base === 'index.html' ||
+            base === 'manifest.webmanifest' ||
+            base === 'manifest.json'
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          }
+        },
+      })
+    );
   }
   app.use('/storage/posters', express.static(POSTERS_DIR, { maxAge: '7d', etag: true, lastModified: true }));
   app.use('/storage/movies', express.static(MOVIES_DIR, { maxAge: '1d', etag: true, lastModified: true }));
@@ -1404,6 +1959,16 @@ async function startServer() {
             onlineUsers: getOnlineUsers(),
           };
           ws.send(JSON.stringify(initPayload));
+          const buildInfo = getServerBuildInfo();
+          if (buildInfo.version && buildInfo.version !== 'dev') {
+            ws.send(
+              JSON.stringify({
+                type: 'server:version',
+                version: buildInfo.version,
+                builtAt: buildInfo.builtAt,
+              })
+            );
+          }
           ws.send(JSON.stringify({ type: 'chess:rooms', rooms: getPublicChessRooms() }));
           broadcast({ type: 'presence:update', onlineUsers: getOnlineUsers() });
         } else if (data.type === 'user:rename') {
@@ -2009,6 +2574,7 @@ async function startServer() {
     posterFile?: Express.Multer.File;
     body: Record<string, unknown>;
     verifiedUser?: VerifiedFirebaseUser;
+    vaultOrigin?: string;
   }): Promise<Movie> {
     const {
       videoFilePath,
@@ -2019,6 +2585,7 @@ async function startServer() {
       posterFile,
       body,
       verifiedUser,
+      vaultOrigin,
     } = params;
 
     const title = String(body.title || '').trim();
@@ -2124,6 +2691,7 @@ async function startServer() {
       featured: Boolean(body.featured === 'true' || body.featured === true),
       isSeeded: false,
       ownerUid: verifiedUser?.uid,
+      ...(vaultOrigin ? { vaultOrigin } : {}),
       createdAt: new Date().toISOString(),
     };
 
@@ -2151,6 +2719,7 @@ async function startServer() {
 
     broadcast({ type: 'movie:created', movie });
     broadcast({ type: 'chat:message', message: dropMessage });
+    void mirrorMovieToFirestoreRest(movie, verifiedUser?.idToken, { deleted: false });
 
     return movie;
   }
@@ -2174,6 +2743,30 @@ async function startServer() {
     next();
   };
 
+  app.get('/api/version', (_req, res) => {
+    const buildInfo = getServerBuildInfo();
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json(buildInfo);
+  });
+
+  app.get('/api/health', (_req, res) => {
+    const buildInfo = getServerBuildInfo();
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.json({
+      ok: true,
+      service: 'temple-vault',
+      vaultReady: true,
+      maxVideoBytes: MAX_MOVIE_UPLOAD_BYTES,
+      version: buildInfo.version,
+      cacheVersion: buildInfo.cacheVersion,
+      builtAt: buildInfo.builtAt,
+      moviesCount: db.movies.length,
+      customMoviesCount: db.movies.filter((m) => !m.isSeeded).length,
+    });
+  });
+
   app.get('/api/upload/health', requireAdmin, (_req, res) => {
     try {
       ensureDirectories();
@@ -2194,6 +2787,8 @@ async function startServer() {
   });
 
   app.get('/api/movies', (req, res) => {
+    maybeRefreshCatalogFromFirestoreRest();
+    res.setHeader('Cache-Control', 'no-cache');
     if (!cachedMoviesPayload) {
       cachedMoviesPayload = buildSerializedJsonCache({ movies: db.movies });
     }
@@ -2242,6 +2837,7 @@ async function startServer() {
           posterFile,
           body: req.body as Record<string, unknown>,
           verifiedUser,
+          vaultOrigin: resolveVaultOriginFromRequest(req),
         });
 
         console.log(`[Upload] Published direct movie "${movie.title}" (id=${movie.id})`);
@@ -2530,6 +3126,7 @@ async function startServer() {
           posterFile,
           body: req.body as Record<string, unknown>,
           verifiedUser,
+          vaultOrigin: resolveVaultOriginFromRequest(req),
         });
 
         cleanupSession();
@@ -2687,6 +3284,7 @@ async function startServer() {
 
       broadcast({ type: 'movie:created', movie });
       broadcast({ type: 'chat:message', message: dropMessage });
+      void mirrorMovieToFirestoreRest(movie, verifiedUser?.idToken, { deleted: false });
 
       res.status(201).json({ movie });
     } catch (err) {
@@ -2697,6 +3295,7 @@ async function startServer() {
 
   // Update movie metadata (admin content management only)
   app.patch('/api/movies/:id', requireAdmin, (req, res) => {
+    const verifiedUser = res.locals.verifiedUser as VerifiedFirebaseUser | undefined;
     const movie = db.movies.find((m) => m.id === req.params.id);
     if (!movie) {
       res.status(404).json({ error: 'Movie not found.' });
@@ -2733,11 +3332,23 @@ async function startServer() {
         movie.imdbRating = Math.round(Math.min(10, Math.max(1, parsedImdb)) * 10) / 10;
       }
     }
+    if (typeof req.body.artist === 'string') {
+      const nextArtist = req.body.artist.trim().slice(0, 100);
+      movie.artist = nextArtist || undefined;
+    }
+    if (typeof req.body.musicGenre === 'string') {
+      const nextMusicGenre = req.body.musicGenre.trim().slice(0, 60);
+      movie.musicGenre = nextMusicGenre || undefined;
+    }
+    if (req.body.mediaKind === 'music' || req.body.mediaKind === 'video') {
+      movie.mediaKind = req.body.mediaKind;
+    }
     if (req.body.trailerUrl !== undefined) {
       movie.trailerUrl = sanitizeHttpUrl(req.body.trailerUrl);
     }
 
     saveDatabase(db);
+    void mirrorMovieToFirestoreRest(movie, verifiedUser?.idToken, { deleted: false });
     res.json({ movie });
   });
 
@@ -2807,6 +3418,7 @@ async function startServer() {
   });
 
   app.delete('/api/movies/:id', requireAdmin, (req, res) => {
+    const verifiedUser = res.locals.verifiedUser as VerifiedFirebaseUser | undefined;
     const idx = db.movies.findIndex((m) => m.id === req.params.id);
     if (idx === -1) {
       res.status(404).json({ error: 'Movie not found.' });
@@ -2829,6 +3441,7 @@ async function startServer() {
 
     saveDatabase(db);
     broadcast({ type: 'movie:deleted', movieId: removed.id });
+    void mirrorMovieToFirestoreRest(removed, verifiedUser?.idToken, { deleted: true });
     res.json({ ok: true });
   });
 
@@ -4481,6 +5094,8 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
             base === 'manifest.json'
           ) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
           }
           if (base === 'sw.js') {
             res.setHeader('Service-Worker-Allowed', '/');
@@ -4497,6 +5112,8 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
         return;
       }
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

@@ -26,6 +26,15 @@ import {
 } from 'lucide-react';
 import { useMusicPlayer } from '../contexts/MusicPlayerContext';
 import type { MusicTrack } from '../types/music';
+import {
+  attachMediaBoostGraph,
+  loadAudioBoostSettings,
+  resumeAudioBoostContext,
+  saveAudioBoostSettings,
+  subscribeAudioBoostSettings,
+  type AudioBoostSettings,
+  type BeatMode,
+} from '../utils/audioBoostEngine';
 import { formatFileSize } from '../utils/format';
 import {
   extractMediaItemsFromFileList,
@@ -38,6 +47,7 @@ import {
   type LinkedFolderState,
   type LocalMediaItem,
 } from '../utils/localMediaLibrary';
+import { CoolBeatVolumePanel } from './CoolBeatControls';
 
 type MediaFilterTab = 'all' | 'video' | 'audio';
 
@@ -72,11 +82,28 @@ export const PhoneMediaSection = memo(function PhoneMediaSection({
   const [activeVideoItem, setActiveVideoItem] = useState<LocalMediaItem | null>(null);
   const [activeVideoUrl, setActiveVideoUrl] = useState<string | null>(null);
   const [videoLoadError, setVideoLoadError] = useState<string | null>(null);
+  const [isVideoPlaying, setIsVideoPlaying] = useState<boolean>(false);
+  const [boostSettings, setBoostSettings] = useState<AudioBoostSettings>(() =>
+    loadAudioBoostSettings()
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const phoneVideoRef = useRef<HTMLVideoElement | null>(null);
   const audioObjectUrlsRef = useRef<Map<string, string>>(new Map());
   const activeVideoUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return subscribeAudioBoostSettings((next) => {
+      setBoostSettings(next);
+    });
+  }, []);
+
+  useEffect(() => {
+    const el = phoneVideoRef.current;
+    if (!el || !activeVideoUrl) return;
+    attachMediaBoostGraph(el, boostSettings);
+  }, [activeVideoUrl, boostSettings]);
 
   // Restore any persisted folder handles on mount (metadata/permission check only)
   useEffect(() => {
@@ -733,22 +760,74 @@ export const PhoneMediaSection = memo(function PhoneMediaSection({
                   </p>
                 </div>
               ) : (
-                <video
-                  key={activeVideoUrl}
-                  src={activeVideoUrl}
-                  controls
-                  autoPlay
-                  playsInline
-                  onError={() =>
-                    setVideoLoadError('This video codec is not supported by your phone browser.')
-                  }
-                  onEnded={() => {
-                    if (videoItems.length > 1) {
-                      stepVideoQueue(1);
+                <div className="space-y-0">
+                  <video
+                    ref={phoneVideoRef}
+                    key={activeVideoUrl}
+                    src={activeVideoUrl}
+                    controls
+                    autoPlay
+                    playsInline
+                    onLoadedMetadata={() => {
+                      const el = phoneVideoRef.current;
+                      if (el) attachMediaBoostGraph(el, boostSettings);
+                    }}
+                    onPlay={() => {
+                      setIsVideoPlaying(true);
+                      const el = phoneVideoRef.current;
+                      if (el) {
+                        attachMediaBoostGraph(el, boostSettings);
+                        resumeAudioBoostContext(el);
+                      }
+                    }}
+                    onPause={() => setIsVideoPlaying(false)}
+                    onError={() =>
+                      setVideoLoadError('This video codec is not supported by your phone browser.')
                     }
-                  }}
-                  className="w-full max-h-[75vh] bg-black object-contain"
-                />
+                    onEnded={() => {
+                      setIsVideoPlaying(false);
+                      if (videoItems.length > 1) {
+                        stepVideoQueue(1);
+                      }
+                    }}
+                    className="w-full max-h-[70vh] bg-black object-contain"
+                  />
+                  <div className="border-t border-[#27272A] bg-[#0B0B0E] px-4 py-2.5">
+                    <CoolBeatVolumePanel
+                      volumePct={boostSettings.volumePct}
+                      beatMode={boostSettings.beatMode}
+                      isPlaying={isVideoPlaying}
+                      mediaElement={phoneVideoRef.current}
+                      compact
+                      onChangeVolume={(volumePct) => {
+                        const next: AudioBoostSettings = {
+                          volumePct: Math.min(200, Math.max(0, Math.round(volumePct))),
+                          beatMode: boostSettings.beatMode,
+                        };
+                        setBoostSettings(next);
+                        saveAudioBoostSettings(next);
+                        const el = phoneVideoRef.current;
+                        if (el) {
+                          attachMediaBoostGraph(el, next);
+                          resumeAudioBoostContext(el);
+                        }
+                      }}
+                      onChangeBeatMode={(beatMode: BeatMode) => {
+                        const next: AudioBoostSettings = {
+                          volumePct: boostSettings.volumePct,
+                          beatMode,
+                        };
+                        setBoostSettings(next);
+                        saveAudioBoostSettings(next);
+                        const el = phoneVideoRef.current;
+                        if (el) {
+                          attachMediaBoostGraph(el, next);
+                          resumeAudioBoostContext(el);
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
               )}
             </div>
           </div>

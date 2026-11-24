@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Users, Copy, Check, X, Tv, Play, Pause, Share2 } from 'lucide-react';
 import type { Movie, WatchPartyState } from '../types/cinema';
+import { buildPublicShareUrl } from '../utils/appUpdater';
 
 interface WatchPartyModalProps {
   isOpen: boolean;
@@ -61,9 +62,7 @@ export function WatchPartyModal({
 
   const handleCopyInvite = async () => {
     if (!partyState) return;
-    const shareUrl = new URL(window.location.href);
-    shareUrl.searchParams.set('party', partyState.roomCode);
-    const urlStr = shareUrl.toString();
+    const urlStr = buildPublicShareUrl({ party: partyState.roomCode });
 
     try {
       if (navigator.share) {

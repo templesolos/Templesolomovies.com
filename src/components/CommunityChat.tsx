@@ -13,6 +13,7 @@ import {
   SmilePlus,
   Smile,
   ArrowDown,
+  Share2,
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import {
@@ -528,9 +529,23 @@ export function CommunityChat({
                     {msg.username}
                     {isOwn && !msg.isSystem ? ' (you)' : ''}
                   </span>
-                  <span className="text-[11px] font-mono tabular-nums text-[#71717A] shrink-0">
-                    {formatTime(msg.timestamp)}
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {msg.movieRef && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenMovieById(msg.movieRef!.id)}
+                        aria-label={`Share / open details for ${msg.movieRef.title}`}
+                        title={`Open ${msg.movieRef.title} details`}
+                        className="inline-flex items-center gap-1 rounded border border-[#E5A93B]/35 bg-[#09090B] px-1.5 py-0.5 text-[11px] font-medium text-[#E5A93B] hover:border-[#E5A93B] hover:bg-[#E5A93B]/15 transition-colors cursor-pointer touch-manipulation"
+                      >
+                        <Share2 className="h-3 w-3" aria-hidden="true" />
+                        <span>Share</span>
+                      </button>
+                    )}
+                    <span className="text-[11px] font-mono tabular-nums text-[#71717A] shrink-0">
+                      {formatTime(msg.timestamp)}
+                    </span>
+                  </div>
                 </div>
 
                 <p className="text-sm text-[#D4D4D8] leading-relaxed break-words">

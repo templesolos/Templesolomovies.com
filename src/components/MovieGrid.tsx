@@ -16,6 +16,7 @@ import { getOptimizedPosterUrl } from '../services/cloudinary';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { Movie, MovieGenre, WatchProgressEntry } from '../types/cinema';
 import { formatFileSize, formatPlaybackTime } from '../utils/format';
+import { movieHasGenre } from '../utils/genres';
 import { searchOfflineIndex } from '../utils/offlineSearchIndex';
 
 export type CollectionFilter = 'all' | 'saved' | 'uploads';
@@ -53,6 +54,7 @@ const GENRES: Array<'All' | MovieGenre> = [
   'Nollywood',
   'Sci-Fi',
   'Music',
+  'Temple Music',
   'Drama',
   'Thriller',
   'Mystery',
@@ -254,17 +256,14 @@ export const MovieGrid = memo(function MovieGrid({
     acc[genre] =
       genre === 'All'
         ? scopedMovies.length
-        : genre === 'Music'
-        ? scopedMovies.filter((m) => m.genre === 'Music' || m.category === 'Music').length
-        : scopedMovies.filter((m) => m.genre === genre).length;
+        : scopedMovies.filter((m) => movieHasGenre(m, genre)).length;
     return acc;
   }, {});
 
   const filtered = scopedMovies
     .filter((m) => {
       if (selectedGenre === 'All') return true;
-      if (selectedGenre === 'Music') return m.genre === 'Music' || m.category === 'Music';
-      return m.genre === selectedGenre;
+      return movieHasGenre(m, selectedGenre);
     })
     .sort((a, b) => {
       if (searchQuery.trim()) {

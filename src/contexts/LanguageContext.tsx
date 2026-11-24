@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from 'react';
@@ -23,7 +24,8 @@ export const LANGUAGES: LanguageOption[] = [
   { code: 'pt', shortLabel: 'PT', nativeName: 'Português' },
 ];
 
-const STORAGE_KEY = 'tsm_lang';
+export const LANGUAGE_STORAGE_KEY = 'tsm_lang';
+const STORAGE_KEY = LANGUAGE_STORAGE_KEY;
 
 const TRANSLATIONS = {
   en: {
@@ -163,6 +165,9 @@ const TRANSLATIONS = {
     statsEmptyNotice: 'Save movies to your watchlist or play previews to build your viewing stats.',
     shareLink: 'Share Link',
     linkCopied: 'Link Copied',
+    generateQrCode: 'Generate QR Code',
+    hideQrCode: 'Hide QR Code',
+    smsShare: 'SMS Share',
     downloadAppZip: 'Download App (.zip)',
     likeMessage: 'Like',
     likedMessage: 'Liked',
@@ -430,6 +435,9 @@ const TRANSLATIONS = {
     statsEmptyNotice: 'Guarda películas en tu lista o reproduce avances para generar tus estadísticas.',
     shareLink: 'Compartir Enlace',
     linkCopied: 'Enlace Copiado',
+    generateQrCode: 'Generar Código QR',
+    hideQrCode: 'Ocultar Código QR',
+    smsShare: 'Enviar por SMS',
     downloadAppZip: 'Descargar App (.zip)',
     likeMessage: 'Me gusta',
     likedMessage: 'Te gusta',
@@ -697,6 +705,9 @@ const TRANSLATIONS = {
     statsEmptyNotice: 'Ajoutez des films à votre liste ou lancez un aperçu pour voir vos statistiques.',
     shareLink: 'Partager le Lien',
     linkCopied: 'Lien Copié',
+    generateQrCode: 'Générer un Code QR',
+    hideQrCode: 'Masquer le Code QR',
+    smsShare: 'Partager par SMS',
     downloadAppZip: 'Télécharger l’App (.zip)',
     likeMessage: 'J’aime',
     likedMessage: 'Aimé',
@@ -964,6 +975,9 @@ const TRANSLATIONS = {
     statsEmptyNotice: 'Speichere Filme auf deiner Merkliste oder spiele Vorschauen ab, um Statistiken zu sehen.',
     shareLink: 'Link teilen',
     linkCopied: 'Link kopiert',
+    generateQrCode: 'QR-Code generieren',
+    hideQrCode: 'QR-Code ausblenden',
+    smsShare: 'Per SMS teilen',
     downloadAppZip: 'App laden (.zip)',
     likeMessage: 'Gefällt mir',
     likedMessage: 'Gefällt dir',
@@ -1231,6 +1245,9 @@ const TRANSLATIONS = {
     statsEmptyNotice: 'Salve filmes na sua lista ou assista prévias para construir suas estatísticas.',
     shareLink: 'Compartilhar Link',
     linkCopied: 'Link Copiado',
+    generateQrCode: 'Gerar Código QR',
+    hideQrCode: 'Ocultar Código QR',
+    smsShare: 'Compartilhar por SMS',
     downloadAppZip: 'Baixar App (.zip)',
     likeMessage: 'Curtir',
     likedMessage: 'Curtido',
@@ -1375,8 +1392,12 @@ const LanguageContext = createContext<LanguageContextValue | null>(null);
 
 function detectInitialLanguage(): AppLanguage {
   if (typeof window === 'undefined') return 'en';
-  const stored = window.localStorage.getItem(STORAGE_KEY) as AppLanguage | null;
-  if (stored && stored in TRANSLATIONS) return stored;
+  try {
+    const stored = window.localStorage.getItem(STORAGE_KEY) as AppLanguage | null;
+    if (stored && stored in TRANSLATIONS) return stored;
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
   return 'en';
 }
 
@@ -1385,10 +1406,37 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.lang = language;
-    window.localStorage.setItem(STORAGE_KEY, language);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, language);
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
   }, [language]);
 
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== STORAGE_KEY) return;
+      const next = e.newValue as AppLanguage | null;
+      if (next && next in TRANSLATIONS) {
+        setLanguageState(next);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
   const setLanguage = useCallback((lang: AppLanguage) => {
+    if (!(lang in TRANSLATIONS)) return;
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = lang;
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(STORAGE_KEY, lang);
+      } catch {
+        // Ignore storage quota / privacy mode errors
+      }
+    }
     setLanguageState(lang);
   }, []);
 
@@ -1405,8 +1453,13 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     [language]
   );
 
+  const value = useMemo<LanguageContextValue>(
+    () => ({ language, setLanguage, t }),
+    [language, setLanguage, t]
+  );
+
   return (
-    <LanguageContext.Provider value={{ language, setLanguage, t }}>
+    <LanguageContext.Provider value={value}>
       {children}
     </LanguageContext.Provider>
   );

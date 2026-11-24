@@ -1,6 +1,7 @@
 import { memo, type ComponentType } from 'react';
 import { Download, Gamepad2, MessageSquare, Search, User } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { TempleNavHomeIcon } from './TempleLogo';
 
 export type MobileNavTab = 'home' | 'search' | 'downloads' | 'games' | 'lounge' | 'profile';
@@ -27,6 +28,11 @@ export const BottomNavBar = memo(function BottomNavBar({
   onSelectProfile,
 }: BottomNavBarProps) {
   const { t } = useLanguage();
+  const { isMicBusy } = usePWAInstall();
+
+  if (isMicBusy) {
+    return null;
+  }
 
   const tabs: Array<{
     id: MobileNavTab;

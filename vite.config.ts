@@ -5,8 +5,8 @@ import path from 'path';
 import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-const APP_CACHE_VERSION = 'v13';
-const APP_BUILD_ID = `v13-${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 12)}`;
+const APP_CACHE_VERSION = 'v17';
+const APP_BUILD_ID = `v17-${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 12)}`;
 
 function templeVersionManifestPlugin(): Plugin {
   return {
@@ -48,17 +48,18 @@ export default defineConfig(() => {
           'icons/icon-512.png',
           'icons/icon-512-maskable.png',
           'icons/apple-touch-icon.png',
+          'sw-music-notifications.js',
         ],
         manifest: false,
         workbox: {
-          cacheId: 'temple-cinema-v13',
+          cacheId: 'temple-cinema-v17',
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
+          importScripts: ['/sw-music-notifications.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: [
             'assets/**/*.{js,css,woff,woff2,png,jpg,jpeg,webp,svg}',
-            'index.html',
             'offline.html',
             'manifest.webmanifest',
             'favicon.ico',
@@ -69,21 +70,24 @@ export default defineConfig(() => {
             'icons/icon-512.png',
             'icons/icon-512-maskable.png',
             'icons/apple-touch-icon.png',
+            'sw-music-notifications.js',
           ],
           navigateFallback: null,
           runtimeCaching: [
             {
-              urlPattern: /\/version\.json(\?.*)?$/i,
+              urlPattern: /\/(?:version\.json|api\/version)(\?.*)?$/i,
               handler: 'NetworkOnly',
             },
             {
               urlPattern: ({ request, url }) =>
                 request.mode === 'navigate' &&
                 !url.searchParams.has('__aistudio_auth_token') &&
+                !url.searchParams.has('__storage_access_granted') &&
+                !url.searchParams.has('__auto_close') &&
                 !/^\/(?:api|auth|storage|ws|socket\.io|downloads|__)/.test(url.pathname),
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'temple-cinema-pages-v13',
+                cacheName: 'temple-cinema-pages-v17',
                 networkTimeoutSeconds: 3,
                 expiration: {
                   maxEntries: 8,

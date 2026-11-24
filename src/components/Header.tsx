@@ -19,10 +19,17 @@ import {
   ShieldCheck,
   Gamepad2,
   Clock,
+  Music2,
+  Pause,
+  Mic,
+  MicOff,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { LANGUAGES, useLanguage } from '../contexts/LanguageContext';
-import { WHATSAPP_CHANNEL_URL } from '../types/cinema';
+import { LANGUAGES, useLanguage, type AppLanguage } from '../contexts/LanguageContext';
+import { useMusicPlayer } from '../contexts/MusicPlayerContext';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useVoiceSearch } from '../hooks/useVoiceSearch';
+import { WHATSAPP_CHANNEL_URL, type Movie } from '../types/cinema';
 import {
   clearRecentSearches,
   loadRecentSearches,
@@ -32,6 +39,7 @@ import {
   saveRecentSearch,
 } from '../utils/offlineSearchIndex';
 import { resolveApiUrl } from '../services/cloudinary';
+import { buildPublicShareUrl, getPublicShareOrigin } from '../utils/appUpdater';
 import { PWAInstallButton } from './PWAInstallButton';
 import { TempleLogoIcon } from './TempleLogo';
 import type { UserWatchStats } from './MyStatsModal';
@@ -61,6 +69,8 @@ interface HeaderProps {
   onOpenWatchParty: () => void;
   onScrollToChat: () => void;
   onSelectCollection: (view: 'all' | 'saved' | 'uploads') => void;
+  onSelectLanguage?: (lang: AppLanguage) => void;
+  activeMovie?: Movie | null;
   onShareSite?: () => void;
   onLoggedOut: () => void;
 }
@@ -80,11 +90,15 @@ export const Header = memo(function Header({
   onOpenWatchParty,
   onScrollToChat,
   onSelectCollection,
+  onSelectLanguage,
+  activeMovie = null,
   onShareSite,
   onLoggedOut,
 }: HeaderProps) {
   const { user, profile, isAdmin, logOut, getIdToken } = useAuth();
   const { language, setLanguage, t } = useLanguage();
+  const { currentTrack, isPlaying, isMiniDismissed, pauseMusic, setExpanded } = useMusicPlayer();
+  const { isMicBusy } = usePWAInstall();
   const [menuOpen, setMenuOpen] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
@@ -94,6 +108,17 @@ export const Header = memo(function Header({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const langMenuRef = useRef<HTMLDivElement | null>(null);
   const searchContainerRef = useRef<HTMLFormElement | null>(null);
+
+  const { isListening: isVoiceListening, startListening: toggleVoiceSearch } = useVoiceSearch({
+    onTranscript: (spokenText, isFinal) => {
+      onSearchChange(spokenText);
+      if (isFinal) {
+        setRecentSearches(saveRecentSearch(spokenText));
+        setSearchDropdownOpen(false);
+        onSelectView('search', 'search-page');
+      }
+    },
+  });
 
   const currentLang = LANGUAGES.find((l) => l.code === language) || LANGUAGES[0];
 
@@ -127,9 +152,27 @@ export const Header = memo(function Header({
         setSearchDropdownOpen(false);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLangMenuOpen(false);
+        setMenuOpen(false);
+      }
+    };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
+
+  useEffect(() => {
+    if (isMicBusy) {
+      setMenuOpen(false);
+      setLangMenuOpen(false);
+      setSearchDropdownOpen(false);
+    }
+  }, [isMicBusy]);
 
   const handleLogOut = async () => {
     setMenuOpen(false);
@@ -193,12 +236,16 @@ export const Header = memo(function Header({
   };
 
   const handleSharePreviewLink = async () => {
-    const shareUrl = window.location.origin;
+    const shareUrl = activeMovie
+      ? buildPublicShareUrl({ movie: activeMovie.id })
+      : getPublicShareOrigin();
     if (navigator.share) {
       try {
         await navigator.share({
-          title: 'TEMPLE CINEMA — templesolosmovies.com',
-          text: 'Watch movies, listen to Afrobeats & soundtracks, and chat live on Temple Cinema.',
+          title: activeMovie ? activeMovie.title : 'TEMPLE CINEMA — templesolosmovies.com',
+          text: activeMovie
+            ? `Watch ${activeMovie.title} (${activeMovie.year}) on templesolosmovies.com`
+            : 'Watch movies, listen to Afrobeats & soundtracks, and chat live on Temple Cinema.',
           url: shareUrl,
         });
         return;
@@ -217,7 +264,13 @@ export const Header = memo(function Header({
   };
 
   return (
-    <header className="relative lg:sticky lg:top-0 z-40 border-b border-[#27272A] bg-[#09090B]">
+    <header
+      className={
+        isMicBusy
+          ? 'relative border-b border-[#27272A] bg-[#09090B]'
+          : 'relative lg:sticky lg:top-0 z-40 border-b border-[#27272A] bg-[#09090B]'
+      }
+    >
       <div className="mx-auto flex max-w-[1440px] flex-wrap md:flex-nowrap items-center justify-between gap-x-2.5 gap-y-2.5 sm:gap-5 px-3 sm:px-6 lg:px-8 py-2.5 sm:py-3 min-w-0">
         {/* Zone 1: Scalable Temple Cinema SVG Icon (28px) & Gold Wordmark */}
         <button
@@ -382,9 +435,17 @@ export const Header = memo(function Header({
               aria-expanded={searchDropdownOpen && recentSearches.length > 0}
               aria-controls="header-recent-searches-dropdown"
               aria-autocomplete="list"
-              placeholder={t('searchMoviesPlaceholder')}
+              placeholder={
+                isVoiceListening
+                  ? 'Listening... speak movie or song title'
+                  : t('searchMoviesPlaceholder')
+              }
               aria-label={t('searchMoviesPlaceholder')}
-              className="w-full rounded-full border border-[#3F3F46] bg-[#141418] py-2 pl-10 pr-8 text-base text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none transition-colors"
+              className={`w-full rounded-full border bg-[#141418] py-2 pl-10 ${
+                searchQuery ? 'pr-16' : 'pr-10'
+              } text-base text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none transition-colors ${
+                isVoiceListening ? 'border-[#E5A93B] ring-1 ring-[#E5A93B]/40' : 'border-[#3F3F46]'
+              }`}
             />
             {searchQuery && (
               <button
@@ -396,11 +457,30 @@ export const Header = memo(function Header({
                   searchInputRef?.current?.focus();
                 }}
                 aria-label={t('clearSearch')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 rounded p-0.5 text-[#71717A] hover:text-[#FAFAFA] cursor-pointer"
+                className="absolute right-9 top-1/2 -translate-y-1/2 rounded p-1 text-[#71717A] hover:text-[#FAFAFA] cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={toggleVoiceSearch}
+              aria-pressed={isVoiceListening}
+              aria-label={isVoiceListening ? 'Stop voice search' : 'Voice search'}
+              title={isVoiceListening ? 'Tap to stop listening' : 'Search by voice'}
+              className={`absolute right-2 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full transition-colors cursor-pointer touch-manipulation ${
+                isVoiceListening
+                  ? 'bg-[#E5A93B] text-[#09090B] animate-pulse'
+                  : 'text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#E5A93B]'
+              }`}
+            >
+              {isVoiceListening ? (
+                <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
 
             {searchDropdownOpen && recentSearches.length > 0 && (
               <div
@@ -460,11 +540,35 @@ export const Header = memo(function Header({
           <PWAInstallButton variant="header" />
         </div>
 
-        {/* Zone 3: Language Switcher + Install Prompt + Account Menu */}
+        {/* Zone 3: Now Playing Notification + Language Switcher + Install Prompt + Account Menu */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {isPlaying && currentTrack && !isMiniDismissed && !isMicBusy && (
+            <div className="inline-flex items-center rounded-lg border border-emerald-500/45 bg-emerald-500/10 text-xs overflow-hidden max-w-[140px] sm:max-w-[200px] shrink-0">
+              <button
+                type="button"
+                onClick={() => setExpanded(true)}
+                title={`Now Playing: ${currentTrack.title} — Tap to open player`}
+                className="min-h-[38px] inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 text-emerald-300 hover:bg-emerald-500/15 min-w-0 cursor-pointer"
+              >
+                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <Music2 className="h-3.5 w-3.5 shrink-0 hidden sm:inline" aria-hidden="true" />
+                <span className="truncate font-medium">{currentTrack.title}</span>
+              </button>
+              <button
+                type="button"
+                onClick={pauseMusic}
+                aria-label="Pause background music"
+                title="Pause music"
+                className="min-h-[38px] px-2 flex items-center justify-center border-l border-emerald-500/30 text-emerald-200 hover:bg-emerald-500/25 cursor-pointer shrink-0"
+              >
+                <Pause className="h-3 w-3 fill-current" aria-hidden="true" />
+              </button>
+            </div>
+          )}
           {/* Language Switcher */}
           <div className="relative" ref={langMenuRef}>
             <button
+              id="header-language-switcher"
               type="button"
               onClick={() => {
                 setLangMenuOpen((prev) => !prev);
@@ -472,20 +576,32 @@ export const Header = memo(function Header({
               }}
               aria-expanded={langMenuOpen}
               aria-haspopup="listbox"
+              aria-controls="header-language-listbox"
               aria-label={`${t('languageLabel')}: ${currentLang.nativeName}`}
-              className="inline-flex items-center gap-1 rounded-lg border border-[#27272A] bg-[#111114] px-2 sm:px-2.5 py-2 text-xs font-medium text-[#D4D4D8] hover:border-[#3F3F46] hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title={`${t('languageLabel')}: ${currentLang.nativeName}`}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#111114] px-2.5 py-2 text-xs font-medium text-[#D4D4D8] hover:border-[#E5A93B]/60 hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
             >
               <Globe className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
-              <span className="font-mono">{currentLang.shortLabel}</span>
-              <ChevronDown className="h-3 w-3 text-[#71717A] shrink-0" aria-hidden="true" />
+              <span className="font-mono font-semibold">{currentLang.shortLabel}</span>
+              <ChevronDown
+                className={`h-3 w-3 text-[#71717A] shrink-0 transition-transform ${
+                  langMenuOpen ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
             </button>
 
             {langMenuOpen && (
               <div
+                id="header-language-listbox"
                 role="listbox"
                 aria-label={t('languageLabel')}
-                className="absolute right-0 top-full mt-2 w-44 max-w-[calc(100vw-1.5rem)] rounded-xl border border-[#27272A] bg-[#111114] p-1.5 shadow-2xl z-50"
+                className="absolute right-0 top-full mt-2 w-48 max-w-[calc(100vw-1.5rem)] rounded-xl border border-[#27272A] bg-[#111114] p-1.5 shadow-2xl z-50"
               >
+                <div className="px-2.5 py-1.5 mb-1 border-b border-[#27272A] flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-[#A1A1AA]">
+                  <Globe className="h-3 w-3 text-[#E5A93B]" aria-hidden="true" />
+                  <span>{t('languageLabel')}</span>
+                </div>
                 {LANGUAGES.map((lang) => {
                   const selected = lang.code === language;
                   return (
@@ -495,10 +611,14 @@ export const Header = memo(function Header({
                       role="option"
                       aria-selected={selected}
                       onClick={() => {
-                        setLanguage(lang.code);
+                        if (onSelectLanguage) {
+                          onSelectLanguage(lang.code);
+                        } else {
+                          setLanguage(lang.code);
+                        }
                         setLangMenuOpen(false);
                       }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs transition-colors cursor-pointer ${
+                      className={`flex min-h-[40px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs transition-colors cursor-pointer ${
                         selected
                           ? 'bg-[#18181B] text-[#E5A93B] font-semibold'
                           : 'text-[#D4D4D8] hover:bg-[#18181B] hover:text-[#FAFAFA]'
@@ -507,7 +627,7 @@ export const Header = memo(function Header({
                       <span>{lang.nativeName}</span>
                       <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#71717A]">
                         {lang.shortLabel}
-                        {selected && <Check className="h-3 w-3 text-[#E5A93B]" aria-hidden="true" />}
+                        {selected && <Check className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />}
                       </span>
                     </button>
                   );

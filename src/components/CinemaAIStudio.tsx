@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   Sparkles,
   Search,
@@ -14,8 +15,10 @@ import {
   Copy,
   Check,
   Radio,
+  AlertTriangle,
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
+import { useMusicPlayer } from '../contexts/MusicPlayerContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { resolveApiUrl } from '../services/cloudinary';
 import { downsampleFloat32, float32ToPcmBase64, pcmBase64ToFloat32 } from '../utils/liveAudio';
@@ -42,9 +45,37 @@ interface VoiceTranscriptItem {
 
 const LIVE_VOICES = ['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir'] as const;
 
+function formatMicPermissionError(err: unknown): string {
+  const errName = err instanceof DOMException || err instanceof Error ? err.name : '';
+  const rawMessage = err instanceof Error ? err.message : '';
+  const lower = `${errName} ${rawMessage}`.toLowerCase();
+
+  if (
+    errName === 'NotAllowedError' ||
+    errName === 'PermissionDeniedError' ||
+    lower.includes('overlay') ||
+    lower.includes('denied') ||
+    lower.includes('dismissed')
+  ) {
+    return 'Microphone permission was blocked. If your phone warns about a screen overlay or blocks the prompt, close any floating bubbles/widgets on your screen or allow Microphone in browser site settings, then tap Retry.';
+  }
+  if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+    return 'No microphone was detected on this device.';
+  }
+  if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+    return 'Your microphone is currently in use by another app or call. Close the other app and try again.';
+  }
+  if (errName === 'SecurityError') {
+    return 'Microphone access requires HTTPS or opening Temple Cinema in its own full browser tab.';
+  }
+  return rawMessage || 'Microphone access is required for voice conversation.';
+}
+
 export function CinemaAIStudio() {
   const { t } = useLanguage();
-  const { setBusyActivity } = usePWAInstall();
+  const { setBusyActivity, isInIframe } = usePWAInstall();
+  const { pauseMusic } = useMusicPlayer();
+  const [isRequestingMicPermission, setIsRequestingMicPermission] = useState(false);
   const [activeTab, setActiveTab] = useState<StudioTab>(() =>
     typeof window !== 'undefined' && window.location.hash === '#ai-transcribe' ? 'transcribe' : 'chat'
   );
@@ -262,10 +293,17 @@ export function CinemaAIStudio() {
     };
   };
 
+  const prepareCleanViewportForMic = useCallback(() => {
+    pauseMusic();
+    flushSync(() => {
+      setIsRequestingMicPermission(true);
+      setBusyActivity('mic', true);
+    });
+  }, [pauseMusic, setBusyActivity]);
+
   const startVoiceSession = async () => {
     if (voiceStatus === 'connecting' || voiceStatus === 'live') return;
     setVoiceError(null);
-    setVoiceStatus('connecting');
     hadVoiceErrorRef.current = false;
     isLiveReadyRef.current = false;
 
@@ -273,7 +311,14 @@ export function CinemaAIStudio() {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error('Microphone access is not available in this browser.');
       }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      prepareCleanViewportForMic();
+      setVoiceStatus('connecting');
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } finally {
+        setIsRequestingMicPermission(false);
+      }
       micStreamRef.current = stream;
 
       let inputCtx: AudioContext;
@@ -368,11 +413,8 @@ export function CinemaAIStudio() {
       };
     } catch (err) {
       hadVoiceErrorRef.current = true;
-      setVoiceError(
-        err instanceof Error
-          ? err.message
-          : 'Microphone access is required for voice conversation.'
-      );
+      setIsRequestingMicPermission(false);
+      setVoiceError(formatMicPermissionError(err));
       setVoiceStatus('error');
       stopVoiceSession(true);
     }
@@ -444,7 +486,13 @@ export function CinemaAIStudio() {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
         throw new Error('Audio recording is not supported on this browser. You can still upload an audio file.');
       }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      prepareCleanViewportForMic();
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } finally {
+        setIsRequestingMicPermission(false);
+      }
       const preferredMimes = [
         'audio/webm;codecs=opus',
         'audio/webm',
@@ -489,9 +537,8 @@ export function CinemaAIStudio() {
       recorder.start(250);
       setIsRecordingClip(true);
     } catch (err) {
-      setTranscribeError(
-        err instanceof Error ? err.message : 'Microphone permission denied.'
-      );
+      setIsRequestingMicPermission(false);
+      setTranscribeError(formatMicPermissionError(err));
     }
   };
 
@@ -541,15 +588,15 @@ export function CinemaAIStudio() {
 
   useEffect(() => {
     const micActive =
+      isRequestingMicPermission ||
       voiceStatus === 'connecting' ||
       voiceStatus === 'live' ||
-      isRecordingClip ||
-      transcribing;
+      isRecordingClip;
     setBusyActivity('mic', micActive);
     return () => {
       setBusyActivity('mic', false);
     };
-  }, [voiceStatus, isRecordingClip, transcribing, setBusyActivity]);
+  }, [isRequestingMicPermission, voiceStatus, isRecordingClip, setBusyActivity]);
 
   return (
     <section
@@ -795,9 +842,33 @@ export function CinemaAIStudio() {
             {voiceError && (
               <div
                 role="alert"
-                className="rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200"
+                className="rounded-xl border border-red-500/40 bg-red-500/10 p-3.5 text-xs text-red-100 space-y-2.5"
               >
-                {voiceError}
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 text-red-300 shrink-0 mt-0.5" aria-hidden="true" />
+                  <p className="leading-relaxed">{voiceError}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <button
+                    type="button"
+                    onClick={() => void startVoiceSession()}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3 py-1.5 text-xs font-semibold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
+                  >
+                    <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Retry Voice Permission</span>
+                  </button>
+                  {isInIframe && typeof window !== 'undefined' && (
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-[#E5A93B]/50 bg-[#09090B] px-3 py-1.5 text-xs font-semibold text-[#E5A93B] hover:bg-[#18181B]"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Open Full Browser Tab</span>
+                    </a>
+                  )}
+                </div>
               </div>
             )}
 
@@ -927,9 +998,25 @@ export function CinemaAIStudio() {
                 {transcribeError && (
                   <div
                     role="alert"
-                    className="rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200"
+                    className="rounded-xl border border-red-500/40 bg-red-500/10 p-3.5 text-xs text-red-100 space-y-2.5"
                   >
-                    {transcribeError}
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="h-4 w-4 text-red-300 shrink-0 mt-0.5" aria-hidden="true" />
+                      <p className="leading-relaxed">{transcribeError}</p>
+                    </div>
+                    {isInIframe && typeof window !== 'undefined' && (
+                      <div className="pl-6">
+                        <a
+                          href={window.location.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-[#E5A93B]/50 bg-[#09090B] px-3 py-1.5 text-xs font-semibold text-[#E5A93B] hover:bg-[#18181B]"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>Open Full Browser Tab</span>
+                        </a>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
