@@ -3,7 +3,7 @@
 Watch movies, download movies, enjoy movies — built for everyone.
 
 **App:** Temple Cinema
-**Website:** https://templesolomovies.com
+**Website:** https://templesolomovies-com.vercel.app
 **Built by:** Maduba Chigozie Temple (templesolos)
 **From:** Umudioka, Anambra State, Nigeria
 
@@ -21,7 +21,7 @@ I am the creator of Temple Cinema.
 ## My Links
 
 - GitHub: https://github.com/templesolos
-- Website: https://templesolomovies.com
+- Website: https://templesolomovies-com.vercel.app
 
 ## Projects
 
