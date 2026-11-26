@@ -20,6 +20,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { resolveApiUrl } from '../../services/cloudinary';
+import { safeReadJson } from '../../utils/safeJson';
 import { stadiumAudio } from './audio';
 import {
   createRandomFreeKickSpot,
@@ -205,8 +206,8 @@ export function FootballArena({
     try {
       const resp = await fetch(resolveApiUrl('/api/games/football/leaderboard'));
       if (resp.ok) {
-        const data = (await resp.json()) as { leaderboard?: FootballLeaderboardEntry[] };
-        if (Array.isArray(data.leaderboard)) {
+        const data = await safeReadJson<{ leaderboard?: FootballLeaderboardEntry[] }>(resp);
+        if (data && Array.isArray(data.leaderboard)) {
           setLeaderboard(data.leaderboard);
         }
       }
@@ -270,12 +271,12 @@ export function FootballArena({
         }),
       });
       if (resp.ok) {
-        const data = (await resp.json()) as {
+        const data = await safeReadJson<{
           profile?: FootballPlayerProfile;
           leaderboard?: FootballLeaderboardEntry[];
-        };
-        if (data.profile) setProfile(data.profile);
-        if (Array.isArray(data.leaderboard)) setLeaderboard(data.leaderboard);
+        }>(resp);
+        if (data?.profile) setProfile(data.profile);
+        if (data && Array.isArray(data.leaderboard)) setLeaderboard(data.leaderboard);
       }
     } catch {
       // Offline local save already applied
@@ -302,12 +303,12 @@ export function FootballArena({
           }),
         });
         if (resp.ok) {
-          const data = (await resp.json()) as {
+          const data = await safeReadJson<{
             profile?: FootballPlayerProfile;
             leaderboard?: FootballLeaderboardEntry[];
-          };
-          if (data.profile) setProfile(data.profile);
-          if (Array.isArray(data.leaderboard)) setLeaderboard(data.leaderboard);
+          }>(resp);
+          if (data?.profile) setProfile(data.profile);
+          if (data && Array.isArray(data.leaderboard)) setLeaderboard(data.leaderboard);
         }
       } catch {
         // Ignore offline errors

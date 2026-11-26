@@ -14,6 +14,7 @@ import {
   STATIC_SHOWCASE_UPCOMING,
 } from '../data/staticShowcaseCatalog';
 import { resolveApiUrl } from '../services/cloudinary';
+import { extractApiErrorMessage, safeReadJson } from '../utils/safeJson';
 import type { MovieGenre, MovieQuality, UpcomingMovie } from '../types/cinema';
 
 const GUEST_SUBS_KEY = 'tsm_upcoming_subs';
@@ -95,8 +96,8 @@ export function useUpcomingNotifications({
       if (!resp.ok || !contentType.includes('application/json')) {
         throw new Error('Could not load upcoming releases.');
       }
-      const data = (await resp.json()) as { upcoming?: UpcomingMovie[] };
-      if (Array.isArray(data.upcoming)) {
+      const data = await safeReadJson<{ upcoming?: UpcomingMovie[] }>(resp);
+      if (data && Array.isArray(data.upcoming)) {
         const normalized = data.upcoming.map((item) => ({
           ...item,
           posterUrl: item.posterUrl.startsWith('/storage/')
@@ -226,15 +227,18 @@ export function useUpcomingNotifications({
         body: JSON.stringify({ email: targetEmail, action: 'subscribe' }),
       });
 
-      if (!resp.ok) {
-        const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || 'Failed to subscribe for release alerts.');
+      const data = await safeReadJson<{
+        subscriberCount?: number;
+        email?: string;
+        error?: string;
+      }>(resp);
+
+      if (!resp.ok || typeof data?.subscriberCount !== 'number') {
+        throw new Error(
+          extractApiErrorMessage(resp, data, 'Failed to subscribe for release alerts.')
+        );
       }
 
-      const data = (await resp.json()) as {
-        subscriberCount: number;
-        email: string;
-      };
       updateCountLocally(release.id, data.subscriberCount);
 
       if (!user) {
@@ -274,8 +278,10 @@ export function useUpcomingNotifications({
           body: JSON.stringify({ email: targetEmail, action: 'unsubscribe' }),
         });
         if (resp.ok) {
-          const data = (await resp.json()) as { subscriberCount: number };
-          updateCountLocally(release.id, data.subscriberCount);
+          const data = await safeReadJson<{ subscriberCount?: number }>(resp);
+          if (typeof data?.subscriberCount === 'number') {
+            updateCountLocally(release.id, data.subscriberCount);
+          }
         }
       }
 
@@ -324,12 +330,18 @@ export function useUpcomingNotifications({
         body: JSON.stringify({ email: targetEmail }),
       });
 
-      if (!resp.ok) {
-        const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || 'Could not subscribe to upcoming alerts.');
+      const data = await safeReadJson<{
+        subscribedIds?: string[];
+        email?: string;
+        error?: string;
+      }>(resp);
+
+      if (!resp.ok || !Array.isArray(data?.subscribedIds)) {
+        throw new Error(
+          extractApiErrorMessage(resp, data, 'Could not subscribe to upcoming alerts.')
+        );
       }
 
-      const data = (await resp.json()) as { subscribedIds: string[]; email: string };
       if (!user) {
         persistGuestSubs(data.subscribedIds, targetEmail);
       } else {
@@ -375,15 +387,15 @@ export function useUpcomingNotifications({
         body: form,
       });
 
-      if (!resp.ok) {
-        const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || 'Failed to schedule upcoming movie.');
+      const data = await safeReadJson<{ upcoming?: UpcomingMovie; error?: string }>(resp);
+
+      if (!resp.ok || !data?.upcoming) {
+        throw new Error(extractApiErrorMessage(resp, data, 'Failed to schedule upcoming movie.'));
       }
 
-      const data = (await resp.json()) as { upcoming: UpcomingMovie };
       setUpcomingMovies((prev) => {
-        if (prev.some((u) => u.id === data.upcoming.id)) return prev;
-        return [...prev, data.upcoming].sort((a, b) =>
+        if (prev.some((u) => u.id === data.upcoming!.id)) return prev;
+        return [...prev, data.upcoming!].sort((a, b) =>
           a.releaseDate.localeCompare(b.releaseDate)
         );
       });

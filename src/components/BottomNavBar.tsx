@@ -1,30 +1,34 @@
 import { memo, type ComponentType } from 'react';
-import { Download, Gamepad2, MessageSquare, Search, User } from 'lucide-react';
+import { Clapperboard, Download, Gamepad2, MessageCircle, Search, User } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { TempleNavHomeIcon } from './TempleLogo';
 
-export type MobileNavTab = 'home' | 'search' | 'downloads' | 'games' | 'lounge' | 'profile';
+export type MobileNavTab = 'home' | 'reels' | 'chat' | 'search' | 'downloads' | 'games' | 'profile';
 
 interface BottomNavBarProps {
   activeTab: MobileNavTab;
   activeDownloadsCount?: number;
+  unreadChatCount?: number;
   onSelectHome: () => void;
+  onSelectReels: () => void;
+  onSelectChat: () => void;
   onSelectSearch: () => void;
   onSelectDownloads: () => void;
   onSelectGames: () => void;
-  onSelectLounge: () => void;
   onSelectProfile: () => void;
 }
 
 export const BottomNavBar = memo(function BottomNavBar({
   activeTab,
   activeDownloadsCount = 0,
+  unreadChatCount = 0,
   onSelectHome,
+  onSelectReels,
+  onSelectChat,
   onSelectSearch,
   onSelectDownloads,
   onSelectGames,
-  onSelectLounge,
   onSelectProfile,
 }: BottomNavBarProps) {
   const { t } = useLanguage();
@@ -41,10 +45,11 @@ export const BottomNavBar = memo(function BottomNavBar({
     onClick: () => void;
   }> = [
     { id: 'home', label: t('navHome'), icon: TempleNavHomeIcon, onClick: onSelectHome },
+    { id: 'reels', label: 'Reels', icon: Clapperboard, onClick: onSelectReels },
+    { id: 'chat', label: 'Chat', icon: MessageCircle, onClick: onSelectChat },
     { id: 'search', label: t('navSearch'), icon: Search, onClick: onSelectSearch },
     { id: 'downloads', label: t('navDownloads'), icon: Download, onClick: onSelectDownloads },
     { id: 'games', label: 'Games', icon: Gamepad2, onClick: onSelectGames },
-    { id: 'lounge', label: t('navLounge'), icon: MessageSquare, onClick: onSelectLounge },
     { id: 'profile', label: t('navProfile'), icon: User, onClick: onSelectProfile },
   ];
 
@@ -53,7 +58,7 @@ export const BottomNavBar = memo(function BottomNavBar({
       aria-label="Mobile navigation"
       className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[#27272A] bg-[#0A0A0C]/98 pb-[env(safe-area-inset-bottom)] touch-manipulation"
     >
-      <div className="grid grid-cols-6 items-center h-16 max-w-xl mx-auto px-1">
+      <div className="grid grid-cols-7 items-center h-16 max-w-2xl mx-auto px-0.5">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -72,6 +77,11 @@ export const BottomNavBar = memo(function BottomNavBar({
                 {tab.id === 'downloads' && activeDownloadsCount > 0 && (
                   <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E6A93C] px-1 font-mono text-[9px] font-bold text-[#0A0A0C]">
                     {activeDownloadsCount}
+                  </span>
+                )}
+                {tab.id === 'chat' && unreadChatCount > 0 && (
+                  <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E6A93C] px-1 font-mono text-[9px] font-bold text-[#0A0A0C]">
+                    {unreadChatCount > 99 ? '99+' : unreadChatCount}
                   </span>
                 )}
               </span>

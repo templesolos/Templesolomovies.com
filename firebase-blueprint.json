@@ -21,6 +21,31 @@
           "minLength": 1,
           "maxLength": 32
         },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-zA-Z0-9_.]+$"
+        },
+        "bio": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "avatarUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "followersCount": {
+          "type": "number"
+        },
+        "followingCount": {
+          "type": "number"
+        },
+        "reelsCount": {
+          "type": "number"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -31,6 +56,585 @@
         }
       },
       "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "MemberProfile": {
+      "title": "MemberProfile",
+      "description": "Discoverable non-PII social profile for member lookup, follows, reels grids, and 1:1 chats.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-zA-Z0-9_.]+$"
+        },
+        "bio": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "avatarUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "favoriteGenre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "followersCount": {
+          "type": "number"
+        },
+        "followingCount": {
+          "type": "number"
+        },
+        "reelsCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "username", "bio", "avatarUrl", "followersCount", "followingCount", "reelsCount", "createdAt", "updatedAt"]
+    },
+    "FollowRelation": {
+      "title": "FollowRelation",
+      "description": "Follower relationship between two members.",
+      "type": "object",
+      "properties": {
+        "followId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "followerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["followId", "followerUid", "targetUid", "createdAt"]
+    },
+    "ReelPost": {
+      "title": "ReelPost",
+      "description": "Short-form MP4 video reel stored in Firebase Storage with engagement counters.",
+      "type": "object",
+      "properties": {
+        "reelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "authorUsername": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30
+        },
+        "authorAvatarUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "videoUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "storagePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "caption": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "movieId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "movieTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "moviePosterUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "fileSizeBytes": {
+          "type": "number"
+        },
+        "likesCount": {
+          "type": "number"
+        },
+        "commentsCount": {
+          "type": "number"
+        },
+        "viewsCount": {
+          "type": "number"
+        },
+        "sharesCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "reelId",
+        "authorUid",
+        "authorName",
+        "authorAvatarUrl",
+        "videoUrl",
+        "storagePath",
+        "caption",
+        "durationSec",
+        "fileSizeBytes",
+        "likesCount",
+        "commentsCount",
+        "viewsCount",
+        "sharesCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReelLike": {
+      "title": "ReelLike",
+      "description": "Single like record per authenticated user per reel.",
+      "type": "object",
+      "properties": {
+        "likeId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["likeId", "reelId", "userId", "createdAt"]
+    },
+    "ReelComment": {
+      "title": "ReelComment",
+      "description": "Comment posted on a reel.",
+      "type": "object",
+      "properties": {
+        "commentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "authorAvatarUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["commentId", "reelId", "authorUid", "authorName", "authorAvatarUrl", "text", "createdAt"]
+    },
+    "UserBlock": {
+      "title": "UserBlock",
+      "description": "Directional block record preventing interactions between two members.",
+      "type": "object",
+      "properties": {
+        "blockId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "blockerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "blockedUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["blockId", "blockerUid", "blockedUid", "createdAt"]
+    },
+    "ContentReport": {
+      "title": "ContentReport",
+      "description": "User-submitted safety report for a reel, profile, comment, or message.",
+      "type": "object",
+      "properties": {
+        "reportId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reporterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["reel", "user", "comment", "message"]
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "targetAuthorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "details": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["reportId", "reporterUid", "targetType", "targetId", "targetAuthorUid", "reason", "details", "createdAt"]
+    },
+    "PrivateChat": {
+      "title": "PrivateChat",
+      "description": "1:1 private conversation thread restricted strictly to its two participants.",
+      "type": "object",
+      "properties": {
+        "chatId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantA": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantB": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participants": {
+          "type": "array"
+        },
+        "participantNames": {
+          "type": "object"
+        },
+        "participantAvatars": {
+          "type": "object"
+        },
+        "lastMessageText": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "lastMessageType": {
+          "type": "string",
+          "enum": ["text", "reel", "movie"]
+        },
+        "lastSenderUid": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "unreadCounts": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "chatId",
+        "participantA",
+        "participantB",
+        "participants",
+        "participantNames",
+        "participantAvatars",
+        "lastMessageText",
+        "lastMessageType",
+        "lastSenderUid",
+        "lastMessageAt",
+        "unreadCounts",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PrivateChatMessage": {
+      "title": "PrivateChatMessage",
+      "description": "Message inside a 1:1 private chat supporting text, emoji reactions, and shared reel/movie cards.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chatId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantA": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantB": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participants": {
+          "type": "array"
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "text": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "messageType": {
+          "type": "string",
+          "enum": ["text", "reel", "movie"]
+        },
+        "sharedReel": {
+          "type": "object"
+        },
+        "sharedMovie": {
+          "type": "object"
+        },
+        "reactions": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "messageId",
+        "chatId",
+        "participantA",
+        "participantB",
+        "participants",
+        "senderUid",
+        "senderName",
+        "text",
+        "messageType",
+        "reactions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "In-app notification entry for follow, like, comment, or private message.",
+      "type": "object",
+      "properties": {
+        "notificationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "actorAvatarUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "type": {
+          "type": "string",
+          "enum": ["follow", "like", "comment", "message"]
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "previewText": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 180
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "notificationId",
+        "recipientUid",
+        "actorUid",
+        "actorName",
+        "actorAvatarUrl",
+        "type",
+        "previewText",
+        "read",
+        "createdAt"
+      ]
     },
     "PrivateAccount": {
       "title": "PrivateAccount",
@@ -106,6 +710,86 @@
         }
       },
       "required": ["movieId", "userId", "title", "genre", "quality", "year", "posterUrl", "addedAt"]
+    },
+    "SavedReel": {
+      "title": "SavedReel",
+      "description": "A short-form Reel bookmarked by a member for replay in their profile.",
+      "type": "object",
+      "properties": {
+        "reelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "authorUsername": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "authorAvatarUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "videoUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "movieId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "movieTitle": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "viewsCount": {
+          "type": "number"
+        },
+        "savedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "reelId",
+        "userId",
+        "authorUid",
+        "authorName",
+        "authorUsername",
+        "authorAvatarUrl",
+        "videoUrl",
+        "caption",
+        "movieId",
+        "movieTitle",
+        "durationSec",
+        "viewsCount",
+        "savedAt"
+      ]
     },
     "MovieRating": {
       "title": "MovieRating",
@@ -628,6 +1312,42 @@
       "schema": { "$ref": "#/entities/CatalogMovie" },
       "description": "Public non-PII catalog of uploaded and edited movies synced across all domains and container rebuilds."
     },
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/MemberProfile" },
+      "description": "Public non-PII social profile directory for username taps, follow counts, bio, avatar, and reels grid."
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/FollowRelation" },
+      "description": "Follower relationships keyed by followerUid__targetUid."
+    },
+    "/reels/{reelId}": {
+      "schema": { "$ref": "#/entities/ReelPost" },
+      "description": "Short-form MP4 reels uploaded to Firebase Storage."
+    },
+    "/reelLikes/{likeId}": {
+      "schema": { "$ref": "#/entities/ReelLike" },
+      "description": "Single like record per user per reel keyed by reelId__userId."
+    },
+    "/reels/{reelId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/ReelComment" },
+      "description": "Comments posted on a reel."
+    },
+    "/blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/UserBlock" },
+      "description": "User block records keyed by blockerUid__blockedUid."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ContentReport" },
+      "description": "Safety reports submitted by authenticated users."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/PrivateChat" },
+      "description": "1:1 private conversation summaries accessible strictly to the two participants."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/PrivateChatMessage" },
+      "description": "Real-time messages inside a 1:1 private chat."
+    },
     "/users/{userId}/public/profile": {
       "schema": { "$ref": "#/entities/PublicUserProfile" },
       "description": "Public display name and genre preference for a member."
@@ -636,9 +1356,17 @@
       "schema": { "$ref": "#/entities/PrivateAccount" },
       "description": "Isolated private email and account metadata readable only by the owner."
     },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Per-user in-app notifications for follows, likes, comments, and private messages."
+    },
     "/users/{userId}/savedMovies/{movieId}": {
       "schema": { "$ref": "#/entities/SavedMovie" },
       "description": "Personalized saved watchlist entries belonging to the member."
+    },
+    "/users/{userId}/savedReels/{reelId}": {
+      "schema": { "$ref": "#/entities/SavedReel" },
+      "description": "Bookmarked reels saved by the member for later viewing in their profile."
     },
     "/users/{userId}/watchProgress/{movieId}": {
       "schema": { "$ref": "#/entities/WatchProgress" },

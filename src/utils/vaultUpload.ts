@@ -1,6 +1,7 @@
 import { resolveApiUrl, type UploadSpeedStats } from '../services/cloudinary';
 import type { Movie } from '../types/cinema';
 import { formatFileSize } from './format';
+import { safeReadJson } from './safeJson';
 
 export class UploadPausedError extends Error {
   constructor(message = 'Upload paused.') {
@@ -535,11 +536,11 @@ export async function uploadMovieToVaultServer(params: {
           }
         );
         if (statusRes.ok) {
-          const statusData = (await statusRes.json()) as {
+          const statusData = await safeReadJson<{
             uploadId?: string;
             uploadedIndices?: number[];
-          };
-          if (statusData.uploadId && Array.isArray(statusData.uploadedIndices)) {
+          }>(statusRes);
+          if (statusData?.uploadId && Array.isArray(statusData.uploadedIndices)) {
             uploadId = statusData.uploadId;
             for (const idx of statusData.uploadedIndices) {
               if (Number.isInteger(idx) && idx >= 0 && idx < totalChunks) {

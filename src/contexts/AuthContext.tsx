@@ -41,7 +41,13 @@ import type { Movie, MovieGenre } from '../types/cinema';
 export interface UserProfile {
   uid: string;
   displayName: string;
+  username?: string;
+  bio?: string;
+  avatarUrl?: string;
   favoriteGenre?: MovieGenre;
+  followersCount?: number;
+  followingCount?: number;
+  reelsCount?: number;
 }
 
 export interface SavedMovieEntry {
@@ -52,6 +58,12 @@ export interface SavedMovieEntry {
   quality: string;
   year: number;
   posterUrl: string;
+}
+
+export interface ProfileSocialPatch {
+  username?: string;
+  bio?: string;
+  avatarUrl?: string;
 }
 
 interface AuthContextValue {
@@ -71,7 +83,11 @@ interface AuthContextValue {
     tokens: string | { idToken?: string | null; accessToken?: string | null }
   ) => Promise<void>;
   logOut: () => Promise<void>;
-  updateUserProfile: (displayName: string, favoriteGenre?: MovieGenre) => Promise<void>;
+  updateUserProfile: (
+    displayName: string,
+    favoriteGenre?: MovieGenre,
+    socialPatch?: ProfileSocialPatch
+  ) => Promise<void>;
   toggleSaveMovie: (movie: Movie) => Promise<boolean>;
   isMovieSaved: (movieId: string) => boolean;
   getIdToken: (forceRefresh?: boolean) => Promise<string | null>;
@@ -91,6 +107,16 @@ function sanitizeDisplayName(name: string, fallbackEmail?: string | null): strin
   return 'Member';
 }
 
+export function sanitizeUsername(raw: string, uid: string, fallbackName?: string): string {
+  const source = (raw || fallbackName || 'member').toLowerCase().replace(/[^a-z0-9_.]/g, '');
+  const base = source.slice(0, 22);
+  if (base.length >= 3) {
+    return base;
+  }
+  const suffix = uid.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 5) || 'user1';
+  return `temple_${suffix}`.slice(0, 30);
+}
+
 function ensureUserDocuments(user: User, preferredName?: string): Promise<void> {
   const existingPromise = pendingUserInit.get(user.uid);
   if (existingPromise) {
@@ -102,6 +128,13 @@ function ensureUserDocuments(user: User, preferredName?: string): Promise<void> 
       preferredName || user.displayName || '',
       user.email
     );
+    const defaultUsername = sanitizeUsername('', user.uid, displayName);
+    const defaultAvatarUrl = (user.photoURL || '').slice(0, 1000);
+
+    let existingBio = '';
+    let existingUsername = defaultUsername;
+    let existingAvatarUrl = defaultAvatarUrl;
+    let existingFavoriteGenre: string | undefined;
 
     const publicPath = `users/${user.uid}/public/profile`;
     const publicRef = doc(db, 'users', user.uid, 'public', 'profile');
@@ -111,12 +144,49 @@ function ensureUserDocuments(user: User, preferredName?: string): Promise<void> 
         await setDoc(publicRef, {
           uid: user.uid,
           displayName,
+          username: defaultUsername,
+          bio: '',
+          avatarUrl: defaultAvatarUrl,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+      } else {
+        const d = snap.data() as Record<string, unknown>;
+        if (typeof d.bio === 'string') existingBio = d.bio.slice(0, 240);
+        if (typeof d.username === 'string' && d.username.length >= 3) {
+          existingUsername = d.username.slice(0, 30);
+        }
+        if (typeof d.avatarUrl === 'string') existingAvatarUrl = d.avatarUrl.slice(0, 1000);
+        if (typeof d.favoriteGenre === 'string') existingFavoriteGenre = d.favoriteGenre.slice(0, 32);
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, publicPath);
+    }
+
+    const memberProfilePath = `profiles/${user.uid}`;
+    const memberProfileRef = doc(db, 'profiles', user.uid);
+    try {
+      const memberSnap = await getDocFromServer(memberProfileRef);
+      if (!memberSnap.exists()) {
+        const payload: Record<string, unknown> = {
+          uid: user.uid,
+          displayName,
+          username: sanitizeUsername(existingUsername, user.uid, displayName),
+          bio: existingBio,
+          avatarUrl: existingAvatarUrl,
+          followersCount: 0,
+          followingCount: 0,
+          reelsCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (existingFavoriteGenre) {
+          payload.favoriteGenre = existingFavoriteGenre;
+        }
+        await setDoc(memberProfileRef, payload);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, memberProfilePath);
     }
 
     if (user.email) {
@@ -276,17 +346,59 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           const data = snap.data() as {
             uid?: string;
             displayName?: string;
+            username?: string;
+            bio?: string;
+            avatarUrl?: string;
             favoriteGenre?: MovieGenre;
           };
-          setProfile({
+          setProfile((prev) => ({
+            ...prev,
             uid: data.uid || user.uid,
             displayName: data.displayName || user.displayName || 'Member',
-            favoriteGenre: data.favoriteGenre,
-          });
+            username: data.username || prev?.username || sanitizeUsername('', user.uid, data.displayName),
+            bio: typeof data.bio === 'string' ? data.bio : prev?.bio ?? '',
+            avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : prev?.avatarUrl ?? (user.photoURL || ''),
+            favoriteGenre: data.favoriteGenre ?? prev?.favoriteGenre,
+          }));
         }
       },
       (err) => {
         handleFirestoreError(err, OperationType.GET, profilePath);
+      }
+    );
+
+    const memberProfilePath = `profiles/${user.uid}`;
+    const memberProfileRef = doc(db, 'profiles', user.uid);
+    const unsubMemberProfile = onSnapshot(
+      memberProfileRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as {
+            uid?: string;
+            displayName?: string;
+            username?: string;
+            bio?: string;
+            avatarUrl?: string;
+            favoriteGenre?: MovieGenre;
+            followersCount?: number;
+            followingCount?: number;
+            reelsCount?: number;
+          };
+          setProfile((prev) => ({
+            uid: data.uid || user.uid,
+            displayName: data.displayName || prev?.displayName || user.displayName || 'Member',
+            username: data.username || prev?.username || sanitizeUsername('', user.uid, data.displayName),
+            bio: typeof data.bio === 'string' ? data.bio : prev?.bio ?? '',
+            avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : prev?.avatarUrl ?? '',
+            favoriteGenre: data.favoriteGenre ?? prev?.favoriteGenre,
+            followersCount: Number(data.followersCount) || 0,
+            followingCount: Number(data.followingCount) || 0,
+            reelsCount: Number(data.reelsCount) || 0,
+          }));
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, memberProfilePath);
       }
     );
 
@@ -316,6 +428,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     return () => {
       unsubProfile();
+      unsubMemberProfile();
       unsubSaved();
     };
   }, [authReady, user]);
@@ -409,11 +522,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const updateUserProfile = useCallback(
-    async (displayName: string, favoriteGenre?: MovieGenre) => {
+    async (
+      displayName: string,
+      favoriteGenre?: MovieGenre,
+      socialPatch?: ProfileSocialPatch
+    ) => {
       if (!user) return;
       const cleanName = sanitizeDisplayName(displayName, user.email);
-      await updateProfile(user, { displayName: cleanName });
+      await updateProfile(user, {
+        displayName: cleanName,
+        ...(socialPatch?.avatarUrl ? { photoURL: socialPatch.avatarUrl } : {}),
+      }).catch(() => {});
       await ensureUserDocuments(user, cleanName);
+
+      const cleanUsername = socialPatch?.username !== undefined
+        ? sanitizeUsername(socialPatch.username, user.uid, cleanName)
+        : undefined;
+      const cleanBio = socialPatch?.bio !== undefined ? socialPatch.bio.trim().slice(0, 240) : undefined;
+      const cleanAvatar = socialPatch?.avatarUrl !== undefined ? socialPatch.avatarUrl.trim().slice(0, 1000) : undefined;
 
       const profilePath = `users/${user.uid}/public/profile`;
       const profileRef = doc(db, 'users', user.uid, 'public', 'profile');
@@ -422,12 +548,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           displayName: cleanName,
           updatedAt: serverTimestamp(),
         };
-        if (favoriteGenre) {
-          payload.favoriteGenre = favoriteGenre;
-        }
+        if (favoriteGenre) payload.favoriteGenre = favoriteGenre;
+        if (cleanUsername !== undefined) payload.username = cleanUsername;
+        if (cleanBio !== undefined) payload.bio = cleanBio;
+        if (cleanAvatar !== undefined) payload.avatarUrl = cleanAvatar;
         await updateDoc(profileRef, payload);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, profilePath);
+      }
+
+      const memberPath = `profiles/${user.uid}`;
+      const memberRef = doc(db, 'profiles', user.uid);
+      try {
+        const memberPayload: Record<string, unknown> = {
+          displayName: cleanName,
+          updatedAt: serverTimestamp(),
+        };
+        if (favoriteGenre) memberPayload.favoriteGenre = favoriteGenre;
+        if (cleanUsername !== undefined) memberPayload.username = cleanUsername;
+        if (cleanBio !== undefined) memberPayload.bio = cleanBio;
+        if (cleanAvatar !== undefined) memberPayload.avatarUrl = cleanAvatar;
+        await updateDoc(memberRef, memberPayload);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, memberPath);
       }
     },
     [user]

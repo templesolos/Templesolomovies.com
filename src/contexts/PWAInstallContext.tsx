@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { ArrowDown, ArrowUpRight, Download, ExternalLink, Share, Smartphone, X } from 'lucide-react';
 import { resolveApiUrl } from '../services/cloudinary';
+import { safeReadJson } from '../utils/safeJson';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -183,8 +184,8 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
     // Check APK availability via lightweight JSON API so startup produces zero 404 console errors
     const controller = new AbortController();
     fetch(resolveApiUrl('/api/apk-status'), { signal: controller.signal })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { available?: boolean; sizeBytes?: number } | null) => {
+      .then((res) => (res.ok ? safeReadJson<{ available?: boolean; sizeBytes?: number }>(res) : null))
+      .then((data) => {
         setHasApkFile(Boolean(data?.available));
         setApkSizeBytes(typeof data?.sizeBytes === 'number' ? data.sizeBytes : 0);
       })
@@ -204,7 +205,8 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
     try {
       const res = await fetch(resolveApiUrl('/api/apk-status'));
       if (!res.ok) return;
-      const data = (await res.json()) as { available?: boolean; sizeBytes?: number };
+      const data = await safeReadJson<{ available?: boolean; sizeBytes?: number }>(res);
+      if (!data) return;
       setHasApkFile(Boolean(data?.available));
       setApkSizeBytes(typeof data?.sizeBytes === 'number' ? data.sizeBytes : 0);
     } catch {

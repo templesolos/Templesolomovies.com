@@ -20,8 +20,9 @@ import {
 import { useLanguage } from '../contexts/LanguageContext';
 import { useMusicPlayer } from '../contexts/MusicPlayerContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { resolveApiUrl } from '../services/cloudinary';
+import { resolveApiUrl, resolveWsUrl } from '../services/cloudinary';
 import { downsampleFloat32, float32ToPcmBase64, pcmBase64ToFloat32 } from '../utils/liveAudio';
+import { extractApiErrorMessage, safeReadJson } from '../utils/safeJson';
 
 type StudioTab = 'chat' | 'voice' | 'transcribe';
 
@@ -144,13 +145,16 @@ export function CinemaAIStudio() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: trimmed, history: apiHistory }),
       });
-      const data = (await res.json()) as {
+      const data = await safeReadJson<{
         reply?: string;
         sources?: ChatSource[];
         error?: string;
-      };
+      }>(res);
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to get AI response.');
+        throw new Error(extractApiErrorMessage(res, data, 'Failed to get AI response.'));
+      }
+      if (!data) {
+        throw new Error('The concierge server returned an empty response. Please try again.');
       }
       setChatHistory((prev) => [
         ...prev,
@@ -181,6 +185,8 @@ export function CinemaAIStudio() {
   const micStreamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const muteGainNodeRef = useRef<GainNode | null>(null);
+  const liveReadyTimeoutRef = useRef<number | null>(null);
   const nextPlayTimeRef = useRef<number>(0);
   const activeAudioSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const isLiveReadyRef = useRef(false);
@@ -205,12 +211,20 @@ export function CinemaAIStudio() {
 
   const stopVoiceSession = useCallback(
     (preserveError = false) => {
+      if (liveReadyTimeoutRef.current !== null) {
+        window.clearTimeout(liveReadyTimeoutRef.current);
+        liveReadyTimeoutRef.current = null;
+      }
       isLiveReadyRef.current = false;
       clearPlaybackQueue();
       if (processorRef.current) {
         processorRef.current.onaudioprocess = null;
         processorRef.current.disconnect();
         processorRef.current = null;
+      }
+      if (muteGainNodeRef.current) {
+        muteGainNodeRef.current.disconnect();
+        muteGainNodeRef.current = null;
       }
       if (sourceNodeRef.current) {
         sourceNodeRef.current.disconnect();
@@ -340,34 +354,53 @@ export function CinemaAIStudio() {
       outputCtxRef.current = outputCtx;
       nextPlayTimeRef.current = outputCtx.currentTime;
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(
-        `${protocol}//${window.location.host}/ws/live?voice=${encodeURIComponent(selectedVoice)}`
+        resolveWsUrl(`/ws/live?voice=${encodeURIComponent(selectedVoice)}`)
       );
       liveWsRef.current = ws;
+
+      liveReadyTimeoutRef.current = window.setTimeout(() => {
+        if (!isLiveReadyRef.current && liveWsRef.current === ws) {
+          hadVoiceErrorRef.current = true;
+          setVoiceError('Live voice connection timed out. Check your network or GEMINI_API_KEY configuration.');
+          setVoiceStatus('error');
+          stopVoiceSession(true);
+        }
+      }, 12_000);
 
       ws.onopen = () => {
         const source = inputCtx.createMediaStreamSource(stream);
         const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+        // Zero-gain node keeps ScriptProcessor ticking without playing raw mic audio out of speakers (echo loop)
+        const muteGain = inputCtx.createGain();
+        muteGain.gain.value = 0;
+
         sourceNodeRef.current = source;
         processorRef.current = processor;
+        muteGainNodeRef.current = muteGain;
 
         processor.onaudioprocess = (e) => {
           if (liveWsRef.current?.readyState !== WebSocket.OPEN || !isLiveReadyRef.current) return;
-          const resampled = downsampleFloat32(
-            e.inputBuffer.getChannelData(0),
-            inputCtx.sampleRate,
-            16000
-          );
-          const pcmBase64 = float32ToPcmBase64(resampled);
-          liveWsRef.current.send(JSON.stringify({ audio: pcmBase64 }));
+          try {
+            const resampled = downsampleFloat32(
+              e.inputBuffer.getChannelData(0),
+              inputCtx.sampleRate,
+              16000
+            );
+            const pcmBase64 = float32ToPcmBase64(resampled);
+            liveWsRef.current.send(JSON.stringify({ audio: pcmBase64 }));
+          } catch {
+            // Ignore transient closed-socket write races
+          }
         };
 
         source.connect(processor);
-        processor.connect(inputCtx.destination);
+        processor.connect(muteGain);
+        muteGain.connect(inputCtx.destination);
       };
 
       ws.onmessage = (event) => {
+        if (typeof event.data !== 'string') return;
         try {
           const msg = JSON.parse(event.data) as {
             type?: string;
@@ -376,6 +409,10 @@ export function CinemaAIStudio() {
             message?: string;
           };
           if (msg.type === 'ready') {
+            if (liveReadyTimeoutRef.current !== null) {
+              window.clearTimeout(liveReadyTimeoutRef.current);
+              liveReadyTimeoutRef.current = null;
+            }
             isLiveReadyRef.current = true;
             setVoiceStatus('live');
           } else if (msg.type === 'audio' && msg.data) {
@@ -408,6 +445,11 @@ export function CinemaAIStudio() {
 
       ws.onclose = () => {
         if (liveWsRef.current === ws) {
+          if (!isLiveReadyRef.current && !hadVoiceErrorRef.current) {
+            hadVoiceErrorRef.current = true;
+            setVoiceError('Live voice session closed before connecting.');
+            setVoiceStatus('error');
+          }
           stopVoiceSession(hadVoiceErrorRef.current);
         }
       };
@@ -424,9 +466,13 @@ export function CinemaAIStudio() {
     e.preventDefault();
     const clean = voiceTextDraft.trim();
     if (!clean || liveWsRef.current?.readyState !== WebSocket.OPEN) return;
-    liveWsRef.current.send(JSON.stringify({ text: clean }));
-    appendVoiceTranscript('you', clean);
-    setVoiceTextDraft('');
+    try {
+      liveWsRef.current.send(JSON.stringify({ text: clean }));
+      appendVoiceTranscript('you', clean);
+      setVoiceTextDraft('');
+    } catch {
+      setVoiceError('Could not send text prompt — voice session disconnected.');
+    }
   };
 
   // --- Tab 3: Audio Transcription (gemini-3.5-transcribe) ---

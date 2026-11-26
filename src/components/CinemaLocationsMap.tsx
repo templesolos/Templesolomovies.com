@@ -12,6 +12,7 @@ import {
 import { MapPin, Navigation, Search, Star } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { resolveApiUrl } from '../services/cloudinary';
+import { safeReadJson } from '../utils/safeJson';
 
 interface CinemaPlaceResult {
   id: string;
@@ -333,8 +334,8 @@ export function CinemaLocationsMap() {
     if (apiKey) return;
     let active = true;
     fetch(resolveApiUrl('/api/maps-config'))
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { apiKey?: string } | null) => {
+      .then((res) => (res.ok ? safeReadJson<{ apiKey?: string }>(res) : null))
+      .then((data) => {
         if (active && data?.apiKey) {
           setApiKey(data.apiKey);
         }

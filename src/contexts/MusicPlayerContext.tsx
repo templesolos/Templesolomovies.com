@@ -11,6 +11,7 @@ import {
 import type { MusicTrack, SpotifySessionStatus } from '../types/music';
 import { resolveOfflineMovieUrl } from '../hooks/useDownloadManager';
 import { resolveApiUrl } from '../services/cloudinary';
+import { safeReadJson } from '../utils/safeJson';
 import {
   applyAudioBoostToElement,
   attachMediaBoostGraph,
@@ -609,8 +610,8 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       });
       const ct = (resp.headers.get('content-type') || '').toLowerCase();
       if (!resp.ok || !ct.includes('application/json')) return;
-      const data = (await resp.json()) as SpotifySessionStatus;
-      setSpotifyStatus(data);
+      const data = await safeReadJson<SpotifySessionStatus>(resp);
+      if (data) setSpotifyStatus(data);
     } catch {
       // Keep default status cleanly
     }
@@ -700,10 +701,10 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
           });
           const ct = (resp.headers.get('content-type') || '').toLowerCase();
           if (resp.ok && ct.includes('application/json')) {
-            const data = (await resp.json()) as { tracks?: MusicTrack[]; error?: string };
-            if (Array.isArray(data.tracks) && data.tracks.length > 0) {
+            const data = await safeReadJson<{ tracks?: MusicTrack[]; error?: string }>(resp);
+            if (data && Array.isArray(data.tracks) && data.tracks.length > 0) {
               nextTracks = data.tracks;
-            } else if (data.error) {
+            } else if (data?.error) {
               backendError = data.error;
             }
           }
@@ -854,8 +855,8 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
             credentials: 'include',
             headers: authHeaders(),
           })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((data: { accessToken?: string } | null) => {
+            .then((r) => (r.ok ? safeReadJson<{ accessToken?: string }>(r) : null))
+            .then((data) => {
               if (data?.accessToken) {
                 cb(data.accessToken);
               }
@@ -933,8 +934,8 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
         headers: authHeaders(),
       });
       if (!resp.ok) return null;
-      const data = (await resp.json()) as { accessToken?: string };
-      return data.accessToken || null;
+      const data = await safeReadJson<{ accessToken?: string }>(resp);
+      return data?.accessToken || null;
     } catch {
       return null;
     }
@@ -1529,14 +1530,14 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
         showNotice('Spotify OAuth requires the Node backend; 30s music previews work directly below.');
         return;
       }
-      const data = (await resp.json()) as {
+      const data = await safeReadJson<{
         configured?: boolean;
         url?: string | null;
         message?: string;
-      };
-      if (!data.configured || !data.url) {
+      }>(resp);
+      if (!data?.configured || !data.url) {
         showNotice(
-          data.message ||
+          data?.message ||
             'Configure SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET to enable Spotify login.'
         );
         return;

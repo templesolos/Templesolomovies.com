@@ -1,0 +1,13 @@
+node_modules
+dist
+dev-dist
+storage
+.git
+.aistudio
+.env
+.env.*
+!.env.example
+*.log
+npm-debug.log*
+firestore.rules.test.ts
+security_spec.md

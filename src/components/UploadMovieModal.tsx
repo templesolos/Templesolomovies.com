@@ -24,6 +24,8 @@ import {
   CloudinaryUploadPausedError,
   compressPosterIfNeeded,
   getCloudinaryConfig,
+  hydrateCloudinaryConfigFromServer,
+  normalizeCloudName,
   resolveApiUrl,
   saveLocalCloudinaryConfig,
   uploadToCloudinaryUnsigned,
@@ -31,6 +33,7 @@ import {
 } from '../services/cloudinary';
 import type { Movie, MovieGenre, MovieQuality } from '../types/cinema';
 import { formatDurationSeconds, formatFileSize } from '../utils/format';
+import { safeReadJson } from '../utils/safeJson';
 import {
   discardSavedVaultUpload,
   formatUploadTelemetry,
@@ -49,6 +52,7 @@ import { VideoCompressPanel } from './VideoCompressPanel';
 interface UploadMovieModalProps {
   isOpen: boolean;
   defaultUploader: string;
+  initialMediaKind?: 'video' | 'music';
   onClose: () => void;
   onUploaded: (movie: Movie) => void;
 }
@@ -103,11 +107,15 @@ function validateSelectedPosterFile(file: File): string | null {
 export function UploadMovieModal({
   isOpen,
   defaultUploader,
+  initialMediaKind = 'video',
   onClose,
   onUploaded,
 }: UploadMovieModalProps) {
-  const { getIdToken } = useAuth();
-  const [uploadMediaKind, setUploadMediaKind] = useState<'video' | 'music'>('video');
+  const { user, getIdToken } = useAuth();
+  const [uploadMediaKind, setUploadMediaKind] = useState<'video' | 'music'>(initialMediaKind);
+  const [uploadTarget, setUploadTarget] = useState<'server' | 'cloudinary'>(() =>
+    getCloudinaryConfig().isConfigured ? 'cloudinary' : 'server'
+  );
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoDurationSec, setVideoDurationSec] = useState(0);
   const [posterFile, setPosterFile] = useState<File | null>(null);
@@ -115,7 +123,9 @@ export function UploadMovieModal({
   const [title, setTitle] = useState('');
   const [artist, setArtist] = useState('');
   const [musicSubGenre, setMusicSubGenre] = useState<string>('Afrobeats');
-  const [genre, setGenre] = useState<MovieGenre>('Action');
+  const [genre, setGenre] = useState<MovieGenre>(() =>
+    initialMediaKind === 'music' ? 'Temple Music' : 'Action'
+  );
   const [year, setYear] = useState(String(new Date().getFullYear()));
   const [quality, setQuality] = useState<MovieQuality>('1080p HD');
   const [duration, setDuration] = useState('');
@@ -125,7 +135,7 @@ export function UploadMovieModal({
   const [country, setCountry] = useState('Nigeria');
   const [category, setCategory] = useState<
     'Movies' | 'Series' | 'Music' | 'Anime' | 'Nollywood' | 'K-Drama'
-  >('Movies');
+  >(() => (initialMediaKind === 'music' ? 'Music' : 'Movies'));
   const [trailerUrl, setTrailerUrl] = useState('');
   const [synopsis, setSynopsis] = useState('');
 
@@ -139,6 +149,7 @@ export function UploadMovieModal({
   const [uploadStatusText, setUploadStatusText] = useState('');
   const [uploadSpeedText, setUploadSpeedText] = useState('');
   const [error, setError] = useState('');
+  const [cloudConfig, setCloudConfig] = useState(() => getCloudinaryConfig());
   const [needsCloudSetup, setNeedsCloudSetup] = useState(false);
   const [cloudNameInput, setCloudNameInput] = useState(() => getCloudinaryConfig().cloudName);
   const [cloudPresetInput, setCloudPresetInput] = useState(() => getCloudinaryConfig().uploadPreset);
@@ -154,6 +165,23 @@ export function UploadMovieModal({
       setUploader(defaultUploader);
     }
   }, [defaultUploader]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setUploadMediaKind(initialMediaKind);
+    if (initialMediaKind === 'music') {
+      setCategory('Music');
+      setGenre('Temple Music');
+    }
+    void hydrateCloudinaryConfigFromServer().then((cfg) => {
+      setCloudConfig(cfg);
+      if (cfg.cloudName) setCloudNameInput(cfg.cloudName);
+      if (cfg.uploadPreset) setCloudPresetInput(cfg.uploadPreset);
+      if (cfg.isConfigured) {
+        setNeedsCloudSetup(false);
+      }
+    });
+  }, [isOpen, initialMediaKind]);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -441,7 +469,8 @@ export function UploadMovieModal({
     pauseSignal: AbortSignal,
     fileToUpload: File,
     preparedPoster: File | null,
-    overrideQuality?: MovieQuality
+    overrideQuality?: MovieQuality,
+    token?: string
   ): Promise<Movie> => {
     const isMusicMode = uploadMediaKind === 'music';
     const cleanTitle = title.trim();
@@ -452,14 +481,15 @@ export function UploadMovieModal({
 
     setUploadStatusText(
       isMusicMode
-        ? 'Uploading cover art and Temple Music track...'
-        : 'Uploading poster and movie in parallel...'
+        ? 'Uploading cover art and Temple Music track to Cloudinary...'
+        : 'Uploading poster and movie to Cloudinary...'
     );
     const posterPromise = preparedPoster
       ? uploadToCloudinaryUnsigned(preparedPoster, {
           folder: isMusicMode ? 'temple-cinema/music-covers' : 'temple-cinema/posters',
           signal,
           pauseSignal,
+          getAuthToken: () => getIdToken(false),
         })
       : Promise.resolve(null);
 
@@ -467,6 +497,7 @@ export function UploadMovieModal({
       folder: isMusicMode ? 'temple-cinema/music' : 'temple-cinema/videos',
       signal,
       pauseSignal,
+      getAuthToken: () => getIdToken(false),
       onProgress: (pct) => setUploadProgress(Math.min(99, pct)),
       onStats: (stats) => setUploadSpeedText(formatUploadTelemetry(stats)),
     });
@@ -483,7 +514,7 @@ export function UploadMovieModal({
         ? formatDurationSeconds(vRes.duration)
         : cleanDuration);
 
-    return {
+    const draftMovie: Movie = {
       id: `movie-cld-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: cleanTitle,
       genre: isMusicMode ? 'Temple Music' : genre,
@@ -516,22 +547,52 @@ export function UploadMovieModal({
       downloads: 0,
       featured: false,
       isSeeded: false,
+      ...(user?.uid ? { ownerUid: user.uid } : {}),
       cloudinaryPublicId: vRes.public_id,
       posterPublicId,
       videoPublicId: vRes.public_id,
       cloudinaryUploaded: true,
       createdAt: new Date().toISOString(),
     };
+
+    try {
+      const activeToken = token || (await getIdToken());
+      if (activeToken) {
+        const regRes = await fetch(resolveApiUrl('/api/movies/cloudinary'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${activeToken}`,
+          },
+          body: JSON.stringify(draftMovie),
+        });
+        if (regRes.ok) {
+          const regData = await safeReadJson<{ movie?: Movie }>(regRes);
+          if (regData?.movie) {
+            return {
+              ...regData.movie,
+              ownerUid: regData.movie.ownerUid || draftMovie.ownerUid,
+            };
+          }
+        }
+      }
+    } catch {
+      // Static CDN deploy keeps movie synced via Firestore client SDK
+    }
+
+    return draftMovie;
   };
 
   const handleSaveCloudSetup = () => {
-    const cleanCloud = cloudNameInput.trim();
+    const cleanCloud = normalizeCloudName(cloudNameInput);
     const cleanPreset = cloudPresetInput.trim();
     if (!cleanCloud || !cleanPreset) {
       setError('Enter both your public Cloudinary Cloud Name and Unsigned Upload Preset.');
       return;
     }
     saveLocalCloudinaryConfig(cleanCloud, cleanPreset);
+    setCloudConfig(getCloudinaryConfig());
+    setUploadTarget('cloudinary');
     setNeedsCloudSetup(false);
     setError('');
   };
@@ -602,6 +663,56 @@ export function UploadMovieModal({
         ? await compressPosterIfNeeded(posterFile, 280 * 1024, true)
         : null;
 
+      const isOverCloudinaryLimit = activeVideo.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES;
+      const preferCloudinary = uploadTarget === 'cloudinary' && !isOverCloudinaryLimit;
+
+      if (preferCloudinary) {
+        const refreshedCloud = await hydrateCloudinaryConfigFromServer();
+        setCloudConfig(refreshedCloud);
+        if (!refreshedCloud.isConfigured) {
+          setNeedsCloudSetup(true);
+          setError(
+            'Enter your public Cloudinary Cloud Name and Unsigned Upload Preset below, or switch Upload Destination to Temple Vault Server.'
+          );
+          return;
+        }
+        try {
+          const cloudMovie = await uploadViaCloudinaryFallback(
+            controller.signal,
+            pauseController.signal,
+            activeVideo,
+            preparedPoster,
+            overrideQuality,
+            token
+          );
+          setUploadProgress(100);
+          setUploadStatusText('Upload complete!');
+          onUploaded(cloudMovie);
+          resetForm();
+          onClose();
+          return;
+        } catch (cloudErr) {
+          if (
+            cloudErr instanceof CloudinaryUploadPausedError ||
+            pauseController.signal.aborted
+          ) {
+            setIsPaused(true);
+            setHasSavedResume(true);
+            setError('');
+            setUploadStatusText(
+              `Upload paused at ${uploadProgress}% — saved parts ready to resume anytime.`
+            );
+            return;
+          }
+          if (!(cloudErr instanceof CloudinaryStorageRejectedError)) {
+            throw cloudErr;
+          }
+          setUploadStatusText(
+            'Cloudinary limit reached — switching automatically to Temple Vault Server...'
+          );
+        }
+      }
+
       const movie = await uploadMovieToVaultServer({
         videoFile: activeVideo,
         posterFile: preparedPoster,
@@ -642,7 +753,7 @@ export function UploadMovieModal({
           );
           return;
         }
-        const cloudCfg = getCloudinaryConfig();
+        const cloudCfg = await hydrateCloudinaryConfigFromServer();
         if (cloudCfg.isConfigured) {
           try {
             const cloudMovie = await uploadViaCloudinaryFallback(
@@ -650,7 +761,8 @@ export function UploadMovieModal({
               pauseController.signal,
               activeVideo,
               preparedPoster,
-              overrideQuality
+              overrideQuality,
+              token
             );
             setUploadProgress(100);
             setUploadStatusText('Upload complete!');
@@ -865,6 +977,57 @@ export function UploadMovieModal({
             </div>
           </div>
 
+          {/* Destination Selector: Cloudinary Permanent CDN vs Temple Vault Server */}
+          <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#D4D4D8]">Upload Destination</span>
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#27272A] bg-[#111114] p-1">
+                <button
+                  type="button"
+                  disabled={isUploading}
+                  onClick={() => {
+                    setUploadTarget('cloudinary');
+                    if (!cloudConfig.isConfigured) setNeedsCloudSetup(true);
+                  }}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    uploadTarget === 'cloudinary'
+                      ? 'bg-[#E5A93B] text-[#09090B] font-semibold'
+                      : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
+                  }`}
+                >
+                  Cloudinary Permanent
+                </button>
+                <button
+                  type="button"
+                  disabled={isUploading}
+                  onClick={() => setUploadTarget('server')}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    uploadTarget === 'server'
+                      ? 'bg-[#E5A93B] text-[#09090B] font-semibold'
+                      : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
+                  }`}
+                >
+                  Temple Vault Server
+                </button>
+              </div>
+            </div>
+            {uploadTarget === 'cloudinary' && cloudConfig.isConfigured && (
+              <div className="flex items-center justify-between text-[11px] font-mono text-[#A1A1AA]">
+                <span>
+                  Cloud: <strong className="text-[#E5A93B]">{cloudConfig.cloudName}</strong>
+                  {cloudConfig.uploadPreset ? ` · Preset: ${cloudConfig.uploadPreset}` : ' · Signed Admin Upload'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setNeedsCloudSetup((v) => !v)}
+                  className="text-[#71717A] hover:text-[#E5A93B] cursor-pointer"
+                >
+                  {needsCloudSetup ? 'Hide setup' : 'Edit preset'}
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Media File Dropzone */}
           <div>
             <label className="block text-xs font-medium text-[#D4D4D8] mb-2">
@@ -897,7 +1060,7 @@ export function UploadMovieModal({
               <input
                 ref={videoInputRef}
                 type="file"
-                accept="video/*,audio/*,.mp4,.webm,.mkv,.mov,.m4v,.3gp,.avi,.mpeg,.mpg,.ts,.mp3,.m4a,.aac,.wav,.ogg,.flac,.opus,.wma"
+                accept="video/*,audio/*,.mp4,.webm,.mkv,.mov,.m4v,.3gp,.avi,.mpeg,.mpg,.ts,.mp3,.m4a,.m4b,.aac,.wav,.ogg,.oga,.flac,.opus,.wma,.weba,.amr,.aif,.aiff,.caf,.mpga"
                 className="hidden"
                 onChange={(e) => {
                   const selected = e.target.files?.[0];

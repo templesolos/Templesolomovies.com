@@ -97,6 +97,7 @@ interface MovieDetailModalProps {
   onSelectMovie?: (movie: Movie) => void;
   onDownload: (movie: Movie) => void;
   onShareToChat: (movie: Movie) => void;
+  onShareToPrivateChat?: (movie: Movie) => void;
   onStartWatchParty?: (movie: Movie) => void;
   onToggleSave: (movie: Movie) => void;
   onRateMovie: (movieId: string, stars: number) => Promise<void>;
@@ -201,6 +202,7 @@ export function MovieDetailModal({
   onSelectMovie,
   onDownload,
   onShareToChat,
+  onShareToPrivateChat,
   onStartWatchParty,
   onToggleSave,
   onRateMovie,
@@ -1983,8 +1985,22 @@ export function MovieDetailModal({
                 className="min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-[#27272A] bg-[#18181B] px-4 py-2.5 text-sm font-medium text-[#FAFAFA] hover:bg-[#27272A] cursor-pointer"
               >
                 <MessageSquare className="h-4 w-4" aria-hidden="true" />
-                <span>Share</span>
+                <span>Lounge</span>
               </button>
+
+              {onShareToPrivateChat && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onShareToPrivateChat(movie);
+                    onClose();
+                  }}
+                  className="min-h-[44px] inline-flex items-center gap-2 rounded-lg border border-[#E5A93B]/40 bg-[#E5A93B]/10 px-4 py-2.5 text-sm font-medium text-[#E5A93B] hover:bg-[#E5A93B]/20 cursor-pointer"
+                >
+                  <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                  <span>Send in Chat</span>
+                </button>
+              )}
 
               {onStartWatchParty && (
                 <button

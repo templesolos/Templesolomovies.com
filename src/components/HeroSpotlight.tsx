@@ -209,7 +209,7 @@ export const HeroSpotlight = memo(function HeroSpotlight({
                 key={`${currentMovie.id}-${hasPrimaryError ? 'fallback' : 'primary'}`}
                 src={heroImage}
                 alt={`${currentMovie.title} featured still`}
-                decoding="async"
+                decoding="sync"
                 fetchPriority="high"
                 referrerPolicy="no-referrer"
                 onError={() =>

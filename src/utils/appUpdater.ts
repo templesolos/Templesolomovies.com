@@ -1,3 +1,5 @@
+import { safeReadJson } from './safeJson';
+
 export const CURRENT_APP_BUILD_ID =
   typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'v17-local';
 export const CURRENT_CACHE_VERSION =
@@ -111,7 +113,7 @@ async function fetchLatestRemoteVersion(): Promise<RemoteVersionManifest | null>
       if (!contentType.includes('application/json') && !endpoint.startsWith('/version.json')) {
         continue;
       }
-      const data = (await res.json()) as RemoteVersionManifest;
+      const data = await safeReadJson<RemoteVersionManifest>(res);
       if (typeof data?.version === 'string' && data.version.trim()) {
         return data;
       }
@@ -215,11 +217,14 @@ export function getPublicShareOrigin(): string {
   return url.origin;
 }
 
-export function buildPublicShareUrl(params?: Record<string, string>): string {
+export function buildPublicShareUrl(
+  params?: Record<string, string>,
+  basePath?: string
+): string {
   const origin = getPublicShareOrigin();
-  const url = new URL(
-    typeof window !== 'undefined' ? `${origin}${window.location.pathname}` : `${origin}/`
-  );
+  const resolvedPath =
+    basePath ?? (typeof window !== 'undefined' ? window.location.pathname : '/');
+  const url = new URL(`${origin}${resolvedPath.startsWith('/') ? resolvedPath : `/${resolvedPath}`}`);
   if (params) {
     for (const [k, v] of Object.entries(params)) {
       url.searchParams.set(k, v);

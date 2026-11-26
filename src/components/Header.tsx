@@ -23,6 +23,9 @@ import {
   Pause,
   Mic,
   MicOff,
+  Sparkles,
+  Bell,
+  Clapperboard,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { LANGUAGES, useLanguage, type AppLanguage } from '../contexts/LanguageContext';
@@ -46,9 +49,12 @@ import type { UserWatchStats } from './MyStatsModal';
 
 export type AppMainView =
   | 'home'
+  | 'reels'
+  | 'chat'
   | 'search'
   | 'downloads'
   | 'games'
+  | 'enhancer'
   | 'lounge'
   | 'terms'
   | 'disclaimer'
@@ -59,12 +65,16 @@ interface HeaderProps {
   searchQuery: string;
   searchInputRef?: RefObject<HTMLInputElement | null>;
   userStats: UserWatchStats;
+  unreadChatCount?: number;
+  unreadNotificationsCount?: number;
   onSelectView: (view: AppMainView, anchorId?: string) => void;
   onSearchChange: (query: string) => void;
   onOpenUpload: () => void;
   onOpenAdminPanel?: () => void;
   onOpenAuth: (mode: 'login' | 'signup') => void;
   onOpenStats: () => void;
+  onOpenMyProfile?: () => void;
+  onOpenNotifications?: () => void;
   onOpenSettings: () => void;
   onOpenWatchParty: () => void;
   onScrollToChat: () => void;
@@ -80,12 +90,16 @@ export const Header = memo(function Header({
   searchQuery,
   searchInputRef,
   userStats,
+  unreadChatCount = 0,
+  unreadNotificationsCount = 0,
   onSelectView,
   onSearchChange,
   onOpenUpload,
   onOpenAdminPanel,
   onOpenAuth,
   onOpenStats,
+  onOpenMyProfile,
+  onOpenNotifications,
   onOpenSettings,
   onOpenWatchParty,
   onScrollToChat,
@@ -298,17 +312,28 @@ export const Header = memo(function Header({
           </button>
           <button
             type="button"
-            onClick={() => onSelectView('home', 'trending-now')}
-            className="hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => onSelectView('reels')}
+            className={`inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeView === 'reels' ? 'text-[#E6A93C] font-semibold' : 'hover:text-[#FAFAFA]'
+            }`}
           >
-            {t('navTrending')}
+            <Clapperboard className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
+            <span>Reels</span>
           </button>
           <button
             type="button"
-            onClick={() => onSelectView('home', 'coming-soon')}
-            className="hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => onSelectView('chat')}
+            className={`relative inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeView === 'chat' ? 'text-[#E6A93C] font-semibold' : 'hover:text-[#FAFAFA]'
+            }`}
           >
-            {t('navComingSoon')}
+            <MessageCircle className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
+            <span>Chat</span>
+            {unreadChatCount > 0 && (
+              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E5A93B] px-1 font-mono text-[9px] font-bold text-[#09090B]">
+                {unreadChatCount > 99 ? '99+' : unreadChatCount}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -356,19 +381,22 @@ export const Header = memo(function Header({
           </button>
           <button
             type="button"
+            onClick={() => onSelectView('enhancer')}
+            className={`inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeView === 'enhancer' ? 'text-[#E6A93C] font-semibold' : 'hover:text-[#FAFAFA]'
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
+            <span>Enhance HD</span>
+          </button>
+          <button
+            type="button"
             onClick={() => onSelectView('lounge')}
             className={`transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeView === 'lounge' ? 'text-[#E6A93C] font-semibold' : 'hover:text-[#FAFAFA]'
             }`}
           >
             {t('navLounge')}
-          </button>
-          <button
-            type="button"
-            onClick={onScrollToChat}
-            className="hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {t('navChat')}
           </button>
           <button
             type="button"
@@ -638,17 +666,57 @@ export const Header = memo(function Header({
 
           <button
             type="button"
-            onClick={() => onSelectView('games')}
-            aria-label="Games"
+            onClick={() => onSelectView('reels')}
+            aria-label="Reels"
             className={`hidden sm:inline-flex xl:hidden min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeView === 'games'
+              activeView === 'reels'
                 ? 'border-[#E5A93B] bg-[#E5A93B]/15 text-[#E5A93B]'
                 : 'border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:border-[#3F3F46] hover:text-[#FAFAFA]'
             }`}
           >
-            <Gamepad2 className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
-            <span>Games</span>
+            <Clapperboard className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
+            <span>Reels</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectView('chat')}
+            aria-label="Private Chat"
+            className={`relative hidden sm:inline-flex xl:hidden min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeView === 'chat'
+                ? 'border-[#E5A93B] bg-[#E5A93B]/15 text-[#E5A93B]'
+                : 'border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:border-[#3F3F46] hover:text-[#FAFAFA]'
+            }`}
+          >
+            <MessageCircle className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
+            <span>Chat</span>
+            {unreadChatCount > 0 && (
+              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E5A93B] px-1 font-mono text-[9px] font-bold text-[#09090B]">
+                {unreadChatCount > 99 ? '99+' : unreadChatCount}
+              </span>
+            )}
+          </button>
+
+          {user && onOpenNotifications && (
+            <button
+              type="button"
+              onClick={() => {
+                setLangMenuOpen(false);
+                setMenuOpen(false);
+                onOpenNotifications();
+              }}
+              aria-label="Notifications"
+              title="Notifications"
+              className="relative inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-[#27272A] bg-[#111114] px-2.5 py-2 text-xs font-medium text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#FAFAFA] transition-colors shrink-0 touch-manipulation cursor-pointer"
+            >
+              <Bell className="h-4 w-4 text-[#E5A93B] shrink-0" aria-hidden="true" />
+              {unreadNotificationsCount > 0 && (
+                <span className="absolute right-1 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E5A93B] px-1 font-mono text-[9px] font-bold text-[#09090B]">
+                  {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                </span>
+              )}
+            </button>
+          )}
 
           <button
             type="button"
@@ -711,6 +779,20 @@ export const Header = memo(function Header({
                     </p>
                   </div>
 
+                  {onOpenMyProfile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenMyProfile();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-[#E5A93B] hover:bg-[#18181B] cursor-pointer"
+                    >
+                      <UserIcon className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />
+                      <span>My Social Profile</span>
+                    </button>
+                  )}
+
                   {/* My Stats Quick Summary + Open Panel */}
                   <button
                     type="button"
@@ -734,6 +816,18 @@ export const Header = memo(function Header({
                         ? `${t('preferredGenresLabel')}: ${userStats.preferredGenres[0].genre}`
                         : t('myStatsSubtitle')}
                     </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onScrollToChat();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-[#FAFAFA] hover:bg-[#18181B] cursor-pointer"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />
+                    <span>{t('navLounge')}</span>
                   </button>
 
                   <button

@@ -42,7 +42,8 @@ export const MUSIC_GENRES: MusicGenreOption[] = [
   { id: 'Electronic', label: 'Electronic', searchTerm: 'Electronic Dance EDM' },
 ];
 
-const AUDIO_FILE_EXT_RE = /\.(mp3|m4a|aac|wav|ogg|flac|opus|wma)(?:[?#].*)?$/i;
+const AUDIO_FILE_EXT_RE =
+  /\.(mp3|m4a|m4b|aac|wav|ogg|oga|flac|opus|wma|weba|amr|aiff?|caf|mpga)(?:[?#].*)?$/i;
 
 export function isAudioMediaFile(
   mimeType?: string,

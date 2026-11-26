@@ -1581,6 +1581,20 @@ async function startServer() {
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
+  // Ensure JSON request bodies are plain objects (never arrays or primitives) on mutating routes
+  app.use('/api', (req, res, next) => {
+    if (req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT') {
+      const ct = String(req.headers['content-type'] || '').toLowerCase();
+      if (ct.includes('application/json') && req.body !== undefined) {
+        if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+          res.status(400).json({ error: 'Invalid JSON request body. Expected a JSON object.' });
+          return;
+        }
+      }
+    }
+    next();
+  });
+
   // Compress GET JSON responses quickly without blocking the Node event loop
   app.use((req, res, next) => {
     if (req.method !== 'GET') {
@@ -1589,27 +1603,31 @@ async function startServer() {
     }
     const origJson = res.json.bind(res);
     res.json = ((body: unknown) => {
-      const jsonStr = JSON.stringify(body);
-      const accept = String(req.headers['accept-encoding'] || '');
-      if (typeof jsonStr === 'string' && jsonStr.length > 1024 && !res.headersSent) {
-        if (accept.includes('gzip')) {
-          const compressed = zlib.gzipSync(jsonStr, { level: 1 });
-          res.setHeader('Content-Encoding', 'gzip');
-          res.setHeader('Vary', 'Accept-Encoding');
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.setHeader('Content-Length', String(compressed.length));
-          return res.send(compressed);
+      try {
+        const jsonStr = JSON.stringify(body);
+        const accept = String(req.headers['accept-encoding'] || '');
+        if (typeof jsonStr === 'string' && jsonStr.length > 1024 && !res.headersSent) {
+          if (accept.includes('gzip')) {
+            const compressed = zlib.gzipSync(jsonStr, { level: 1 });
+            res.setHeader('Content-Encoding', 'gzip');
+            res.setHeader('Vary', 'Accept-Encoding');
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Content-Length', String(compressed.length));
+            return res.send(compressed);
+          }
+          if (accept.includes('br')) {
+            const compressed = zlib.brotliCompressSync(jsonStr, {
+              params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+            });
+            res.setHeader('Content-Encoding', 'br');
+            res.setHeader('Vary', 'Accept-Encoding');
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Content-Length', String(compressed.length));
+            return res.send(compressed);
+          }
         }
-        if (accept.includes('br')) {
-          const compressed = zlib.brotliCompressSync(jsonStr, {
-            params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
-          });
-          res.setHeader('Content-Encoding', 'br');
-          res.setHeader('Vary', 'Accept-Encoding');
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.setHeader('Content-Length', String(compressed.length));
-          return res.send(compressed);
-        }
+      } catch (err) {
+        console.warn('[HTTP Compression] Falling back to uncompressed JSON:', err);
       }
       return origJson(body);
     }) as typeof res.json;
@@ -1916,6 +1934,15 @@ async function startServer() {
     client.ws.send(JSON.stringify(event));
   }
 
+  function safeSendWs(socket: WebSocket, payload: string | object) {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    try {
+      socket.send(typeof payload === 'string' ? payload : JSON.stringify(payload));
+    } catch {
+      // Ignore closed/broken socket write errors
+    }
+  }
+
   function broadcast(event: ServerWsEvent) {
     const isBackgroundChatEvent = isThrottledChatBackgroundEvent(event);
     const payload = isBackgroundChatEvent ? null : JSON.stringify(event);
@@ -1924,7 +1951,7 @@ async function startServer() {
       if (isBackgroundChatEvent) {
         enqueueOrSendEvent(client, event);
       } else if (payload) {
-        socket.send(payload);
+        safeSendWs(socket, payload);
       }
     }
   }
@@ -1941,9 +1968,17 @@ async function startServer() {
       queuedEvents: [],
     });
 
+    ws.on('error', (err) => {
+      console.warn('WebSocket client socket error:', err?.message || err);
+    });
+
     ws.on('message', (raw) => {
       try {
-        const data = JSON.parse(raw.toString()) as ClientWsEvent;
+        const parsed = JSON.parse(raw.toString()) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return;
+        }
+        const data = parsed as ClientWsEvent;
         const client = clients.get(ws);
         if (!client) return;
 
@@ -1958,16 +1993,14 @@ async function startServer() {
             messages: db.messages.slice(-200),
             onlineUsers: getOnlineUsers(),
           };
-          ws.send(JSON.stringify(initPayload));
+          safeSendWs(ws, initPayload);
           const buildInfo = getServerBuildInfo();
           if (buildInfo.version && buildInfo.version !== 'dev') {
-            ws.send(
-              JSON.stringify({
-                type: 'server:version',
-                version: buildInfo.version,
-                builtAt: buildInfo.builtAt,
-              })
-            );
+            safeSendWs(ws, {
+              type: 'server:version',
+              version: buildInfo.version,
+              builtAt: buildInfo.builtAt,
+            });
           }
           ws.send(JSON.stringify({ type: 'chess:rooms', rooms: getPublicChessRooms() }));
           broadcast({ type: 'presence:update', onlineUsers: getOnlineUsers() });
@@ -2007,9 +2040,24 @@ async function startServer() {
           broadcast({ type: 'presence:update', onlineUsers: getOnlineUsers() });
         } else if (data.type === 'chat:send') {
           const text = String(data.text || '').trim().slice(0, 1000);
-          if (!text && !data.movieRef) return;
+          const rawRef =
+            data.movieRef && typeof data.movieRef === 'object' && !Array.isArray(data.movieRef)
+              ? data.movieRef
+              : undefined;
+          const safeMovieRef =
+            rawRef && typeof rawRef.id === 'string' && rawRef.id.trim()
+              ? {
+                  id: String(rawRef.id).trim().slice(0, 80),
+                  title: String(rawRef.title || 'Movie').trim().slice(0, 140),
+                  genre: String(rawRef.genre || 'Drama').trim().slice(0, 40) as MovieGenre,
+                  year: Math.min(2035, Math.max(1900, Number(rawRef.year) || new Date().getFullYear())),
+                  quality: String(rawRef.quality || '1080p HD').trim().slice(0, 24) as MovieQuality,
+                  posterUrl: String(rawRef.posterUrl || '/app-icon.jpg').trim().slice(0, 1000),
+                }
+              : undefined;
+          if (!text && !safeMovieRef) return;
 
-          const messageId = String(data.id || randomUUID());
+          const messageId = String(data.id || randomUUID()).slice(0, 80);
           if (db.messages.some((m) => m.id === messageId)) {
             return;
           }
@@ -2017,11 +2065,11 @@ async function startServer() {
           const message: ChatMessage = {
             id: messageId,
             room: data.room || 'general',
-            userId: client.userId || data.userId,
-            username: client.username || data.username || 'MovieFan',
-            text: text || `Shared ${data.movieRef?.title ?? 'a movie'}`,
+            userId: client.userId || String(data.userId || 'guest').slice(0, 64),
+            username: client.username || String(data.username || 'MovieFan').trim().slice(0, 32) || 'MovieFan',
+            text: text || `Shared ${safeMovieRef?.title ?? 'a movie'}`,
             timestamp: new Date().toISOString(),
-            movieRef: data.movieRef,
+            ...(safeMovieRef ? { movieRef: safeMovieRef } : {}),
             likedBy: [],
             reactions: {},
           };
@@ -2359,14 +2407,19 @@ async function startServer() {
     'video/x-flv',
     'video/x-ms-wmv',
   ]);
-  const ALLOWED_AUDIO_EXTS = /\.(mp3|m4a|aac|wav|ogg|flac|opus|wma)$/i;
+  const ALLOWED_AUDIO_EXTS =
+    /\.(mp3|m4a|m4b|aac|wav|ogg|oga|flac|opus|wma|weba|amr|aiff?|caf|mpga)$/i;
   const ALLOWED_AUDIO_MIMES = new Set([
     'audio/mpeg',
+    'audio/mpeg3',
     'audio/mp3',
+    'audio/x-mp3',
     'audio/mp4',
+    'audio/mp4a-latm',
     'audio/x-m4a',
     'audio/m4a',
     'audio/aac',
+    'audio/x-aac',
     'audio/wav',
     'audio/x-wav',
     'audio/wave',
@@ -2376,6 +2429,11 @@ async function startServer() {
     'audio/opus',
     'audio/webm',
     'audio/x-ms-wma',
+    'audio/amr',
+    'audio/3gpp',
+    'audio/aiff',
+    'audio/x-aiff',
+    'audio/x-caf',
   ]);
   const ALLOWED_POSTER_EXTS = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i;
   const ALLOWED_POSTER_MIMES = new Set([
@@ -2565,6 +2623,18 @@ async function startServer() {
     });
   }
 
+  async function mirrorMovieToFirestoreBounded(
+    movie: Movie,
+    idToken: string | undefined,
+    deleted = false
+  ): Promise<void> {
+    if (!idToken) return;
+    await Promise.race([
+      mirrorMovieToFirestoreRest(movie, idToken, { deleted }),
+      new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+    ]);
+  }
+
   async function finalizeUploadedMovie(params: {
     videoFilePath: string;
     videoUrlFilename: string;
@@ -2588,21 +2658,23 @@ async function startServer() {
       vaultOrigin,
     } = params;
 
-    const title = String(body.title || '').trim();
+    const title = String(body.title || '').trim().slice(0, 140) || 'Untitled Release';
     const rawGenre = String(body.genre || 'Drama') as MovieGenre;
     const genre: MovieGenre = VALID_GENRES.includes(rawGenre) ? rawGenre : 'Drama';
     const rawQuality = String(body.quality || '1080p HD') as MovieQuality;
     const quality: MovieQuality = VALID_QUALITIES.includes(rawQuality) ? rawQuality : '1080p HD';
-    const year = Math.min(2030, Math.max(1900, Number(body.year) || new Date().getFullYear()));
-    const duration = String(body.duration || '1h 45m').trim() || '1h 45m';
-    const director = String(body.director || 'Independent').trim() || 'Independent';
-    const uploader =
+    const year = Math.min(2035, Math.max(1900, Number(body.year) || new Date().getFullYear()));
+    const duration = (String(body.duration || '1h 45m').trim() || '1h 45m').slice(0, 32);
+    const director = (String(body.director || 'Independent').trim() || 'Independent').slice(0, 100);
+    const uploader = (
       verifiedUser?.displayName ||
       String(body.uploader || 'TempleSolo Admin').trim() ||
-      'TempleSolo Admin';
-    const synopsis =
+      'TempleSolo Admin'
+    ).slice(0, 80);
+    const synopsis = (
       String(body.synopsis || '').trim() ||
-      `${title} uploaded to templesolosmovies.com by ${uploader}. Ready for instant streaming preview and direct file download.`;
+      `${title} uploaded to templesolosmovies.com by ${uploader}. Ready for instant streaming preview and direct file download.`
+    ).slice(0, 1200);
 
     const isAudio = isAudioMediaUpload(originalFileName || videoUrlFilename, mimeType);
     let posterUrl = isAudio
@@ -2681,12 +2753,12 @@ async function startServer() {
       uploader,
       synopsis,
       imdbRating,
-      posterUrl,
+      posterUrl: posterUrl.slice(0, 1000),
       ...(trailerUrl ? { trailerUrl } : {}),
-      videoUrl: `/storage/movies/${videoUrlFilename}`,
-      fileName: originalFileName || videoUrlFilename,
+      videoUrl: `/storage/movies/${videoUrlFilename}`.slice(0, 1000),
+      fileName: (originalFileName || videoUrlFilename).slice(0, 260),
       fileSizeBytes,
-      mimeType: mimeType || (isAudio ? 'audio/mpeg' : 'video/mp4'),
+      mimeType: (mimeType || (isAudio ? 'audio/mpeg' : 'video/mp4')).slice(0, 120),
       downloads: 0,
       featured: Boolean(body.featured === 'true' || body.featured === true),
       isSeeded: false,
@@ -2719,7 +2791,7 @@ async function startServer() {
 
     broadcast({ type: 'movie:created', movie });
     broadcast({ type: 'chat:message', message: dropMessage });
-    void mirrorMovieToFirestoreRest(movie, verifiedUser?.idToken, { deleted: false });
+    await mirrorMovieToFirestoreBounded(movie, verifiedUser?.idToken, false);
 
     return movie;
   }
@@ -2742,6 +2814,60 @@ async function startServer() {
     res.locals.verifiedUser = verifiedUser;
     next();
   };
+
+  // Expose public Cloudinary preset/cloudName and admin signature endpoint for direct uploads
+  app.get('/api/cloudinary/config', (_req, res) => {
+    const cloudName = String(
+      process.env.VITE_CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_CLOUD_NAME || ''
+    ).trim();
+    const uploadPreset = String(
+      process.env.VITE_CLOUDINARY_UPLOAD_PRESET || process.env.CLOUDINARY_UPLOAD_PRESET || ''
+    ).trim();
+    const hasApiKey = Boolean(String(process.env.CLOUDINARY_API_KEY || '').trim());
+    const hasApiSecret = Boolean(String(process.env.CLOUDINARY_API_SECRET || '').trim());
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({
+      cloudName,
+      uploadPreset,
+      signedAvailable: Boolean(cloudName && hasApiKey && hasApiSecret),
+    });
+  });
+
+  app.post('/api/cloudinary/sign', requireAdmin, (req, res) => {
+    const cloudName = String(
+      process.env.VITE_CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_CLOUD_NAME || ''
+    ).trim();
+    const apiKey = String(process.env.CLOUDINARY_API_KEY || '').trim();
+    const apiSecret = String(process.env.CLOUDINARY_API_SECRET || '').trim();
+    if (!cloudName || !apiKey || !apiSecret) {
+      res.status(503).json({
+        error: 'Cloudinary signed credentials (CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET) are not configured on the server.',
+      });
+      return;
+    }
+
+    const timestamp = Math.floor(Date.now() / 1000);
+    const folder = typeof req.body?.folder === 'string'
+      ? req.body.folder.trim().replace(/[^a-zA-Z0-9_/-]/g, '').slice(0, 120)
+      : '';
+    const params: Record<string, string> = { timestamp: String(timestamp) };
+    if (folder) {
+      params.folder = folder;
+    }
+    const toSign = Object.keys(params)
+      .sort()
+      .map((k) => `${k}=${params[k]}`)
+      .join('&');
+    const signature = createHash('sha1').update(`${toSign}${apiSecret}`).digest('hex');
+
+    res.json({
+      cloudName,
+      apiKey,
+      timestamp,
+      signature,
+      ...(folder ? { folder } : {}),
+    });
+  });
 
   app.get('/api/version', (_req, res) => {
     const buildInfo = getServerBuildInfo();
@@ -3156,20 +3282,19 @@ async function startServer() {
   });
 
   // Save externally hosted (Cloudinary) uploaded movie into persistent server catalog
-  app.post('/api/movies/cloudinary', requireAdmin, (req, res) => {
+  app.post('/api/movies/cloudinary', requireAdmin, async (req, res) => {
     try {
       const verifiedUser = res.locals.verifiedUser as VerifiedFirebaseUser | undefined;
       const body = req.body as Record<string, unknown>;
       const title = String(body.title || '').trim().slice(0, 140);
       const videoUrl = sanitizeHttpUrl(body.videoUrl);
-      const posterUrl = sanitizeHttpUrl(body.posterUrl) || '/storage/posters/midnight_meridian_poster.jpg';
 
       if (!title) {
         res.status(400).json({ error: 'Movie title is required.' });
         return;
       }
       if (!videoUrl) {
-        res.status(400).json({ error: 'A valid Cloudinary video URL is required.' });
+        res.status(400).json({ error: 'A valid Cloudinary media URL is required.' });
         return;
       }
 
@@ -3184,23 +3309,29 @@ async function startServer() {
         ? (normalizedCategory as Movie['category'])
         : 'Movies';
       const year = Math.min(2035, Math.max(1900, Number(body.year) || new Date().getFullYear()));
-      const duration = String(body.duration || '1h 45m').trim() || '1h 45m';
-      const uploader =
+      const duration = (String(body.duration || '1h 45m').trim() || '1h 45m').slice(0, 32);
+      const uploader = (
         verifiedUser?.displayName ||
         String(body.uploader || 'TempleSolo Admin').trim() ||
-        'TempleSolo Admin';
-      const synopsis =
-        String(body.synopsis || '').trim().slice(0, 1000) ||
-        `${title} (${year}) — uploaded to Temple Cinema vault.`;
-      const ageRating = String(body.ageRating || '16+').trim().slice(0, 12) || '16+';
+        'TempleSolo Admin'
+      ).slice(0, 80);
+      const synopsis = (
+        String(body.synopsis || '').trim() ||
+        `${title} (${year}) — uploaded to Temple Cinema vault.`
+      ).slice(0, 1200);
+      const ageRating = (String(body.ageRating || '16+').trim() || '16+').slice(0, 12);
       const trailerUrl = sanitizeHttpUrl(body.trailerUrl);
       const fileSizeBytes = Math.max(0, Number(body.fileSizeBytes) || 0);
 
-      const cldFileName = String(body.fileName || `${title}.mp4`).trim();
-      const cldMime = String(body.mimeType || 'video/mp4').trim();
+      const cldFileName = (String(body.fileName || `${title}.mp4`).trim() || `${title}.mp4`).slice(0, 260);
+      const cldMime = (String(body.mimeType || 'video/mp4').trim() || 'video/mp4').slice(0, 120);
       const cldIsAudio = isAudioMediaUpload(cldFileName, cldMime);
+      const rawPoster = typeof body.posterUrl === 'string' ? body.posterUrl.trim().slice(0, 1000) : '';
+      const validSafePoster =
+        sanitizeHttpUrl(rawPoster) ||
+        (rawPoster.startsWith('/storage/') || rawPoster === '/app-icon.jpg' ? rawPoster : undefined);
       const cldPosterUrl =
-        sanitizeHttpUrl(body.posterUrl) ||
+        validSafePoster ||
         (cldIsAudio ? '/app-icon.jpg' : '/storage/posters/midnight_meridian_poster.jpg');
       const rawCldMediaKind = String(body.mediaKind || '').trim().toLowerCase();
       const cldMediaKind: Movie['mediaKind'] =
@@ -3228,7 +3359,7 @@ async function startServer() {
         year,
         duration,
         quality,
-        director: cldArtist || String(body.director || uploader).trim() || uploader,
+        director: (cldArtist || String(body.director || uploader).trim() || uploader).slice(0, 100),
         uploader,
         synopsis,
         imdbRating: Number.isFinite(Number(body.imdbRating))
@@ -3238,7 +3369,7 @@ async function startServer() {
         posterUrl: cldPosterUrl,
         backdropUrl: cldPosterUrl,
         ...(trailerUrl ? { trailerUrl } : {}),
-        videoUrl,
+        videoUrl: videoUrl.slice(0, 1000),
         fileName: cldFileName,
         fileSizeBytes,
         mimeType: cldMime,
@@ -3246,9 +3377,9 @@ async function startServer() {
         featured: false,
         isSeeded: false,
         ownerUid: verifiedUser?.uid,
-        cloudinaryPublicId: typeof body.cloudinaryPublicId === 'string' ? body.cloudinaryPublicId : undefined,
-        posterPublicId: typeof body.posterPublicId === 'string' ? body.posterPublicId : undefined,
-        videoPublicId: typeof body.videoPublicId === 'string' ? body.videoPublicId : undefined,
+        cloudinaryPublicId: typeof body.cloudinaryPublicId === 'string' ? body.cloudinaryPublicId.slice(0, 300) : undefined,
+        posterPublicId: typeof body.posterPublicId === 'string' ? body.posterPublicId.slice(0, 300) : undefined,
+        videoPublicId: typeof body.videoPublicId === 'string' ? body.videoPublicId.slice(0, 300) : undefined,
         cloudinaryUploaded: true,
         createdAt: new Date().toISOString(),
       };
@@ -3284,7 +3415,7 @@ async function startServer() {
 
       broadcast({ type: 'movie:created', movie });
       broadcast({ type: 'chat:message', message: dropMessage });
-      void mirrorMovieToFirestoreRest(movie, verifiedUser?.idToken, { deleted: false });
+      await mirrorMovieToFirestoreBounded(movie, verifiedUser?.idToken, false);
 
       res.status(201).json({ movie });
     } catch (err) {
@@ -3356,6 +3487,24 @@ async function startServer() {
     const movie = db.movies.find((m) => m.id === req.params.id);
     if (!movie) {
       res.status(404).json({ error: 'Movie not found.' });
+      return;
+    }
+
+    if (/^https?:\/\//i.test(movie.videoUrl || '')) {
+      movie.downloads += 1;
+      saveDatabase(db);
+      broadcast({
+        type: 'movie:download_updated',
+        movieId: movie.id,
+        downloads: movie.downloads,
+      });
+      const targetUrl =
+        movie.videoUrl.includes('res.cloudinary.com') &&
+        movie.videoUrl.includes('/upload/') &&
+        !movie.videoUrl.includes('fl_attachment')
+          ? movie.videoUrl.replace('/upload/', '/upload/fl_attachment/')
+          : movie.videoUrl;
+      res.redirect(302, targetUrl);
       return;
     }
 
@@ -3607,23 +3756,78 @@ async function startServer() {
   });
 
   app.post('/api/upcoming/notify-all', async (req, res) => {
-    const verifiedUser = await verifyFirebaseIdToken(req.headers.authorization);
-    const rawEmail = String(req.body?.email || verifiedUser?.email || '')
-      .trim()
-      .toLowerCase()
-      .slice(0, 160);
+    try {
+      const verifiedUser = await verifyFirebaseIdToken(req.headers.authorization);
+      const rawEmail = String(req.body?.email || verifiedUser?.email || '')
+        .trim()
+        .toLowerCase()
+        .slice(0, 160);
 
-    if (!EMAIL_REGEX.test(rawEmail)) {
-      res.status(400).json({ error: 'Please enter a valid email address.' });
-      return;
+      if (!EMAIL_REGEX.test(rawEmail)) {
+        res.status(400).json({ error: 'Please enter a valid email address.' });
+        return;
+      }
+
+      const subscribedIds: string[] = [];
+      for (const item of db.upcomingMovies) {
+        const exists = db.releaseSubscriptions.some(
+          (s) => s.releaseId === item.id && s.email === rawEmail
+        );
+        if (!exists) {
+          db.releaseSubscriptions.push({
+            releaseId: item.id,
+            email: rawEmail,
+            userId: verifiedUser?.uid,
+            createdAt: new Date().toISOString(),
+          });
+        }
+        subscribedIds.push(item.id);
+        broadcast({
+          type: 'upcoming:subscriber_updated',
+          releaseId: item.id,
+          subscriberCount: computeSubscriberCount(item),
+        });
+      }
+
+      saveDatabase(db);
+      res.json({ ok: true, email: rawEmail, subscribedIds });
+    } catch (err) {
+      console.error('[Upcoming NotifyAll Error]:', err);
+      res.status(500).json({ error: 'Could not save release notifications right now.' });
     }
+  });
 
-    const subscribedIds: string[] = [];
-    for (const item of db.upcomingMovies) {
-      const exists = db.releaseSubscriptions.some(
+  app.post('/api/upcoming/:id/notify', async (req, res) => {
+    try {
+      const item = db.upcomingMovies.find((u) => u.id === req.params.id);
+      if (!item) {
+        res.status(404).json({ error: 'Upcoming release not found.' });
+        return;
+      }
+
+      const verifiedUser = await verifyFirebaseIdToken(req.headers.authorization);
+      const rawEmail = String(req.body?.email || verifiedUser?.email || '')
+        .trim()
+        .toLowerCase()
+        .slice(0, 160);
+
+      if (!EMAIL_REGEX.test(rawEmail)) {
+        res.status(400).json({ error: 'Please enter a valid email address.' });
+        return;
+      }
+
+      const action = req.body?.action === 'unsubscribe' ? 'unsubscribe' : 'subscribe';
+      const existingIdx = db.releaseSubscriptions.findIndex(
         (s) => s.releaseId === item.id && s.email === rawEmail
       );
-      if (!exists) {
+
+      let subscribed = true;
+      if (action === 'unsubscribe') {
+        if (existingIdx !== -1) {
+          db.releaseSubscriptions.splice(existingIdx, 1);
+        }
+        subscribed = false;
+      } else if (existingIdx === -1) {
         db.releaseSubscriptions.push({
           releaseId: item.id,
           email: rawEmail,
@@ -3631,65 +3835,20 @@ async function startServer() {
           createdAt: new Date().toISOString(),
         });
       }
-      subscribedIds.push(item.id);
+
+      saveDatabase(db);
+      const subscriberCount = computeSubscriberCount(item);
       broadcast({
         type: 'upcoming:subscriber_updated',
         releaseId: item.id,
-        subscriberCount: computeSubscriberCount(item),
+        subscriberCount,
       });
+
+      res.json({ ok: true, subscribed, subscriberCount, email: rawEmail });
+    } catch (err) {
+      console.error('[Upcoming Notify Error]:', err);
+      res.status(500).json({ error: 'Could not update release notification right now.' });
     }
-
-    saveDatabase(db);
-    res.json({ ok: true, email: rawEmail, subscribedIds });
-  });
-
-  app.post('/api/upcoming/:id/notify', async (req, res) => {
-    const item = db.upcomingMovies.find((u) => u.id === req.params.id);
-    if (!item) {
-      res.status(404).json({ error: 'Upcoming release not found.' });
-      return;
-    }
-
-    const verifiedUser = await verifyFirebaseIdToken(req.headers.authorization);
-    const rawEmail = String(req.body?.email || verifiedUser?.email || '')
-      .trim()
-      .toLowerCase()
-      .slice(0, 160);
-
-    if (!EMAIL_REGEX.test(rawEmail)) {
-      res.status(400).json({ error: 'Please enter a valid email address.' });
-      return;
-    }
-
-    const action = req.body?.action === 'unsubscribe' ? 'unsubscribe' : 'subscribe';
-    const existingIdx = db.releaseSubscriptions.findIndex(
-      (s) => s.releaseId === item.id && s.email === rawEmail
-    );
-
-    let subscribed = true;
-    if (action === 'unsubscribe') {
-      if (existingIdx !== -1) {
-        db.releaseSubscriptions.splice(existingIdx, 1);
-      }
-      subscribed = false;
-    } else if (existingIdx === -1) {
-      db.releaseSubscriptions.push({
-        releaseId: item.id,
-        email: rawEmail,
-        userId: verifiedUser?.uid,
-        createdAt: new Date().toISOString(),
-      });
-    }
-
-    saveDatabase(db);
-    const subscriberCount = computeSubscriberCount(item);
-    broadcast({
-      type: 'upcoming:subscriber_updated',
-      releaseId: item.id,
-      subscriberCount,
-    });
-
-    res.json({ ok: true, subscribed, subscriberCount, email: rawEmail });
   });
 
   app.post(
@@ -3885,9 +4044,10 @@ async function startServer() {
     let parsedMessage = rawMsg;
 
     const jsonStart = rawMsg.indexOf('{');
-    if (jsonStart !== -1) {
+    const jsonEnd = rawMsg.lastIndexOf('}');
+    if (jsonStart !== -1 && jsonEnd > jsonStart) {
       try {
-        const parsed = JSON.parse(rawMsg.slice(jsonStart)) as {
+        const parsed = JSON.parse(rawMsg.slice(jsonStart, jsonEnd + 1)) as {
           error?: { code?: number; message?: string; status?: string };
         };
         if (parsed?.error) {
@@ -3931,8 +4091,15 @@ async function startServer() {
       };
     }
 
+    if (errStatus === 400 || parsedStatus === 'INVALID_ARGUMENT') {
+      return {
+        status: 400,
+        message: parsedMessage.slice(0, 320),
+      };
+    }
+
     if (errStatus === 404 || parsedStatus === 'NOT_FOUND') {
-      return { status: 404, message: parsedMessage };
+      return { status: 404, message: parsedMessage.slice(0, 320) };
     }
 
     return {
@@ -3948,8 +4115,10 @@ async function startServer() {
 
   const AUDIO_EXT_MIME_MAP: Record<string, string> = {
     '.mp3': 'audio/mp3',
+    '.mpga': 'audio/mp3',
     '.wav': 'audio/wav',
     '.m4a': 'audio/mp4',
+    '.m4b': 'audio/mp4',
     '.mp4': 'audio/mp4',
     '.aac': 'audio/aac',
     '.ogg': 'audio/ogg',
@@ -3958,6 +4127,10 @@ async function startServer() {
     '.flac': 'audio/flac',
     '.webm': 'audio/webm',
     '.weba': 'audio/webm',
+    '.amr': 'audio/amr',
+    '.aif': 'audio/aiff',
+    '.aiff': 'audio/aiff',
+    '.caf': 'audio/x-caf',
   };
 
   const GEMINI_NATIVE_AUDIO_MIMES = new Set([
@@ -3975,13 +4148,16 @@ async function startServer() {
     const clean = (rawMime || '').split(';')[0].trim().toLowerCase();
     const aliasMap: Record<string, string> = {
       'audio/mpeg': 'audio/mp3',
+      'audio/mpeg3': 'audio/mp3',
       'audio/mp3': 'audio/mp3',
+      'audio/x-mp3': 'audio/mp3',
       'audio/x-mpeg': 'audio/mp3',
       'audio/x-wav': 'audio/wav',
       'audio/wave': 'audio/wav',
       'audio/vnd.wave': 'audio/wav',
       'audio/x-m4a': 'audio/mp4',
       'audio/m4a': 'audio/mp4',
+      'audio/mp4a-latm': 'audio/mp4',
       'video/mp4': 'audio/mp4',
       'audio/x-aac': 'audio/aac',
       'audio/opus': 'audio/ogg',
@@ -4052,224 +4228,247 @@ async function startServer() {
   });
 
   app.post('/api/ai/chat', async (req, res) => {
-    const aiV1 = getGeminiClient();
-    const aiBeta = getGeminiClient('v1beta');
-    if (!aiV1 || !aiBeta) {
-      res.status(503).json({
-        error: 'Gemini API key is not configured on the server yet. Please check Settings > Secrets.',
-      });
-      return;
-    }
-
-    const message = String(req.body?.message || '').trim().slice(0, 4000);
-    if (!message) {
-      res.status(400).json({ error: 'Please enter a message.' });
-      return;
-    }
-
-    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
-    const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
-    for (const item of rawHistory.slice(-12)) {
-      if (
-        item &&
-        (item.role === 'user' || item.role === 'model') &&
-        typeof item.text === 'string' &&
-        item.text.trim()
-      ) {
-        contents.push({
-          role: item.role,
-          parts: [{ text: item.text.trim().slice(0, 4000) }],
-        });
-      }
-    }
-    contents.push({ role: 'user', parts: [{ text: message }] });
-
-    const vaultSummary = db.movies
-      .slice(0, 20)
-      .map((m) => `${m.title} (${m.year}, ${m.genre}, Dir. ${m.director})`)
-      .join('; ');
-
-    const systemInstruction =
-      `You are the Temple Cinema Concierge on templesolosmovies.com. Answer film, music, box-office, cast, cinema history, chess strategy, and movie-vault questions concisely and accurately, citing live web facts from Google Search when available. Current Temple Cinema vault highlights: ${vaultSummary}.`;
-
-    const attempts: Array<{
-      client: GoogleGenAI;
-      model: string;
-      useSearch: boolean;
-    }> = [
-      { client: aiV1, model: 'gemini-4-hydrogen', useSearch: true },
-      { client: aiV1, model: 'gemini-4-hydrogen', useSearch: false },
-      { client: aiBeta, model: 'gemini-3.1-flash-lite', useSearch: false },
-    ];
-
-    let lastErr: unknown = null;
-    for (const attempt of attempts) {
-      try {
-        const response = await attempt.client.models.generateContent({
-          model: attempt.model,
-          contents,
-          config: {
-            systemInstruction,
-            ...(attempt.useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-          },
-        });
-
-        const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-        const seenUris = new Set<string>();
-        const sources: Array<{ title: string; uri: string }> = [];
-        for (const chunk of chunks) {
-          const uri = chunk?.web?.uri;
-          const title = chunk?.web?.title;
-          if (uri && !seenUris.has(uri)) {
-            seenUris.add(uri);
-            sources.push({
-              title: title || uri,
-              uri,
-            });
-          }
-        }
-
-        res.json({
-          reply: response.text || 'I could not generate a response for that query.',
-          sources,
+    try {
+      const aiV1 = getGeminiClient();
+      const aiBeta = getGeminiClient('v1beta');
+      if (!aiV1 || !aiBeta) {
+        res.status(503).json({
+          error: 'Gemini API key is not configured on the server yet. Please check Settings > Secrets.',
         });
         return;
-      } catch (err) {
-        lastErr = err;
-        const parsed = extractGeminiError(err);
-        // Stop retrying only on invalid key / permission errors
-        if (parsed.status === 403) {
-          break;
-        }
       }
-    }
 
-    console.error('Gemini Search Chat error:', lastErr);
-    const extracted = extractGeminiError(lastErr);
-    res.status(extracted.status).json({ error: extracted.message });
-  });
+      const message = String(req.body?.message || '').trim().slice(0, 4000);
+      if (!message) {
+        res.status(400).json({ error: 'Please enter a message.' });
+        return;
+      }
 
-  app.post('/api/ai/transcribe', audioUpload.single('audio'), async (req, res) => {
-    const aiV1 = getGeminiClient();
-    const aiBeta = getGeminiClient('v1beta');
-    if (!aiBeta && !aiV1) {
-      res.status(503).json({
-        error: 'Gemini API key is not configured on the server yet. Please check Settings > Secrets.',
-      });
-      return;
-    }
-
-    let rawBuffer: Buffer | null = null;
-    let rawMimeType = 'audio/webm';
-    let originalName = 'audio-clip.webm';
-
-    if (req.file) {
-      rawBuffer = req.file.buffer;
-      rawMimeType = req.file.mimetype || 'audio/webm';
-      originalName = req.file.originalname || 'audio-clip.webm';
-    } else if (typeof req.body?.audioBase64 === 'string' && req.body.audioBase64.trim()) {
-      const cleanedB64 = req.body.audioBase64.trim().replace(/^data:[^;]+;base64,/, '');
-      rawBuffer = Buffer.from(cleanedB64, 'base64');
-      rawMimeType = typeof req.body.mimeType === 'string' ? req.body.mimeType : 'audio/webm';
-      originalName = typeof req.body.fileName === 'string' ? req.body.fileName : 'audio-clip.webm';
-    }
-
-    if (!rawBuffer || rawBuffer.length === 0) {
-      res.status(400).json({ error: 'Please upload or record an audio clip to transcribe.' });
-      return;
-    }
-
-    let resolvedMime = resolveAudioMimeType(rawMimeType, originalName);
-    let payloadBuffer = rawBuffer;
-    const extLower = path.extname(originalName).toLowerCase();
-    const needsTranscode =
-      payloadBuffer.length > 8 * 1024 * 1024 ||
-      !GEMINI_NATIVE_AUDIO_MIMES.has(resolvedMime) ||
-      ['.wma', '.amr', '.3gp', '.mkv', '.mov', '.avi'].includes(extLower);
-
-    if (needsTranscode) {
-      try {
-        payloadBuffer = await transcodeAudioBufferToMp3(rawBuffer, originalName);
-        resolvedMime = 'audio/mp3';
-      } catch (ffmpegErr) {
-        if (!GEMINI_NATIVE_AUDIO_MIMES.has(resolvedMime)) {
-          res.status(400).json({
-            error:
-              ffmpegErr instanceof Error
-                ? `Unsupported audio format (${resolvedMime}): ${ffmpegErr.message}`
-                : 'Unsupported or unreadable audio file.',
+      const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+      const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+      for (const item of rawHistory.slice(-12)) {
+        if (
+          item &&
+          (item.role === 'user' || item.role === 'model') &&
+          typeof item.text === 'string' &&
+          item.text.trim()
+        ) {
+          contents.push({
+            role: item.role,
+            parts: [{ text: item.text.trim().slice(0, 4000) }],
           });
-          return;
         }
       }
-    }
+      contents.push({ role: 'user', parts: [{ text: message }] });
 
-    if (payloadBuffer.length > 18 * 1024 * 1024) {
-      res.status(413).json({
-        error: 'Audio clip exceeds the 18 MB inline transcription limit after optimization. Please upload a shorter clip.',
-      });
-      return;
-    }
+      const vaultSummary = db.movies
+        .slice(0, 20)
+        .map((m) => `${m.title} (${m.year}, ${m.genre}, Dir. ${m.director})`)
+        .join('; ');
 
-    const base64Audio = payloadBuffer.toString('base64');
-    const promptText =
-      typeof req.body?.prompt === 'string' && req.body.prompt.trim()
-        ? req.body.prompt.trim().slice(0, 500)
-        : 'Transcribe this audio accurately, preserving punctuation and speaker turns if discernible.';
+      const systemInstruction =
+        `You are the Temple Cinema Concierge on templesolosmovies.com. Answer film, music, box-office, cast, cinema history, chess strategy, and movie-vault questions concisely and accurately, citing live web facts from Google Search when available. Current Temple Cinema vault highlights: ${vaultSummary}.`;
 
-    const clients = [aiBeta, aiV1].filter((c): c is GoogleGenAI => Boolean(c));
-    const transcribeModels = ['gemini-3.5-transcribe', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-    let lastErr: unknown = null;
+      const attempts: Array<{
+        client: GoogleGenAI;
+        model: string;
+        useSearch: boolean;
+      }> = [
+        { client: aiV1, model: 'gemini-4-hydrogen', useSearch: true },
+        { client: aiV1, model: 'gemini-4-hydrogen', useSearch: false },
+        { client: aiBeta, model: 'gemini-3.1-flash-lite', useSearch: false },
+      ];
 
-    for (const model of transcribeModels) {
-      for (const client of clients) {
+      let lastErr: unknown = null;
+      for (const attempt of attempts) {
         try {
-          const response = await client.models.generateContent({
-            model,
-            contents: {
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: resolvedMime,
-                    data: base64Audio,
-                  },
-                },
-                { text: promptText },
-              ],
+          const response = await attempt.client.models.generateContent({
+            model: attempt.model,
+            contents,
+            config: {
+              systemInstruction,
+              ...(attempt.useSearch ? { tools: [{ googleSearch: {} }] } : {}),
             },
           });
 
+          const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+          const seenUris = new Set<string>();
+          const sources: Array<{ title: string; uri: string }> = [];
+          for (const chunk of chunks) {
+            const uri = chunk?.web?.uri;
+            const title = chunk?.web?.title;
+            if (uri && !seenUris.has(uri)) {
+              seenUris.add(uri);
+              sources.push({
+                title: title || uri,
+                uri,
+              });
+            }
+          }
+
           res.json({
-            transcript: response.text || '',
-            model,
+            reply: response.text || 'I could not generate a response for that query.',
+            sources,
           });
           return;
         } catch (err) {
           lastErr = err;
           const parsed = extractGeminiError(err);
+          // Stop retrying only on invalid key / permission errors
           if (parsed.status === 403) {
             break;
           }
         }
       }
-    }
 
-    console.error('Gemini Audio Transcription error:', lastErr);
-    const extracted = extractGeminiError(lastErr);
-    res.status(extracted.status).json({ error: extracted.message });
+      console.error('Gemini Search Chat error:', lastErr);
+      const extracted = extractGeminiError(lastErr);
+      res.status(extracted.status).json({ error: extracted.message });
+    } catch (err) {
+      console.error('Gemini Search Chat unexpected error:', err);
+      const extracted = extractGeminiError(err);
+      if (!res.headersSent) {
+        res.status(extracted.status).json({ error: extracted.message });
+      }
+    }
+  });
+
+  app.post('/api/ai/transcribe', audioUpload.single('audio'), async (req, res) => {
+    try {
+      const aiV1 = getGeminiClient();
+      const aiBeta = getGeminiClient('v1beta');
+      if (!aiBeta && !aiV1) {
+        res.status(503).json({
+          error: 'Gemini API key is not configured on the server yet. Please check Settings > Secrets.',
+        });
+        return;
+      }
+
+      let rawBuffer: Buffer | null = null;
+      let rawMimeType = 'audio/webm';
+      let originalName = 'audio-clip.webm';
+
+      if (req.file) {
+        rawBuffer = req.file.buffer;
+        rawMimeType = req.file.mimetype || 'audio/webm';
+        originalName = req.file.originalname || 'audio-clip.webm';
+      } else if (typeof req.body?.audioBase64 === 'string' && req.body.audioBase64.trim()) {
+        const cleanedB64 = req.body.audioBase64.trim().replace(/^data:[^;]+;base64,/, '');
+        rawBuffer = Buffer.from(cleanedB64, 'base64');
+        rawMimeType = typeof req.body.mimeType === 'string' ? req.body.mimeType : 'audio/webm';
+        originalName = typeof req.body.fileName === 'string' ? req.body.fileName : 'audio-clip.webm';
+      }
+
+      if (!rawBuffer || rawBuffer.length === 0) {
+        res.status(400).json({ error: 'Please upload or record an audio clip to transcribe.' });
+        return;
+      }
+
+      let resolvedMime = resolveAudioMimeType(rawMimeType, originalName);
+      let payloadBuffer = rawBuffer;
+      const extLower = path.extname(originalName).toLowerCase();
+      const needsTranscode =
+        payloadBuffer.length > 8 * 1024 * 1024 ||
+        !GEMINI_NATIVE_AUDIO_MIMES.has(resolvedMime) ||
+        ['.wma', '.amr', '.3gp', '.mkv', '.mov', '.avi', '.m4b', '.aif', '.aiff', '.caf'].includes(extLower);
+
+      if (needsTranscode) {
+        try {
+          payloadBuffer = await transcodeAudioBufferToMp3(rawBuffer, originalName);
+          resolvedMime = 'audio/mp3';
+        } catch (ffmpegErr) {
+          if (!GEMINI_NATIVE_AUDIO_MIMES.has(resolvedMime)) {
+            res.status(400).json({
+              error:
+                ffmpegErr instanceof Error
+                  ? `Unsupported audio format (${resolvedMime}): ${ffmpegErr.message}`
+                  : 'Unsupported or unreadable audio file.',
+            });
+            return;
+          }
+        }
+      }
+
+      if (payloadBuffer.length > 18 * 1024 * 1024) {
+        res.status(413).json({
+          error: 'Audio clip exceeds the 18 MB inline transcription limit after optimization. Please upload a shorter clip.',
+        });
+        return;
+      }
+
+      const base64Audio = payloadBuffer.toString('base64');
+      const promptText =
+        typeof req.body?.prompt === 'string' && req.body.prompt.trim()
+          ? req.body.prompt.trim().slice(0, 500)
+          : 'Transcribe this audio accurately, preserving punctuation and speaker turns if discernible.';
+
+      const clients = [aiBeta, aiV1].filter((c): c is GoogleGenAI => Boolean(c));
+      const transcribeModels = ['gemini-3.5-transcribe', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      let lastErr: unknown = null;
+
+      for (const model of transcribeModels) {
+        for (const client of clients) {
+          try {
+            const response = await client.models.generateContent({
+              model,
+              contents: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: resolvedMime,
+                      data: base64Audio,
+                    },
+                  },
+                  { text: promptText },
+                ],
+              },
+            });
+
+            res.json({
+              transcript: response.text || '',
+              model,
+            });
+            return;
+          } catch (err) {
+            lastErr = err;
+            const parsed = extractGeminiError(err);
+            if (parsed.status === 403) {
+              break;
+            }
+          }
+        }
+      }
+
+      console.error('Gemini Audio Transcription error:', lastErr);
+      const extracted = extractGeminiError(lastErr);
+      res.status(extracted.status).json({ error: extracted.message });
+    } catch (err) {
+      console.error('Gemini Audio Transcription unexpected error:', err);
+      const extracted = extractGeminiError(err);
+      if (!res.headersSent) {
+        res.status(extracted.status).json({ error: extracted.message });
+      }
+    }
   });
 
   const ALLOWED_LIVE_VOICES = new Set(['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir']);
 
   liveWss.on('connection', async (clientWs, req) => {
+    const sendLiveJson = (payload: Record<string, unknown>) => {
+      if (clientWs.readyState !== WebSocket.OPEN) return;
+      try {
+        clientWs.send(JSON.stringify(payload));
+      } catch {
+        // Ignore broken socket write errors
+      }
+    };
+
     const ai = getGeminiClient('v1beta');
     if (!ai) {
-      clientWs.send(
-        JSON.stringify({
-          type: 'error',
-          message: 'Gemini API key is not configured on the server yet.',
-        })
-      );
+      sendLiveJson({
+        type: 'error',
+        message: 'Gemini API key is not configured on the server yet.',
+      });
       clientWs.close();
       return;
     }
@@ -4288,8 +4487,51 @@ async function startServer() {
     let closed = false;
     let liveSession: Awaited<ReturnType<typeof ai.live.connect>> | null = null;
 
+    const cleanupLive = () => {
+      closed = true;
+      try {
+        liveSession?.close();
+      } catch {
+        // Ignore cleanup errors
+      }
+      liveSession = null;
+    };
+
+    // Register listeners BEFORE awaiting ai.live.connect so early client frames/closes are never dropped
+    clientWs.on('error', (err) => {
+      console.warn('Voice Lab client WS error:', err?.message || err);
+      cleanupLive();
+    });
+
+    clientWs.on('close', () => {
+      cleanupLive();
+    });
+
+    clientWs.on('message', (raw) => {
+      if (closed || !liveSession) return;
+      try {
+        const msg = JSON.parse(raw.toString()) as { audio?: string; text?: string };
+        if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
+        if (typeof msg.audio === 'string' && msg.audio.length > 0) {
+          liveSession.sendRealtimeInput({
+            audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
+          });
+        } else if (typeof msg.text === 'string' && msg.text.trim()) {
+          liveSession.sendRealtimeInput({
+            text: msg.text.trim().slice(0, 1000),
+          });
+        }
+      } catch (err) {
+        const extracted = extractGeminiError(err);
+        sendLiveJson({
+          type: 'error',
+          message: extracted.message || 'Voice stream input could not be processed.',
+        });
+      }
+    });
+
     try {
-      liveSession = await ai.live.connect({
+      const session = await ai.live.connect({
         model: 'gemini-3.8-live',
         config: {
           responseModalities: [Modality.AUDIO],
@@ -4306,43 +4548,37 @@ async function startServer() {
         callbacks: {
           onopen: () => {
             if (!closed && clientWs.readyState === WebSocket.OPEN) {
-              clientWs.send(JSON.stringify({ type: 'ready', voice: requestedVoice }));
+              sendLiveJson({ type: 'ready', voice: requestedVoice });
             }
           },
           onmessage: (message: LiveServerMessage) => {
             if (closed || clientWs.readyState !== WebSocket.OPEN) return;
             const content = message.serverContent;
             if (content?.inputTranscription?.text) {
-              clientWs.send(
-                JSON.stringify({
-                  type: 'input_transcript',
-                  text: content.inputTranscription.text,
-                })
-              );
+              sendLiveJson({
+                type: 'input_transcript',
+                text: content.inputTranscription.text,
+              });
             }
             if (content?.outputTranscription?.text) {
-              clientWs.send(
-                JSON.stringify({
-                  type: 'output_transcript',
-                  text: content.outputTranscription.text,
-                })
-              );
+              sendLiveJson({
+                type: 'output_transcript',
+                text: content.outputTranscription.text,
+              });
             }
             for (const part of content?.modelTurn?.parts ?? []) {
               if (part.inlineData?.data) {
-                clientWs.send(
-                  JSON.stringify({
-                    type: 'audio',
-                    data: part.inlineData.data,
-                  })
-                );
+                sendLiveJson({
+                  type: 'audio',
+                  data: part.inlineData.data,
+                });
               }
             }
             if (content?.interrupted) {
-              clientWs.send(JSON.stringify({ type: 'interrupted' }));
+              sendLiveJson({ type: 'interrupted' });
             }
             if (content?.turnComplete) {
-              clientWs.send(JSON.stringify({ type: 'turn_complete' }));
+              sendLiveJson({ type: 'turn_complete' });
             }
           },
           onerror: (err) => {
@@ -4350,74 +4586,55 @@ async function startServer() {
             const extracted = extractGeminiError(
               (err as { error?: unknown })?.error ?? (err as { message?: string })?.message ?? err
             );
-            if (!closed && clientWs.readyState === WebSocket.OPEN) {
-              clientWs.send(
-                JSON.stringify({
-                  type: 'error',
-                  message: extracted.message || 'Live voice session encountered a connection error.',
-                })
-              );
+            if (!closed) {
+              sendLiveJson({
+                type: 'error',
+                message: extracted.message || 'Live voice session encountered a connection error.',
+              });
             }
           },
           onclose: (event) => {
-            if (!closed && clientWs.readyState === WebSocket.OPEN) {
+            if (!closed) {
               const reason = (event as { reason?: string })?.reason;
               if (reason && /quota|resource_exhausted|permission|not found|unsupported/i.test(reason)) {
-                clientWs.send(
-                  JSON.stringify({
-                    type: 'error',
-                    message: extractGeminiError(reason).message,
-                  })
-                );
+                sendLiveJson({
+                  type: 'error',
+                  message: extractGeminiError(reason).message,
+                });
               }
-              clientWs.send(JSON.stringify({ type: 'closed' }));
-              clientWs.close();
+              sendLiveJson({ type: 'closed' });
+              if (clientWs.readyState === WebSocket.OPEN) {
+                clientWs.close();
+              }
             }
           },
         },
       });
+
+      if (closed) {
+        try {
+          session.close();
+        } catch {
+          // Ignore close failure if client disconnected while handshake was in flight
+        }
+        return;
+      }
+
+      liveSession = session;
+      if (clientWs.readyState === WebSocket.OPEN) {
+        sendLiveJson({ type: 'ready', voice: requestedVoice });
+      }
     } catch (err) {
       console.error('Failed to start Gemini Live session:', err);
       const extracted = extractGeminiError(err);
+      sendLiveJson({
+        type: 'error',
+        message: extracted.message || 'Unable to start live voice session.',
+      });
       if (clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(
-          JSON.stringify({
-            type: 'error',
-            message: extracted.message || 'Unable to start live voice session.',
-          })
-        );
         clientWs.close();
       }
-      return;
     }
-
-    clientWs.on('message', (raw) => {
-      if (closed || !liveSession) return;
-      try {
-        const msg = JSON.parse(raw.toString()) as { audio?: string; text?: string };
-        if (typeof msg.audio === 'string' && msg.audio.length > 0) {
-          liveSession.sendRealtimeInput({
-            audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
-          });
-        } else if (typeof msg.text === 'string' && msg.text.trim()) {
-          liveSession.sendRealtimeInput({
-            text: msg.text.trim().slice(0, 1000),
-          });
-        }
-      } catch {
-        // Ignore malformed client audio packets
-      }
-    });
-
-    clientWs.on('close', () => {
-      closed = true;
-      try {
-        liveSession?.close();
-      } catch {
-        // Ignore cleanup errors
-      }
-      liveSession = null;
-    });
   });
 
   function sanitizePdfAscii(text: string): string {

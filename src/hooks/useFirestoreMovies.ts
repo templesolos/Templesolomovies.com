@@ -323,36 +323,85 @@ export function useFirestoreMovies() {
 
   const firestoreDeletedIds = useMemo(() => new Set(deletedIdList), [deletedIdList]);
 
-  const upsertFirestoreMovie = useCallback(async (movie: Movie): Promise<void> => {
+  const pendingRetryMoviesRef = useRef<Map<string, Movie>>(new Map());
+
+  const performFirestoreUpsert = useCallback(async (movie: Movie): Promise<void> => {
     const cleanId = sanitizeFirestoreId(movie.id);
     const docRef = doc(db, 'movies', cleanId);
-    const path = `movies/${cleanId}`;
-    try {
-      let exists = existingDocIdsRef.current.has(cleanId);
-      if (!exists) {
-        const snap = await getDocFromServer(docRef).catch(() => null);
-        exists = Boolean(snap?.exists());
-      }
-      if (exists) {
-        const updatePayload = toFirestoreCatalogPayload(movie, {
-          deleted: false,
-          includeCreatedAt: false,
-        });
-        delete updatePayload.id;
-        delete updatePayload.ownerUid;
-        await updateDoc(docRef, updatePayload);
-      } else {
-        const createPayload = toFirestoreCatalogPayload(movie, {
-          deleted: false,
-          includeCreatedAt: true,
-        });
+    let exists = existingDocIdsRef.current.has(cleanId);
+    if (!exists) {
+      const snap = await getDocFromServer(docRef).catch(() => null);
+      exists = Boolean(snap?.exists());
+    }
+    if (exists) {
+      const updatePayload = toFirestoreCatalogPayload(movie, {
+        deleted: false,
+        includeCreatedAt: false,
+      });
+      delete updatePayload.id;
+      delete updatePayload.ownerUid;
+      await updateDoc(docRef, updatePayload);
+      existingDocIdsRef.current.add(cleanId);
+    } else {
+      const createPayload = toFirestoreCatalogPayload(movie, {
+        deleted: false,
+        includeCreatedAt: true,
+      });
+      try {
         await setDoc(docRef, createPayload);
         existingDocIdsRef.current.add(cleanId);
+      } catch (createErr) {
+        // Recover cleanly when the backend REST mirror created the doc milliseconds earlier
+        const snap = await getDocFromServer(docRef).catch(() => null);
+        if (snap?.exists()) {
+          existingDocIdsRef.current.add(cleanId);
+          const updatePayload = toFirestoreCatalogPayload(movie, {
+            deleted: false,
+            includeCreatedAt: false,
+          });
+          delete updatePayload.id;
+          delete updatePayload.ownerUid;
+          await updateDoc(docRef, updatePayload);
+        } else {
+          throw createErr;
+        }
       }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, path);
     }
   }, []);
+
+  useEffect(() => {
+    const flushPending = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const queued = Array.from(pendingRetryMoviesRef.current.entries());
+      if (queued.length === 0) return;
+      for (const [id, queuedMovie] of queued) {
+        void performFirestoreUpsert(queuedMovie)
+          .then(() => {
+            pendingRetryMoviesRef.current.delete(id);
+          })
+          .catch(() => {
+            // Keep queued for next reconnect
+          });
+      }
+    };
+    window.addEventListener('online', flushPending);
+    return () => window.removeEventListener('online', flushPending);
+  }, [performFirestoreUpsert]);
+
+  const upsertFirestoreMovie = useCallback(
+    async (movie: Movie): Promise<void> => {
+      const cleanId = sanitizeFirestoreId(movie.id);
+      const path = `movies/${cleanId}`;
+      try {
+        await performFirestoreUpsert(movie);
+        pendingRetryMoviesRef.current.delete(cleanId);
+      } catch (err) {
+        pendingRetryMoviesRef.current.set(cleanId, movie);
+        handleFirestoreError(err, OperationType.WRITE, path);
+      }
+    },
+    [performFirestoreUpsert]
+  );
 
   const patchFirestoreMovie = useCallback(
     async (

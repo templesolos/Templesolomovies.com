@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Film, Send, ThumbsUp, X } from 'lucide-react';
 import { resolveApiUrl } from '../services/cloudinary';
 import type { MovieRequestItem } from '../types/cinema';
+import { extractApiErrorMessage, safeReadJson } from '../utils/safeJson';
 
 interface RequestMovieModalProps {
   isOpen: boolean;
@@ -30,8 +31,8 @@ export function RequestMovieModal({
     if (!isOpen) return;
     let active = true;
     void fetch(resolveApiUrl('/api/requests'))
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { requests?: MovieRequestItem[] } | null) => {
+      .then((res) => (res.ok ? safeReadJson<{ requests?: MovieRequestItem[] }>(res) : null))
+      .then((data) => {
         if (active && Array.isArray(data?.requests)) {
           setRequests(data.requests);
         }
@@ -70,9 +71,11 @@ export function RequestMovieModal({
           requestedBy: requesterName,
         }),
       });
-      if (!res.ok) throw new Error('Failed to send request.');
-      const data = (await res.json()) as { request: MovieRequestItem };
-      setRequests((prev) => [data.request, ...prev]);
+      const data = await safeReadJson<{ request?: MovieRequestItem; error?: string }>(res);
+      if (!res.ok || !data?.request) {
+        throw new Error(extractApiErrorMessage(res, data, 'Failed to send request.'));
+      }
+      setRequests((prev) => [data.request!, ...prev]);
       onSubmitted(data.request.title);
       setTitle('');
       setYear('');
@@ -91,8 +94,9 @@ export function RequestMovieModal({
         method: 'POST',
       });
       if (!res.ok) return;
-      const data = (await res.json()) as { request: MovieRequestItem };
-      setRequests((prev) => prev.map((r) => (r.id === id ? data.request : r)));
+      const data = await safeReadJson<{ request?: MovieRequestItem }>(res);
+      if (!data?.request) return;
+      setRequests((prev) => prev.map((r) => (r.id === id ? data.request! : r)));
     } catch {
       // Ignore network error
     }

@@ -30,6 +30,8 @@ import {
   CloudinaryUploadPausedError,
   compressPosterIfNeeded,
   getCloudinaryConfig,
+  hydrateCloudinaryConfigFromServer,
+  normalizeCloudName,
   resolveApiUrl,
   saveLocalCloudinaryConfig,
   uploadToCloudinaryUnsigned,
@@ -40,6 +42,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { HomeCategoryChip, Movie, MovieGenre, MovieQuality } from '../types/cinema';
 import { formatDurationSeconds, formatFileSize } from '../utils/format';
+import { safeReadJson } from '../utils/safeJson';
 import {
   discardSavedVaultUpload,
   formatUploadTelemetry,
@@ -116,7 +119,7 @@ export function AdminUploadModal({
   onDeleteMovie,
   onNotify,
 }: AdminUploadModalProps) {
-  const { getIdToken } = useAuth();
+  const { user, getIdToken } = useAuth();
   const [cloudinaryConfig, setCloudinaryConfig] = useState(() => getCloudinaryConfig());
   const [uploadTarget, setUploadTarget] = useState<'cloudinary' | 'server'>(() =>
     getCloudinaryConfig().isConfigured ? 'cloudinary' : 'server'
@@ -186,6 +189,14 @@ export function AdminUploadModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    void hydrateCloudinaryConfigFromServer().then((cfg) => {
+      setCloudinaryConfig(cfg);
+      if (cfg.cloudName) setCloudNameInput(cfg.cloudName);
+      if (cfg.uploadPreset) setPresetInput(cfg.uploadPreset);
+      if (cfg.isConfigured) {
+        setUploadTarget('cloudinary');
+      }
+    });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isUploading && !apkUploading) {
         onCloseRef.current();
@@ -415,7 +426,7 @@ export function AdminUploadModal({
   };
 
   const handleSaveCloudSettings = () => {
-    const cleanCloud = cloudNameInput.trim();
+    const cleanCloud = normalizeCloudName(cloudNameInput);
     const cleanPreset = presetInput.trim();
     if (!cleanCloud || !cleanPreset) {
       setFormError('Enter both your public Cloudinary Cloud Name and Unsigned Upload Preset.');
@@ -424,6 +435,7 @@ export function AdminUploadModal({
     saveLocalCloudinaryConfig(cleanCloud, cleanPreset);
     const updated = getCloudinaryConfig();
     setCloudinaryConfig(updated);
+    setCloudNameInput(updated.cloudName);
     setUploadTarget('cloudinary');
     setFormError(null);
     onNotify('Saved public Cloudinary preset for direct browser uploads.');
@@ -653,6 +665,7 @@ export function AdminUploadModal({
                 onProgress: (pct) => setPosterProgress(pct),
                 signal: controller.signal,
                 pauseSignal: pauseController.signal,
+                getAuthToken: () => getIdToken(false),
               })
             : Promise.resolve(null),
           uploadToCloudinaryUnsigned(activeVideo, {
@@ -661,6 +674,7 @@ export function AdminUploadModal({
             onStats: (stats) => setUploadSpeedText(formatUploadTelemetry(stats)),
             signal: controller.signal,
             pauseSignal: pauseController.signal,
+            getAuthToken: () => getIdToken(false),
           }),
         ]);
       } catch (cloudErr) {
@@ -757,6 +771,7 @@ export function AdminUploadModal({
         downloads: 0,
         featured: false,
         isSeeded: false,
+        ...(user?.uid ? { ownerUid: user.uid } : {}),
         cloudinaryPublicId: videoRes.public_id,
         ...(posterRes?.public_id ? { posterPublicId: posterRes.public_id } : {}),
         videoPublicId: videoRes.public_id,
@@ -764,11 +779,12 @@ export function AdminUploadModal({
         createdAt: new Date().toISOString(),
       };
 
-      // Best-effort sync to backend if Node server is available
+      let publishedMovie: Movie = newMovie;
+      // Sync to backend so catalog survives restarts and across sessions
       try {
         const token = await getIdToken();
         if (token) {
-          await fetch(resolveApiUrl('/api/movies/cloudinary'), {
+          const syncRes = await fetch(resolveApiUrl('/api/movies/cloudinary'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -776,16 +792,25 @@ export function AdminUploadModal({
             },
             body: JSON.stringify(newMovie),
           });
+          if (syncRes.ok) {
+            const syncData = await safeReadJson<{ movie?: Movie }>(syncRes);
+            if (syncData?.movie) {
+              publishedMovie = {
+                ...syncData.movie,
+                ownerUid: syncData.movie.ownerUid || newMovie.ownerUid,
+              };
+            }
+          }
         }
       } catch {
-        // Static CDN deploy keeps movie in local catalog cleanly
+        // Static CDN deploy keeps movie synced via Firestore client SDK
       }
 
-      onCreateMovie(newMovie);
+      onCreateMovie(publishedMovie);
       onNotify(
         isMusicMode
-          ? `"${newMovie.title}" published to Temple Music!`
-          : `"${newMovie.title}" uploaded via Cloudinary and published to Home, Trending, and Search!`
+          ? `"${publishedMovie.title}" published to Temple Music!`
+          : `"${publishedMovie.title}" uploaded via Cloudinary and published to Home, Trending, and Search!`
       );
       resetUploadForm();
       setActiveTab('manage');
@@ -885,9 +910,9 @@ export function AdminUploadModal({
         headers: { Authorization: `Bearer ${token}` },
         body: form,
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = await safeReadJson<{ error?: string }>(res);
       if (!res.ok) {
-        throw new Error(data.error || `Upload failed (HTTP ${res.status})`);
+        throw new Error(data?.error || `Upload failed (HTTP ${res.status})`);
       }
       await refreshApkStatus();
       onNotify('Android APK uploaded! Every Download App button now downloads temple-cinema.apk directly.');
@@ -1265,7 +1290,7 @@ export function AdminUploadModal({
                 <input
                   ref={videoInputRef}
                   type="file"
-                  accept="video/*,audio/*,.mp4,.webm,.mkv,.mov,.m4v,.3gp,.avi,.mpeg,.mpg,.ts,.mp3,.m4a,.wav,.aac,.ogg,.flac,.opus,.wma"
+                  accept="video/*,audio/*,.mp4,.webm,.mkv,.mov,.m4v,.3gp,.avi,.mpeg,.mpg,.ts,.mp3,.m4a,.m4b,.wav,.aac,.ogg,.oga,.flac,.opus,.wma,.weba,.amr,.aif,.aiff,.caf,.mpga"
                   className="hidden"
                   onChange={(e) => {
                     const selected = e.target.files?.[0];

@@ -28,5 +28,13 @@ export const DIRTY_DOZEN_CASES = [
   { name: 'Ordinary user deleting catalog movie in /movies', path: '/movies/movie-obsidian-dawn', actor: 'u1', expected: 'PERMISSION_DENIED' },
   { name: 'Oversized title or shadow field poisoning on /movies', path: '/movies/movie-obsidian-dawn', actor: 'admin', expected: 'PERMISSION_DENIED' },
   { name: 'Forged createdAt timestamp on /movies create', path: '/movies/movie-test-1', actor: 'admin', expected: 'PERMISSION_DENIED' },
+  { name: 'Non-participant reading /chats/u1__u2', path: '/chats/u1__u2', actor: 'u3', expected: 'PERMISSION_DENIED' },
+  { name: 'Non-participant listing /chats/u1__u2/messages', path: '/chats/u1__u2/messages', actor: 'u3', expected: 'PERMISSION_DENIED' },
+  { name: 'Non-owner deleting /reels/r1 owned by u1', path: '/reels/r1', actor: 'u2', expected: 'PERMISSION_DENIED' },
+  { name: 'Oversized 25MB reel upload metadata rejected', path: '/reels/r2', actor: 'u1', expected: 'PERMISSION_DENIED' },
+  { name: 'Cross-user notification read on /users/u2/notifications', path: '/users/u2/notifications', actor: 'u1', expected: 'PERMISSION_DENIED' },
+  { name: 'Cross-user block creation spoofing blockerUid', path: '/blocks/u2__u1', actor: 'u1', expected: 'PERMISSION_DENIED' },
+  { name: 'Cross-user savedReels list on /users/u2/savedReels', path: '/users/u2/savedReels', actor: 'u1', expected: 'PERMISSION_DENIED' },
+  { name: 'Bookmarking non-existent reelId rejected on savedReels create', path: '/users/u1/savedReels/missing_reel', actor: 'u1', expected: 'PERMISSION_DENIED' },
 ] as const;
 

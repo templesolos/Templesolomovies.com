@@ -463,3 +463,131 @@ export type ClientWsEvent =
       inBackground: boolean;
       refreshIntervalMs: number;
     };
+
+export interface MemberProfile {
+  uid: string;
+  displayName: string;
+  username: string;
+  bio: string;
+  avatarUrl: string;
+  favoriteGenre?: MovieGenre;
+  followersCount: number;
+  followingCount: number;
+  reelsCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ReelPost {
+  reelId: string;
+  authorUid: string;
+  authorName: string;
+  authorUsername?: string;
+  authorAvatarUrl: string;
+  videoUrl: string;
+  storagePath: string;
+  caption: string;
+  movieId?: string;
+  movieTitle?: string;
+  moviePosterUrl?: string;
+  durationSec: number;
+  fileSizeBytes: number;
+  likesCount: number;
+  commentsCount: number;
+  viewsCount: number;
+  sharesCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface SavedReelItem {
+  reelId: string;
+  userId: string;
+  authorUid: string;
+  authorName: string;
+  authorUsername: string;
+  authorAvatarUrl: string;
+  videoUrl: string;
+  caption: string;
+  movieId: string;
+  movieTitle: string;
+  durationSec: number;
+  viewsCount: number;
+  savedAtMs: number;
+}
+
+export interface ReelComment {
+  commentId: string;
+  reelId: string;
+  authorUid: string;
+  authorName: string;
+  authorAvatarUrl: string;
+  text: string;
+  createdAtMs: number;
+}
+
+export interface SharedReelCard {
+  reelId: string;
+  caption: string;
+  videoUrl: string;
+  authorName: string;
+  authorUid: string;
+}
+
+export interface SharedMovieCard {
+  movieId: string;
+  title: string;
+  genre: string;
+  year: number;
+  quality: string;
+  posterUrl: string;
+}
+
+export interface PrivateChatThread {
+  chatId: string;
+  participantA: string;
+  participantB: string;
+  participants: string[];
+  participantNames: Record<string, string>;
+  participantAvatars: Record<string, string>;
+  lastMessageText: string;
+  lastMessageType: 'text' | 'reel' | 'movie';
+  lastSenderUid: string;
+  lastMessageAtMs: number;
+  unreadCounts: Record<string, number>;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface PrivateChatMessage {
+  messageId: string;
+  chatId: string;
+  participantA: string;
+  participantB: string;
+  participants: string[];
+  senderUid: string;
+  senderName: string;
+  text: string;
+  messageType: 'text' | 'reel' | 'movie';
+  sharedReel?: SharedReelCard;
+  sharedMovie?: SharedMovieCard;
+  reactions: Record<string, string[]>;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export type NotificationType = 'follow' | 'like' | 'comment' | 'message';
+
+export interface UserNotificationItem {
+  notificationId: string;
+  recipientUid: string;
+  actorUid: string;
+  actorName: string;
+  actorAvatarUrl: string;
+  type: NotificationType;
+  targetId?: string;
+  previewText: string;
+  read: boolean;
+  createdAtMs: number;
+}
+
