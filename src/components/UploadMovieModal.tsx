@@ -25,6 +25,7 @@ import {
   compressPosterIfNeeded,
   getCloudinaryConfig,
   hydrateCloudinaryConfigFromServer,
+  inferMediaMimeType,
   normalizeCloudName,
   resolveApiUrl,
   saveLocalCloudinaryConfig,
@@ -70,6 +71,7 @@ const GENRES: MovieGenre[] = [
   'Documentary',
   'Animation',
   'Horror',
+  'AI Movies',
 ];
 
 const QUALITIES: MovieQuality[] = ['4K UHD', '1080p HD', '720p HD', '480p HD', '360p HD'];
@@ -489,7 +491,7 @@ export function UploadMovieModal({
           folder: isMusicMode ? 'temple-cinema/music-covers' : 'temple-cinema/posters',
           signal,
           pauseSignal,
-          getAuthToken: () => getIdToken(false),
+          getAuthToken: (force = false) => getIdToken(force),
         })
       : Promise.resolve(null);
 
@@ -497,7 +499,7 @@ export function UploadMovieModal({
       folder: isMusicMode ? 'temple-cinema/music' : 'temple-cinema/videos',
       signal,
       pauseSignal,
-      getAuthToken: () => getIdToken(false),
+      getAuthToken: (force = false) => getIdToken(force),
       onProgress: (pct) => setUploadProgress(Math.min(99, pct)),
       onStats: (stats) => setUploadSpeedText(formatUploadTelemetry(stats)),
     });
@@ -543,7 +545,7 @@ export function UploadMovieModal({
       videoUrl: vRes.secure_url,
       fileName: fileToUpload.name || `${cleanTitle}.${isMusicMode ? 'mp3' : 'mp4'}`,
       fileSizeBytes: vRes.bytes || fileToUpload.size,
-      mimeType: fileToUpload.type || (isMusicMode ? 'audio/mpeg' : 'video/mp4'),
+      mimeType: inferMediaMimeType(fileToUpload),
       downloads: 0,
       featured: false,
       isSeeded: false,
@@ -1060,7 +1062,11 @@ export function UploadMovieModal({
               <input
                 ref={videoInputRef}
                 type="file"
-                accept="video/*,audio/*,.mp4,.webm,.mkv,.mov,.m4v,.3gp,.avi,.mpeg,.mpg,.ts,.mp3,.m4a,.m4b,.aac,.wav,.ogg,.oga,.flac,.opus,.wma,.weba,.amr,.aif,.aiff,.caf,.mpga"
+                accept={
+                  uploadMediaKind === 'music'
+                    ? 'audio/*,.mp3,.m4a,.m4b,.m4r,.aac,.wav,.ogg,.oga,.flac,.opus,.wma,.weba,.amr,.aif,.aiff,.caf,.mpga,video/*,.mp4,.webm,.mkv,.mov'
+                    : 'video/*,.mp4,.webm,.mkv,.mov,.m4v,.3gp,.3g2,.avi,.mpeg,.mpg,.ts,.mts,.m2ts,audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac'
+                }
                 className="hidden"
                 onChange={(e) => {
                   const selected = e.target.files?.[0];
@@ -1323,7 +1329,7 @@ export function UploadMovieModal({
                 id="movie-year"
                 type="number"
                 min={1900}
-                max={2030}
+                max={2035}
                 value={year}
                 onChange={(e) => setYear(e.target.value)}
                 className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-sm font-mono tabular-nums text-[#FAFAFA] focus:border-[#E5A93B] focus:outline-none"

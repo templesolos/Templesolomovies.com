@@ -31,6 +31,7 @@ import {
   compressPosterIfNeeded,
   getCloudinaryConfig,
   hydrateCloudinaryConfigFromServer,
+  inferMediaMimeType,
   normalizeCloudName,
   resolveApiUrl,
   saveLocalCloudinaryConfig,
@@ -66,6 +67,8 @@ export interface AdminMovieUpdatePayload {
   category: Exclude<HomeCategoryChip, 'All'>;
   ageRating: string;
   duration: string;
+  director: string;
+  imdbRating: number;
   trailerUrl?: string;
 }
 
@@ -96,6 +99,7 @@ const GENRES: MovieGenre[] = [
   'Documentary',
   'Animation',
   'Horror',
+  'AI Movies',
 ];
 
 const CATEGORY_OPTIONS: Array<{ value: CategoryOption; label: string }> = [
@@ -131,6 +135,7 @@ export function AdminUploadModal({
   // Upload form fields
   const [uploadMediaKind, setUploadMediaKind] = useState<'video' | 'music'>('video');
   const [title, setTitle] = useState('');
+  const [director, setDirector] = useState('');
   const [artist, setArtist] = useState('');
   const [musicSubGenre, setMusicSubGenre] = useState<string>('Afrobeats');
   const [description, setDescription] = useState('');
@@ -139,6 +144,7 @@ export function AdminUploadModal({
   const [category, setCategory] = useState<CategoryOption>('Movies');
   const [ageRating, setAgeRating] = useState<string>('16+');
   const [runtime, setRuntime] = useState('');
+  const [imdbRating, setImdbRating] = useState('8.0');
   const [quality, setQuality] = useState<MovieQuality>('1080p HD');
   const [trailerUrl, setTrailerUrl] = useState('');
 
@@ -176,6 +182,8 @@ export function AdminUploadModal({
   const [editCategory, setEditCategory] = useState<CategoryOption>('Movies');
   const [editAgeRating, setEditAgeRating] = useState('16+');
   const [editRuntime, setEditRuntime] = useState('2h 00m');
+  const [editDirector, setEditDirector] = useState('');
+  const [editImdbRating, setEditImdbRating] = useState('8.0');
   const [editTrailerUrl, setEditTrailerUrl] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -295,13 +303,62 @@ export function AdminUploadModal({
 
     const probe = document.createElement(detectedAudio ? 'audio' : 'video');
     probe.preload = 'metadata';
-    probe.src = objUrl;
+    if (!detectedAudio) {
+      (probe as HTMLVideoElement).muted = true;
+    }
+    const probeUrl = URL.createObjectURL(file);
+    probe.src = probeUrl;
     probe.onloadedmetadata = () => {
       if (probe.duration && Number.isFinite(probe.duration)) {
         setVideoDurationSec(probe.duration);
         setRuntime((prev) => prev || formatDurationSeconds(probe.duration));
+        if (!detectedAudio) {
+          (probe as HTMLVideoElement).currentTime = Math.min(2, probe.duration / 2);
+          return;
+        }
       }
+      URL.revokeObjectURL(probeUrl);
     };
+    if (!detectedAudio) {
+      const videoProbe = probe as HTMLVideoElement;
+      videoProbe.onseeked = () => {
+        try {
+          if (!posterFile && videoProbe.videoWidth > 0 && videoProbe.videoHeight > 0) {
+            const canvas = document.createElement('canvas');
+            canvas.width = videoProbe.videoWidth;
+            canvas.height = videoProbe.videoHeight;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(videoProbe, 0, 0, canvas.width, canvas.height);
+              canvas.toBlob(
+                (blob) => {
+                  if (blob) {
+                    const captured = new File([blob], 'captured-poster.jpg', {
+                      type: 'image/jpeg',
+                    });
+                    setPosterFile((prev) => {
+                      if (prev) return prev;
+                      setPosterPreviewUrl(URL.createObjectURL(captured));
+                      return captured;
+                    });
+                  }
+                  URL.revokeObjectURL(probeUrl);
+                },
+                'image/jpeg',
+                0.88
+              );
+              return;
+            }
+          }
+        } catch {
+          // Ignore unsupported codec frame capture failures
+        }
+        URL.revokeObjectURL(probeUrl);
+      };
+      videoProbe.onerror = () => URL.revokeObjectURL(probeUrl);
+    } else {
+      probe.onerror = () => URL.revokeObjectURL(probeUrl);
+    }
 
     if (file.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES) {
       setUploadTarget('server');
@@ -328,6 +385,7 @@ export function AdminUploadModal({
     if (videoPreviewUrl) URL.revokeObjectURL(videoPreviewUrl);
     setUploadMediaKind('video');
     setTitle('');
+    setDirector('');
     setArtist('');
     setMusicSubGenre('Afrobeats');
     setDescription('');
@@ -336,6 +394,7 @@ export function AdminUploadModal({
     setCategory('Movies');
     setAgeRating('16+');
     setRuntime('');
+    setImdbRating('8.0');
     setQuality('1080p HD');
     setTrailerUrl('');
     setPosterFile(null);
@@ -455,7 +514,9 @@ export function AdminUploadModal({
   const uploadViaVaultServer = async (params: {
     cleanTitle: string;
     cleanDescription: string;
+    cleanDirector: string;
     parsedYear: number;
+    parsedRating: number;
     cleanRuntime: string;
     cleanTrailer: string;
     activeQuality: MovieQuality;
@@ -485,8 +546,9 @@ export function AdminUploadModal({
         if (isMusicMode) {
           if (artist.trim()) fd.append('artist', artist.trim());
           if (musicSubGenre.trim()) fd.append('musicGenre', musicSubGenre.trim());
-          fd.append('director', artist.trim() || defaultUploader || 'TempleSolo');
         }
+        fd.append('director', params.cleanDirector);
+        fd.append('imdbRating', String(params.parsedRating));
         fd.append('ageRating', ageRating);
         fd.append('year', String(params.parsedYear));
         fd.append('duration', params.cleanRuntime);
@@ -537,10 +599,6 @@ export function AdminUploadModal({
       return;
     }
 
-    if (!useVaultServer && !posterFile && !isMusicMode) {
-      setFormError('Please select a poster image (JPG, PNG, or WEBP, max 10 MB).');
-      return;
-    }
     if (posterFile) {
       const posterValidationError = validatePosterFile(posterFile);
       if (posterValidationError) {
@@ -564,12 +622,15 @@ export function AdminUploadModal({
     }
 
     const parsedYear = Math.min(2035, Math.max(1900, Number(year) || new Date().getFullYear()));
+    const parsedRating = Math.round(Math.min(10, Math.max(1, Number(imdbRating) || 8.0)) * 10) / 10;
+    const cleanDirector =
+      (isMusicMode ? artist.trim() : director.trim()) || defaultUploader || 'TempleSolo Admin';
     const cleanRuntime = runtime.trim() || (isMusicMode ? '3m 30s' : '1h 45m');
     const cleanDescription =
       description.trim() ||
       (isMusicMode
         ? `${cleanTitle} by ${artist.trim() || defaultUploader || 'TempleSolo'} — uploaded to Temple Music.`
-        : `${cleanTitle} (${parsedYear}) — uploaded to Temple Cinema vault.`);
+        : `${cleanTitle} (${parsedYear}) — directed by ${cleanDirector}. Uploaded to Temple Cinema vault.`);
     const cleanTrailer = trailerUrl.trim();
     if (cleanTrailer && !/^https?:\/\//i.test(cleanTrailer)) {
       setFormError('Trailer URL must start with http:// or https://.');
@@ -604,7 +665,9 @@ export function AdminUploadModal({
           const uploadedMovie = await uploadViaVaultServer({
             cleanTitle,
             cleanDescription,
+            cleanDirector,
             parsedYear,
+            parsedRating,
             cleanRuntime,
             cleanTrailer,
             activeQuality,
@@ -629,7 +692,9 @@ export function AdminUploadModal({
                 'Files over 100 MB are automatically directed to Temple Vault Server, but this static host has no backend configured. Use "Compress Movie (Fit < 95 MB)" below for fast browser compression or set VITE_API_BASE_URL.'
               );
             }
-            if (!cloudinaryConfig.isConfigured) {
+            const freshCloudCfg = await hydrateCloudinaryConfigFromServer();
+            setCloudinaryConfig(freshCloudCfg);
+            if (!freshCloudCfg.isConfigured) {
               setUploadTarget('cloudinary');
               throw new Error(
                 'This host has no Node upload backend at /api/movies. Enter your public Cloudinary Cloud Name & Unsigned Upload Preset above and click Save Preset, or set VITE_API_BASE_URL.'
@@ -665,7 +730,7 @@ export function AdminUploadModal({
                 onProgress: (pct) => setPosterProgress(pct),
                 signal: controller.signal,
                 pauseSignal: pauseController.signal,
-                getAuthToken: () => getIdToken(false),
+                getAuthToken: (force = false) => getIdToken(force),
               })
             : Promise.resolve(null),
           uploadToCloudinaryUnsigned(activeVideo, {
@@ -674,7 +739,7 @@ export function AdminUploadModal({
             onStats: (stats) => setUploadSpeedText(formatUploadTelemetry(stats)),
             signal: controller.signal,
             pauseSignal: pauseController.signal,
-            getAuthToken: () => getIdToken(false),
+            getAuthToken: (force = false) => getIdToken(force),
           }),
         ]);
       } catch (cloudErr) {
@@ -706,7 +771,9 @@ export function AdminUploadModal({
             const fallbackMovie = await uploadViaVaultServer({
               cleanTitle,
               cleanDescription,
+              cleanDirector,
               parsedYear,
+              parsedRating,
               cleanRuntime,
               cleanTrailer,
               activeQuality,
@@ -740,8 +807,16 @@ export function AdminUploadModal({
           ? formatDurationSeconds(videoRes.duration)
           : cleanRuntime);
 
+      const cloudinaryAutoPosterUrl =
+        !isMusicMode && videoRes.secure_url.includes('/video/upload/')
+          ? videoRes.secure_url
+              .replace('/video/upload/', '/video/upload/so_1,w_540,q_auto,f_jpg/')
+              .replace(/\.[^/.?#]+(\?.*)?$/i, '.jpg')
+          : null;
+
       const finalPosterUrl =
         posterRes?.secure_url ||
+        cloudinaryAutoPosterUrl ||
         (isMusicMode ? '/app-icon.jpg' : '/storage/posters/midnight_meridian_poster.jpg');
 
       const movieId = `movie-cld-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -756,10 +831,10 @@ export function AdminUploadModal({
         year: parsedYear,
         duration: derivedRuntime,
         quality: activeQuality,
-        director: (isMusicMode ? artist.trim() : '') || defaultUploader || 'TempleSolo Admin',
+        director: cleanDirector,
         uploader: defaultUploader || 'TempleSolo Admin',
         synopsis: cleanDescription,
-        imdbRating: 8.2,
+        imdbRating: parsedRating,
         ageRating,
         posterUrl: finalPosterUrl,
         backdropUrl: finalPosterUrl,
@@ -767,7 +842,7 @@ export function AdminUploadModal({
         videoUrl: videoRes.secure_url,
         fileName: activeVideo.name || `${cleanTitle}.${isMusicMode ? 'mp3' : 'mp4'}`,
         fileSizeBytes: videoRes.bytes || activeVideo.size,
-        mimeType: activeVideo.type || (isMusicMode ? 'audio/mpeg' : 'video/mp4'),
+        mimeType: inferMediaMimeType(activeVideo),
         downloads: 0,
         featured: false,
         isSeeded: false,
@@ -860,6 +935,8 @@ export function AdminUploadModal({
     setEditCategory((movie.category as CategoryOption) || 'Movies');
     setEditAgeRating(movie.ageRating || '16+');
     setEditRuntime(movie.duration || '1h 45m');
+    setEditDirector(movie.director || 'Independent');
+    setEditImdbRating(String(movie.imdbRating ?? 8.0));
     setEditTrailerUrl(movie.trailerUrl || '');
     setConfirmDeleteId(null);
   };
@@ -876,6 +953,8 @@ export function AdminUploadModal({
         category: editCategory,
         ageRating: editAgeRating,
         duration: editRuntime.trim() || '1h 45m',
+        director: editDirector.trim() || 'Independent',
+        imdbRating: Math.round(Math.min(10, Math.max(1, Number(editImdbRating) || 8.0)) * 10) / 10,
         trailerUrl: editTrailerUrl.trim() || undefined,
       });
       setEditingId(null);
@@ -1290,7 +1369,11 @@ export function AdminUploadModal({
                 <input
                   ref={videoInputRef}
                   type="file"
-                  accept="video/*,audio/*,.mp4,.webm,.mkv,.mov,.m4v,.3gp,.avi,.mpeg,.mpg,.ts,.mp3,.m4a,.m4b,.wav,.aac,.ogg,.oga,.flac,.opus,.wma,.weba,.amr,.aif,.aiff,.caf,.mpga"
+                  accept={
+                    uploadMediaKind === 'music'
+                      ? 'audio/*,.mp3,.m4a,.m4b,.m4r,.wav,.aac,.ogg,.oga,.flac,.opus,.wma,.weba,.amr,.aif,.aiff,.caf,.mpga,video/*,.mp4,.webm,.mkv,.mov'
+                      : 'video/*,.mp4,.webm,.mkv,.mov,.m4v,.3gp,.3g2,.avi,.mpeg,.mpg,.ts,.mts,.m2ts,audio/*,.mp3,.m4a,.wav,.aac,.ogg,.flac'
+                  }
                   className="hidden"
                   onChange={(e) => {
                     const selected = e.target.files?.[0];
@@ -1460,7 +1543,24 @@ export function AdminUploadModal({
                     className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                   />
                 </div>
-              ) : null}
+              ) : (
+                <div>
+                  <label
+                    htmlFor="admin-movie-director"
+                    className="block text-xs font-medium text-[#D4D4D8] mb-1.5"
+                  >
+                    Director
+                  </label>
+                  <input
+                    id="admin-movie-director"
+                    type="text"
+                    value={director}
+                    onChange={(e) => setDirector(e.target.value)}
+                    placeholder="e.g. Temple Solos"
+                    className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
+                  />
+                </div>
+              )}
 
               <div>
                 <label
@@ -1503,7 +1603,7 @@ export function AdminUploadModal({
               />
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
               <div>
                 <label
                   htmlFor="admin-movie-year"
@@ -1518,6 +1618,25 @@ export function AdminUploadModal({
                   max={2035}
                   value={year}
                   onChange={(e) => setYear(e.target.value)}
+                  className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-sm font-mono tabular-nums text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="admin-movie-rating"
+                  className="block text-xs font-medium text-[#D4D4D8] mb-1.5"
+                >
+                  Rating (1-10)
+                </label>
+                <input
+                  id="admin-movie-rating"
+                  type="number"
+                  min={1}
+                  max={10}
+                  step="0.1"
+                  value={imdbRating}
+                  onChange={(e) => setImdbRating(e.target.value)}
                   className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-sm font-mono tabular-nums text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none"
                 />
               </div>
@@ -1935,13 +2054,22 @@ export function AdminUploadModal({
 
                     {isEditing && (
                       <div className="border-t border-[#27272A] pt-3 space-y-3">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           <div>
                             <label className="block text-[11px] text-[#A1A1AA] mb-1">Title</label>
                             <input
                               type="text"
                               value={editTitle}
                               onChange={(e) => setEditTitle(e.target.value)}
+                              className="min-h-[40px] w-full rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[#A1A1AA] mb-1">Director</label>
+                            <input
+                              type="text"
+                              value={editDirector}
+                              onChange={(e) => setEditDirector(e.target.value)}
                               className="min-h-[40px] w-full rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none"
                             />
                           </div>
@@ -1971,13 +2099,27 @@ export function AdminUploadModal({
                           />
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
                           <div>
                             <label className="block text-[11px] text-[#A1A1AA] mb-1">Year</label>
                             <input
                               type="number"
+                              min={1900}
+                              max={2035}
                               value={editYear}
                               onChange={(e) => setEditYear(e.target.value)}
+                              className="min-h-[40px] w-full rounded-lg border border-[#27272A] bg-[#111114] px-2.5 py-1.5 text-xs font-mono text-[#FAFAFA]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-[#A1A1AA] mb-1">Rating</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={10}
+                              step="0.1"
+                              value={editImdbRating}
+                              onChange={(e) => setEditImdbRating(e.target.value)}
                               className="min-h-[40px] w-full rounded-lg border border-[#27272A] bg-[#111114] px-2.5 py-1.5 text-xs font-mono text-[#FAFAFA]"
                             />
                           </div>

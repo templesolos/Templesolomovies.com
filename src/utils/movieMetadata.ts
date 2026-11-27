@@ -11,6 +11,7 @@ const COUNTRY_BY_GENRE_FALLBACK: Record<string, string> = {
   Documentary: 'Global',
   Animation: 'Japan',
   Horror: 'South Korea',
+  'AI Movies': 'Global',
 };
 
 const SEEDED_SERIES_EPISODES: Record<string, SeriesEpisode[]> = {

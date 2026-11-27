@@ -19,6 +19,7 @@ interface GenreShowcaseRowsProps {
 const SHOWCASE_GENRES: MovieGenre[] = [
   'Action',
   'Nollywood',
+  'AI Movies',
   'Sci-Fi',
   'Temple Music',
   'Music',

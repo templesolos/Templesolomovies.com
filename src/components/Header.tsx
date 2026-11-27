@@ -26,13 +26,14 @@ import {
   Sparkles,
   Bell,
   Clapperboard,
+  Send,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { LANGUAGES, useLanguage, type AppLanguage } from '../contexts/LanguageContext';
 import { useMusicPlayer } from '../contexts/MusicPlayerContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
-import { WHATSAPP_CHANNEL_URL, type Movie } from '../types/cinema';
+import { TELEGRAM_CHANNEL_URL, WHATSAPP_CHANNEL_URL, type Movie } from '../types/cinema';
 import {
   clearRecentSearches,
   loadRecentSearches,
@@ -414,6 +415,15 @@ export const Header = memo(function Header({
           >
             <MessageCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{t('whatsappChannel')}</span>
+          </a>
+          <a
+            href={TELEGRAM_CHANNEL_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-sky-400 hover:text-sky-300 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Telegram</span>
           </a>
         </nav>
 
@@ -902,6 +912,20 @@ export const Header = memo(function Header({
                     <span className="inline-flex items-center gap-2">
                       <MessageCircle className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                       <span>{t('joinWhatsappChannel')}</span>
+                    </span>
+                    <ExternalLink className="h-3 w-3 text-[#71717A]" aria-hidden="true" />
+                  </a>
+
+                  <a
+                    href={TELEGRAM_CHANNEL_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setMenuOpen(false)}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-medium text-sky-300 hover:bg-[#18181B]"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Send className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                      <span>Join Telegram Channel</span>
                     </span>
                     <ExternalLink className="h-3 w-3 text-[#71717A]" aria-hidden="true" />
                   </a>

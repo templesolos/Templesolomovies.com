@@ -1,6 +1,8 @@
 export const WHATSAPP_CHANNEL_URL =
   'https://whatsapp.com/channel/0029VbD1VkL9sBI2TwMNmg3I';
 
+export const TELEGRAM_CHANNEL_URL = 'https://t.me/templesolosmovies';
+
 export type MovieGenre = string;
 
 export type HomeCategoryChip =
@@ -285,6 +287,23 @@ export interface ChessRoomState {
   updatedAt: number;
 }
 
+export type ArcadeGameId = 'ludo' | 'runner' | 'football' | 'blocks';
+
+export interface ArcadeRoomParticipant {
+  userId: string;
+  username: string;
+  seatIndex: number;
+  transport: 'online' | 'bluetooth';
+}
+
+export interface ArcadeRoomState {
+  roomCode: string;
+  gameId: ArcadeGameId;
+  hostUserId: string;
+  participants: ArcadeRoomParticipant[];
+  updatedAt: number;
+}
+
 export type ServerWsEvent =
   | {
       type: 'server:version';
@@ -363,6 +382,31 @@ export type ServerWsEvent =
     }
   | {
       type: 'chess:error';
+      message: string;
+    }
+  | {
+      type: 'arcade:state';
+      room: ArcadeRoomState;
+    }
+  | {
+      type: 'arcade:event';
+      roomCode: string;
+      gameId: ArcadeGameId;
+      fromUserId: string;
+      fromName: string;
+      payload: Record<string, unknown>;
+      ts: number;
+    }
+  | {
+      type: 'arcade:signal';
+      roomCode: string;
+      gameId: ArcadeGameId;
+      fromUserId: string;
+      fromName: string;
+      signal: Record<string, unknown>;
+    }
+  | {
+      type: 'arcade:error';
       message: string;
     };
 
@@ -454,6 +498,33 @@ export type ClientWsEvent =
     }
   | {
       type: 'chess:leave';
+      roomCode: string;
+      userId: string;
+    }
+  | {
+      type: 'arcade:join';
+      roomCode: string;
+      gameId: ArcadeGameId;
+      userId: string;
+      username: string;
+      transport?: 'online' | 'bluetooth';
+    }
+  | {
+      type: 'arcade:event';
+      roomCode: string;
+      gameId: ArcadeGameId;
+      userId: string;
+      payload: Record<string, unknown>;
+    }
+  | {
+      type: 'arcade:signal';
+      roomCode: string;
+      gameId: ArcadeGameId;
+      userId: string;
+      signal: Record<string, unknown>;
+    }
+  | {
+      type: 'arcade:leave';
       roomCode: string;
       userId: string;
     }

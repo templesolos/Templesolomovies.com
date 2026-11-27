@@ -136,6 +136,7 @@ const GENRES: MovieGenre[] = [
   'Documentary',
   'Animation',
   'Horror',
+  'AI Movies',
 ];
 
 const QUALITIES: MovieQuality[] = ['4K UHD', '1080p HD', '720p HD', '480p HD', '360p HD'];

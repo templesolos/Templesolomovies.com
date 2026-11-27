@@ -288,7 +288,7 @@ export function ReelUploadModal({
           {uploading && (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs text-[#E5A93B]">
-                <span>Uploading to Firebase Storage...</span>
+                <span>Uploading Reel video...</span>
                 <span className="font-mono">{progressPct}%</span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-[#27272A]">

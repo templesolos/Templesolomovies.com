@@ -6,7 +6,7 @@ export interface CloudinaryConfig {
   isConfigured: boolean;
   signedAvailable?: boolean;
   missingVars: string[];
-  source: 'env' | 'server' | 'local' | 'none';
+  source: 'env' | 'server' | 'local' | 'default' | 'none';
 }
 
 export interface CloudinaryUploadResult {
@@ -44,13 +44,17 @@ interface ServerCloudinaryConfig {
   signedAvailable: boolean;
 }
 
+const DEFAULT_PUBLIC_CLOUD_NAME = 'vf22y3nx';
+const DEFAULT_PUBLIC_UPLOAD_PRESET = 'Movie_upload';
+const DISCOVERED_API_BASE_KEY = 'tsm_api_base_url_v1';
+
 let cachedServerCloudinaryConfig: ServerCloudinaryConfig | null = null;
 let serverCloudinaryFetchPromise: Promise<ServerCloudinaryConfig> | null = null;
 
 export const MAX_POSTER_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
 export const CLOUDINARY_FREE_VIDEO_LIMIT_BYTES = 100 * 1024 * 1024; // 100 MB Cloudinary Free plan video cap
-const CLOUDINARY_STALL_TIMEOUT_MS = 45_000;
+const CLOUDINARY_STALL_TIMEOUT_MS = 90_000;
 
 interface NetworkConnHint {
   saveData?: boolean;
@@ -133,7 +137,7 @@ const ALLOWED_VIDEO_MIME = new Set([
   'video/x-flv',
   'video/x-ms-wmv',
 ]);
-const ALLOWED_VIDEO_EXT = /\.(mp4|webm|mkv|mov|m4v|3gp|avi|mpeg|mpg|ts|flv|wmv)$/i;
+const ALLOWED_VIDEO_EXT = /\.(mp4|webm|mkv|mov|m4v|3gp|3g2|avi|mpeg|mpg|ts|mts|m2ts|flv|wmv)$/i;
 
 const ALLOWED_AUDIO_MIME = new Set([
   'audio/mpeg',
@@ -161,19 +165,73 @@ const ALLOWED_AUDIO_MIME = new Set([
   'audio/x-aiff',
   'audio/x-caf',
 ]);
-const ALLOWED_AUDIO_EXT = /\.(mp3|m4a|m4b|aac|wav|ogg|oga|flac|opus|wma|weba|amr|aiff?|caf|mpga)$/i;
+const ALLOWED_AUDIO_EXT = /\.(mp3|m4a|m4b|m4r|aac|wav|ogg|oga|flac|opus|wma|weba|amr|aiff?|caf|mpga)$/i;
 
 export function isAudioUploadFile(file: File): boolean {
-  const mime = (file.type || '').toLowerCase();
-  return mime.startsWith('audio/') || ALLOWED_AUDIO_MIME.has(mime) || ALLOWED_AUDIO_EXT.test(file.name || '');
+  const mime = (file.type || '').split(';')[0].trim().toLowerCase();
+  return mime.startsWith('audio/') || ALLOWED_AUDIO_MIME.has(mime) || ALLOWED_AUDIO_EXT.test((file.name || '').trim());
+}
+
+export function inferMediaMimeType(file: File): string {
+  const mime = (file.type || '').split(';')[0].trim().toLowerCase();
+  if (mime && mime !== 'application/octet-stream' && (mime.startsWith('video/') || mime.startsWith('audio/'))) {
+    return mime;
+  }
+  const cleanName = (file.name || '').trim().toLowerCase();
+  if (/\.mp3$|\.mpga$/i.test(cleanName)) return 'audio/mpeg';
+  if (/\.(m4a|m4b|m4r)$/i.test(cleanName)) return 'audio/mp4';
+  if (/\.wav$/i.test(cleanName)) return 'audio/wav';
+  if (/\.aac$/i.test(cleanName)) return 'audio/aac';
+  if (/\.(ogg|oga|opus)$/i.test(cleanName)) return 'audio/ogg';
+  if (/\.flac$/i.test(cleanName)) return 'audio/flac';
+  if (/\.weba$/i.test(cleanName)) return 'audio/webm';
+  if (/\.wma$/i.test(cleanName)) return 'audio/x-ms-wma';
+  if (/\.amr$/i.test(cleanName)) return 'audio/amr';
+  if (/\.aiff?$/i.test(cleanName)) return 'audio/aiff';
+  if (/\.caf$/i.test(cleanName)) return 'audio/x-caf';
+  if (/\.webm$/i.test(cleanName)) return 'video/webm';
+  if (/\.mkv$/i.test(cleanName)) return 'video/x-matroska';
+  if (/\.mov$/i.test(cleanName)) return 'video/quicktime';
+  if (/\.(3gp|3g2)$/i.test(cleanName)) return 'video/3gpp';
+  if (/\.avi$/i.test(cleanName)) return 'video/x-msvideo';
+  if (/\.(ts|mts|m2ts)$/i.test(cleanName)) return 'video/mp2t';
+  return isAudioUploadFile(file) ? 'audio/mpeg' : 'video/mp4';
+}
+
+export function setDiscoveredApiBaseUrl(origin: string): void {
+  if (typeof window === 'undefined') return;
+  const clean = origin.trim().replace(/\/+$/, '');
+  if (!clean.startsWith('https://')) return;
+  if (/localhost|127\.0\.0\.1|ais-dev-/i.test(clean)) return;
+  try {
+    window.localStorage.setItem(DISCOVERED_API_BASE_KEY, clean);
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 export function getApiBaseUrl(): string {
-  return String(
+  const envBase = String(
     (import.meta.env as Record<string, string | undefined> | undefined)?.VITE_API_BASE_URL || ''
   )
     .trim()
     .replace(/\/+$/, '');
+  if (envBase) return envBase;
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname.toLowerCase();
+    // On static hosts (like *.vercel.app) allow discovered live HTTPS vault origin
+    if (host.endsWith('.vercel.app')) {
+      try {
+        const stored = (window.localStorage.getItem(DISCOVERED_API_BASE_KEY) || '').trim().replace(/\/+$/, '');
+        if (stored.startsWith('https://') && !/localhost|127\.0\.0\.1|ais-dev-/i.test(stored)) {
+          return stored;
+        }
+      } catch {
+        // Ignore storage read errors
+      }
+    }
+  }
+  return '';
 }
 
 export function resolveApiUrl(apiPath: string): string {
@@ -329,6 +387,15 @@ export async function hydrateCloudinaryConfigFromServer(force = false): Promise<
   serverCloudinaryFetchPromise = (async () => {
     try {
       const res = await fetch(resolveApiUrl('/api/cloudinary/config'), { cache: 'no-store' });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        cachedServerCloudinaryConfig = cachedServerCloudinaryConfig || {
+          cloudName: '',
+          uploadPreset: '',
+          signedAvailable: false,
+        };
+        return cachedServerCloudinaryConfig;
+      }
       const text = await res.text().catch(() => '');
       const parsed = text ? (JSON.parse(text) as Partial<ServerCloudinaryConfig>) : {};
       cachedServerCloudinaryConfig = {
@@ -359,8 +426,13 @@ export function getCloudinaryConfig(): CloudinaryConfig {
   const serverCfg = cachedServerCloudinaryConfig;
   const localCfg = readLocalCloudinaryConfig();
 
-  const cloudName = envCloud || localCfg.cloudName || serverCfg?.cloudName || '';
-  const uploadPreset = envPreset || localCfg.uploadPreset || serverCfg?.uploadPreset || '';
+  const hasExplicitCloud = Boolean(envCloud || localCfg.cloudName || serverCfg?.cloudName);
+  const hasExplicitPreset = Boolean(envPreset || localCfg.uploadPreset || serverCfg?.uploadPreset);
+
+  const cloudName =
+    envCloud || localCfg.cloudName || serverCfg?.cloudName || DEFAULT_PUBLIC_CLOUD_NAME;
+  const uploadPreset =
+    envPreset || localCfg.uploadPreset || serverCfg?.uploadPreset || DEFAULT_PUBLIC_UPLOAD_PRESET;
   const signedAvailable = Boolean(serverCfg?.signedAvailable && cloudName);
 
   const missingVars: string[] = [];
@@ -371,7 +443,8 @@ export function getCloudinaryConfig(): CloudinaryConfig {
   if (missingVars.length === 0) {
     if (envCloud && envPreset) source = 'env';
     else if (localCfg.cloudName || localCfg.uploadPreset) source = 'local';
-    else source = 'server';
+    else if (hasExplicitCloud || hasExplicitPreset) source = 'server';
+    else source = 'default';
   }
 
   return {
@@ -560,7 +633,7 @@ function sendCloudinaryXhr(params: {
         }
         fail(
           new CloudinaryRetryableError(
-            'Upload stalled with no data transferred for 45s — retrying...',
+            'Upload stalled with no data transferred for 90s — retrying...',
             408
           )
         );
@@ -758,34 +831,49 @@ interface SignedUploadParams {
 
 async function requestSignedCloudinaryParams(
   folder?: string,
-  getAuthToken?: () => Promise<string | null>
+  getAuthToken?: (forceRefresh?: boolean) => Promise<string | null>
 ): Promise<SignedUploadParams | null> {
   if (!getAuthToken) return null;
-  try {
-    const token = await getAuthToken();
-    if (!token) return null;
-    const res = await fetch(resolveApiUrl('/api/cloudinary/sign'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ folder }),
-    });
-    if (!res.ok) return null;
-    const text = await res.text().catch(() => '');
-    const data = text ? (JSON.parse(text) as Partial<SignedUploadParams>) : {};
-    if (!data.signature || !data.apiKey || !data.timestamp || !data.cloudName) return null;
-    return {
-      cloudName: data.cloudName,
-      apiKey: data.apiKey,
-      timestamp: data.timestamp,
-      signature: data.signature,
-      folder: data.folder || folder,
-    };
-  } catch {
-    return null;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      const token = await getAuthToken(attempt > 1);
+      if (!token) return null;
+      const res = await fetch(resolveApiUrl('/api/cloudinary/sign'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ folder }),
+      });
+      if (res.status === 401 && attempt === 1) {
+        continue;
+      }
+      if (!res.ok) return null;
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('application/json')) return null;
+      const text = await res.text().catch(() => '');
+      const data = text ? (JSON.parse(text) as Partial<SignedUploadParams>) : {};
+      if (!data.signature || !data.apiKey || !data.timestamp || !data.cloudName) return null;
+      return {
+        cloudName: data.cloudName,
+        apiKey: data.apiKey,
+        timestamp: data.timestamp,
+        signature: data.signature,
+        folder: data.folder || folder,
+      };
+    } catch {
+      if (attempt === 2) return null;
+    }
   }
+  return null;
+}
+
+function isCloudinaryFormatRejectedError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return /unsupported|invalid\s+(video|audio|image|media)|format\s+not\s+supported|resource_type|cannot\s+process/i.test(
+    err.message
+  );
 }
 
 export async function uploadToCloudinaryUnsigned(
@@ -797,7 +885,7 @@ export async function uploadToCloudinaryUnsigned(
     cfg = await hydrateCloudinaryConfigFromServer();
   }
 
-  let { cloudName, uploadPreset, isConfigured, signedAvailable, missingVars } = cfg;
+  const { cloudName, uploadPreset, isConfigured, signedAvailable, missingVars } = cfg;
 
   if (!isConfigured) {
     throw new Error(
@@ -806,10 +894,11 @@ export async function uploadToCloudinaryUnsigned(
   }
 
   const resourceType = resolveCloudinaryResourceType(file);
-  const directEndpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${resourceType}/upload`;
-  // Chunked uploads on Cloudinary require an explicit resource type ('image' or 'video', never 'auto')
-  const chunkResourceType = resourceType === 'auto' ? 'video' : resourceType;
-  const chunkEndpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${chunkResourceType}/upload`;
+  const endpointForType = (rType: 'image' | 'video' | 'auto' | 'raw') =>
+    `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${rType}/upload`;
+  // Chunked uploads on Cloudinary require an explicit resource type ('image' | 'video' | 'raw')
+  const primaryChunkResourceType: 'image' | 'video' | 'raw' =
+    resourceType === 'auto' ? 'video' : resourceType;
 
   let signedParams: SignedUploadParams | null = null;
   if (!uploadPreset && signedAvailable) {
@@ -851,64 +940,99 @@ export async function uploadToCloudinaryUnsigned(
   };
 
   if (file.size <= profile.chunkThresholdBytes) {
-    let parsed: Partial<CloudinaryUploadResult>;
-    try {
-      parsed = await withChunkRetry(
-        () => {
-          const formData = new FormData();
-          formData.append('file', file);
-          appendAuthFields(formData, signedParams);
+    const candidateResourceTypes: Array<'image' | 'video' | 'auto' | 'raw'> =
+      resourceType === 'image'
+        ? ['image']
+        : resourceType === 'video'
+          ? ['video', 'auto', 'raw']
+          : ['auto', 'video', 'raw'];
 
-          return sendCloudinaryXhr({
-            endpoint: directEndpoint,
-            formData,
-            signal: options.signal,
-            pauseSignal: options.pauseSignal,
-            onProgress: (loaded, total) => {
-              if (total > 0) {
-                options.onProgress?.(Math.min(100, Math.max(0, Math.round((loaded / total) * 100))));
-                emitSpeedStats(loaded, total);
-              }
-            },
-          });
-        },
-        options.signal,
-        options.pauseSignal
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      const shouldRetrySigned =
-        !signedParams &&
-        signedAvailable &&
-        Boolean(options.getAuthToken) &&
-        /whitelisted|unsigned|preset|signature|api_key/i.test(msg);
-      if (!shouldRetrySigned) throw err;
+    const sendDirectAtEndpoint = async (rType: 'image' | 'video' | 'auto' | 'raw') => {
+      const endpoint = endpointForType(rType);
+      try {
+        return await withChunkRetry(
+          () => {
+            const formData = new FormData();
+            formData.append('file', file);
+            appendAuthFields(formData, signedParams);
 
-      signedParams = await requestSignedCloudinaryParams(options.folder, options.getAuthToken);
-      if (!signedParams) throw err;
+            return sendCloudinaryXhr({
+              endpoint,
+              formData,
+              signal: options.signal,
+              pauseSignal: options.pauseSignal,
+              onProgress: (loaded, total) => {
+                if (total > 0) {
+                  options.onProgress?.(Math.min(100, Math.max(0, Math.round((loaded / total) * 100))));
+                  emitSpeedStats(loaded, total);
+                }
+              },
+            });
+          },
+          options.signal,
+          options.pauseSignal
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        const shouldRetrySigned =
+          !signedParams &&
+          signedAvailable &&
+          Boolean(options.getAuthToken) &&
+          /whitelisted|unsigned|preset|signature|api_key/i.test(msg);
+        if (!shouldRetrySigned) throw err;
 
-      parsed = await withChunkRetry(
-        () => {
-          const formData = new FormData();
-          formData.append('file', file);
-          appendAuthFields(formData, signedParams);
+        signedParams = await requestSignedCloudinaryParams(options.folder, options.getAuthToken);
+        if (!signedParams) throw err;
 
-          return sendCloudinaryXhr({
-            endpoint: directEndpoint,
-            formData,
-            signal: options.signal,
-            pauseSignal: options.pauseSignal,
-            onProgress: (loaded, total) => {
-              if (total > 0) {
-                options.onProgress?.(Math.min(100, Math.max(0, Math.round((loaded / total) * 100))));
-                emitSpeedStats(loaded, total);
-              }
-            },
-          });
-        },
-        options.signal,
-        options.pauseSignal
-      );
+        return withChunkRetry(
+          () => {
+            const formData = new FormData();
+            formData.append('file', file);
+            appendAuthFields(formData, signedParams);
+
+            return sendCloudinaryXhr({
+              endpoint,
+              formData,
+              signal: options.signal,
+              pauseSignal: options.pauseSignal,
+              onProgress: (loaded, total) => {
+                if (total > 0) {
+                  options.onProgress?.(Math.min(100, Math.max(0, Math.round((loaded / total) * 100))));
+                  emitSpeedStats(loaded, total);
+                }
+              },
+            });
+          },
+          options.signal,
+          options.pauseSignal
+        );
+      }
+    };
+
+    let parsed: Partial<CloudinaryUploadResult> | null = null;
+    let lastDirectErr: unknown = null;
+    for (let idx = 0; idx < candidateResourceTypes.length; idx += 1) {
+      const rType = candidateResourceTypes[idx];
+      try {
+        parsed = await sendDirectAtEndpoint(rType);
+        break;
+      } catch (err) {
+        lastDirectErr = err;
+        const canFallbackFormat =
+          idx + 1 < candidateResourceTypes.length &&
+          !(err instanceof CloudinaryUploadPausedError) &&
+          !(err instanceof CloudinaryStorageRejectedError) &&
+          !options.signal?.aborted &&
+          !options.pauseSignal?.aborted &&
+          isCloudinaryFormatRejectedError(err);
+        if (!canFallbackFormat) {
+          throw err;
+        }
+      }
+    }
+
+    if (!parsed) {
+      throw (lastDirectErr instanceof Error ? lastDirectErr : new Error('Cloudinary upload failed.'));
     }
 
     if (!parsed.secure_url || !parsed.public_id) {
@@ -929,134 +1053,161 @@ export async function uploadToCloudinaryUnsigned(
   }
 
   // Adaptive resumable chunked upload for large media files (5 MB on slow networks, 6–12 MB on fast links)
-  const totalBytes = file.size;
-  const savedResume = readCloudinaryResumeState(file);
-  const chunkSizeBytes = savedResume?.chunkSizeBytes || profile.chunkSizeBytes;
-  const totalChunks = Math.ceil(totalBytes / chunkSizeBytes);
-  const uniqueUploadId =
-    savedResume && savedResume.totalChunks === totalChunks
-      ? savedResume.uniqueUploadId
-      : `tsm-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const startIndex =
-    savedResume && savedResume.totalChunks === totalChunks
-      ? Math.max(0, Math.min(totalChunks - 1, savedResume.nextChunkIndex))
-      : 0;
-  const preloadedBytes = startIndex * chunkSizeBytes;
+  const chunkResourceCandidates: Array<'image' | 'video' | 'raw'> =
+    primaryChunkResourceType === 'image' ? ['image'] : ['video', 'raw'];
 
-  if (startIndex > 0) {
-    const resumedPct = Math.min(99, Math.round((preloadedBytes / totalBytes) * 100));
-    options.onProgress?.(resumedPct);
-  }
+  const runChunkedUploadForType = async (
+    chunkResourceType: 'image' | 'video' | 'raw'
+  ): Promise<CloudinaryUploadResult> => {
+    const chunkEndpoint = endpointForType(chunkResourceType);
+    const totalBytes = file.size;
+    const savedResume = readCloudinaryResumeState(file);
+    const chunkSizeBytes = savedResume?.chunkSizeBytes || profile.chunkSizeBytes;
+    const totalChunks = Math.ceil(totalBytes / chunkSizeBytes);
+    const uniqueUploadId =
+      savedResume && savedResume.totalChunks === totalChunks
+        ? savedResume.uniqueUploadId
+        : `tsm-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const startIndex =
+      savedResume && savedResume.totalChunks === totalChunks
+        ? Math.max(0, Math.min(totalChunks - 1, savedResume.nextChunkIndex))
+        : 0;
+    const preloadedBytes = startIndex * chunkSizeBytes;
 
-  let lastResult: Partial<CloudinaryUploadResult> = {};
-
-  for (let i = startIndex; i < totalChunks; i += 1) {
-    if (options.pauseSignal?.aborted) {
-      throw new CloudinaryUploadPausedError('Upload paused. You can resume anytime.');
-    }
-    if (options.signal?.aborted) {
-      throw new Error('Upload cancelled.');
+    if (startIndex > 0) {
+      const resumedPct = Math.min(99, Math.round((preloadedBytes / totalBytes) * 100));
+      options.onProgress?.(resumedPct);
     }
 
-    const start = i * chunkSizeBytes;
-    const end = Math.min(totalBytes, start + chunkSizeBytes) - 1;
-    const chunkBlob = file.slice(start, end + 1);
+    let lastResult: Partial<CloudinaryUploadResult> = {};
 
-    try {
-      lastResult = await withChunkRetry(
-        () => {
-          const formData = new FormData();
-          formData.append('file', chunkBlob, file.name);
-          appendAuthFields(formData, signedParams);
+    for (let i = startIndex; i < totalChunks; i += 1) {
+      if (options.pauseSignal?.aborted) {
+        throw new CloudinaryUploadPausedError('Upload paused. You can resume anytime.');
+      }
+      if (options.signal?.aborted) {
+        throw new Error('Upload cancelled.');
+      }
 
-          return sendCloudinaryXhr({
-            endpoint: chunkEndpoint,
-            formData,
-            headers: {
-              'X-Unique-Upload-Id': uniqueUploadId,
-              'Content-Range': `bytes ${start}-${end}/${totalBytes}`,
-            },
-            signal: options.signal,
-            pauseSignal: options.pauseSignal,
-            onProgress: (loaded, chunkTotal) => {
-              const uploadedSoFar = start + (chunkTotal > 0 ? Math.min(chunkBlob.size, loaded) : 0);
-              const pct = Math.min(99, Math.max(0, Math.round((uploadedSoFar / totalBytes) * 100)));
-              options.onProgress?.(pct);
-              emitSpeedStats(uploadedSoFar, totalBytes, preloadedBytes);
-            },
-          });
-        },
-        options.signal,
-        options.pauseSignal
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      const shouldRetrySigned =
-        i === 0 &&
-        !signedParams &&
-        signedAvailable &&
-        Boolean(options.getAuthToken) &&
-        /whitelisted|unsigned|preset|signature|api_key/i.test(msg);
-      if (!shouldRetrySigned) throw err;
+      const start = i * chunkSizeBytes;
+      const end = Math.min(totalBytes, start + chunkSizeBytes) - 1;
+      const chunkBlob = file.slice(start, end + 1);
 
-      signedParams = await requestSignedCloudinaryParams(options.folder, options.getAuthToken);
-      if (!signedParams) throw err;
+      try {
+        lastResult = await withChunkRetry(
+          () => {
+            const formData = new FormData();
+            formData.append('file', chunkBlob, file.name);
+            appendAuthFields(formData, signedParams);
 
-      lastResult = await withChunkRetry(
-        () => {
-          const formData = new FormData();
-          formData.append('file', chunkBlob, file.name);
-          appendAuthFields(formData, signedParams);
+            return sendCloudinaryXhr({
+              endpoint: chunkEndpoint,
+              formData,
+              headers: {
+                'X-Unique-Upload-Id': uniqueUploadId,
+                'Content-Range': `bytes ${start}-${end}/${totalBytes}`,
+              },
+              signal: options.signal,
+              pauseSignal: options.pauseSignal,
+              onProgress: (loaded, chunkTotal) => {
+                const uploadedSoFar = start + (chunkTotal > 0 ? Math.min(chunkBlob.size, loaded) : 0);
+                const pct = Math.min(99, Math.max(0, Math.round((uploadedSoFar / totalBytes) * 100)));
+                options.onProgress?.(pct);
+                emitSpeedStats(uploadedSoFar, totalBytes, preloadedBytes);
+              },
+            });
+          },
+          options.signal,
+          options.pauseSignal
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        const shouldRetrySigned =
+          i === 0 &&
+          !signedParams &&
+          signedAvailable &&
+          Boolean(options.getAuthToken) &&
+          /whitelisted|unsigned|preset|signature|api_key/i.test(msg);
+        if (!shouldRetrySigned) throw err;
 
-          return sendCloudinaryXhr({
-            endpoint: chunkEndpoint,
-            formData,
-            headers: {
-              'X-Unique-Upload-Id': uniqueUploadId,
-              'Content-Range': `bytes ${start}-${end}/${totalBytes}`,
-            },
-            signal: options.signal,
-            pauseSignal: options.pauseSignal,
-            onProgress: (loaded, chunkTotal) => {
-              const uploadedSoFar = start + (chunkTotal > 0 ? Math.min(chunkBlob.size, loaded) : 0);
-              const pct = Math.min(99, Math.max(0, Math.round((uploadedSoFar / totalBytes) * 100)));
-              options.onProgress?.(pct);
-              emitSpeedStats(uploadedSoFar, totalBytes, preloadedBytes);
-            },
-          });
-        },
-        options.signal,
-        options.pauseSignal
-      );
+        signedParams = await requestSignedCloudinaryParams(options.folder, options.getAuthToken);
+        if (!signedParams) throw err;
+
+        lastResult = await withChunkRetry(
+          () => {
+            const formData = new FormData();
+            formData.append('file', chunkBlob, file.name);
+            appendAuthFields(formData, signedParams);
+
+            return sendCloudinaryXhr({
+              endpoint: chunkEndpoint,
+              formData,
+              headers: {
+                'X-Unique-Upload-Id': uniqueUploadId,
+                'Content-Range': `bytes ${start}-${end}/${totalBytes}`,
+              },
+              signal: options.signal,
+              pauseSignal: options.pauseSignal,
+              onProgress: (loaded, chunkTotal) => {
+                const uploadedSoFar = start + (chunkTotal > 0 ? Math.min(chunkBlob.size, loaded) : 0);
+                const pct = Math.min(99, Math.max(0, Math.round((uploadedSoFar / totalBytes) * 100)));
+                options.onProgress?.(pct);
+                emitSpeedStats(uploadedSoFar, totalBytes, preloadedBytes);
+              },
+            });
+          },
+          options.signal,
+          options.pauseSignal
+        );
+      }
+
+      saveCloudinaryResumeState(file, {
+        uniqueUploadId,
+        chunkSizeBytes,
+        totalChunks,
+        nextChunkIndex: i + 1,
+        fileSizeBytes: totalBytes,
+        updatedAt: Date.now(),
+      });
     }
 
-    saveCloudinaryResumeState(file, {
-      uniqueUploadId,
-      chunkSizeBytes,
-      totalChunks,
-      nextChunkIndex: i + 1,
-      fileSizeBytes: totalBytes,
-      updatedAt: Date.now(),
-    });
-  }
+    clearCloudinaryResumeState(file);
 
-  clearCloudinaryResumeState(file);
+    if (!lastResult.secure_url || !lastResult.public_id) {
+      throw new Error('Cloudinary chunked upload completed without returning a media URL.');
+    }
 
-  if (!lastResult.secure_url || !lastResult.public_id) {
-    throw new Error('Cloudinary chunked upload completed without returning a media URL.');
-  }
-
-  options.onProgress?.(100);
-  return {
-    secure_url: lastResult.secure_url,
-    public_id: lastResult.public_id,
-    resource_type: lastResult.resource_type || chunkResourceType,
-    format: lastResult.format,
-    bytes: lastResult.bytes,
-    duration: lastResult.duration,
-    width: lastResult.width,
-    height: lastResult.height,
+    options.onProgress?.(100);
+    return {
+      secure_url: lastResult.secure_url,
+      public_id: lastResult.public_id,
+      resource_type: lastResult.resource_type || chunkResourceType,
+      format: lastResult.format,
+      bytes: lastResult.bytes,
+      duration: lastResult.duration,
+      width: lastResult.width,
+      height: lastResult.height,
+    };
   };
+
+  let lastChunkErr: unknown = null;
+  for (let idx = 0; idx < chunkResourceCandidates.length; idx += 1) {
+    try {
+      return await runChunkedUploadForType(chunkResourceCandidates[idx]);
+    } catch (err) {
+      lastChunkErr = err;
+      const canFallbackFormat =
+        idx + 1 < chunkResourceCandidates.length &&
+        !(err instanceof CloudinaryUploadPausedError) &&
+        !(err instanceof CloudinaryStorageRejectedError) &&
+        !options.signal?.aborted &&
+        !options.pauseSignal?.aborted &&
+        isCloudinaryFormatRejectedError(err);
+      if (!canFallbackFormat) throw err;
+      clearCloudinaryResumeState(file);
+    }
+  }
+  throw (lastChunkErr instanceof Error ? lastChunkErr : new Error('Cloudinary upload failed.'));
 }
 
 function isDeviceSaveDataPreferred(): boolean {

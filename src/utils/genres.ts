@@ -114,5 +114,8 @@ export function movieHasGenre(
   if (target === 'Epic' && movie.genre === 'Action' && /\b(oath|heir|kingdom|crown|chronicle|protocol)\b/.test(text)) {
     return true;
   }
+  if (target === 'AI Movies' && /\b(ai movie|ai cinema|ai film|generative|neural|synthetic)\b/.test(text)) {
+    return true;
+  }
   return false;
 }

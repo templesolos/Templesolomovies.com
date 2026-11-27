@@ -1165,5 +1165,124 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if isAdmin() && isValidId(userId);
     }
+
+    // Multiplayer Arcade Game Rooms & WebRTC Same-App P2P Signaling
+    function isValidGameRoomId(roomId) {
+      return roomId is string
+        && roomId.size() >= 4
+        && roomId.size() <= 24
+        && roomId.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function isValidGameRoom(data, roomId) {
+      return data.keys().hasAll([
+          'roomCode', 'gameId', 'hostUserId', 'hostName',
+          'participantUids', 'participants', 'transport', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode', 'gameId', 'hostUserId', 'hostName',
+          'participantUids', 'participants', 'transport',
+          'offerSdp', 'answerSdp', 'createdAt', 'updatedAt'
+        ])
+        && data.roomCode is string
+        && data.roomCode == roomId
+        && isValidGameRoomId(data.roomCode)
+        && data.gameId is string
+        && data.gameId in ['ludo', 'runner', 'football', 'blocks']
+        && data.hostUserId is string
+        && isValidId(data.hostUserId)
+        && data.hostName is string
+        && data.hostName.size() >= 1
+        && data.hostName.size() <= 40
+        && data.participantUids is list
+        && data.participantUids.size() >= 1
+        && data.participantUids.size() <= 4
+        && data.participants is list
+        && data.participants.size() >= 1
+        && data.participants.size() <= 4
+        && data.transport is string
+        && data.transport in ['online', 'bluetooth']
+        && (!('offerSdp' in data) || (data.offerSdp is string && data.offerSdp.size() <= 16000))
+        && (!('answerSdp' in data) || (data.answerSdp is string && data.answerSdp.size() <= 16000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGameRoomEvent(data, roomId, eventId) {
+      return data.keys().hasAll([
+          'eventId', 'roomCode', 'gameId', 'senderUid', 'senderName',
+          'kind', 'payloadJson', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'eventId', 'roomCode', 'gameId', 'senderUid', 'senderName',
+          'kind', 'payloadJson', 'createdAt'
+        ])
+        && data.eventId is string
+        && data.eventId == eventId
+        && isValidId(data.eventId)
+        && data.roomCode is string
+        && data.roomCode == roomId
+        && isValidGameRoomId(data.roomCode)
+        && data.gameId is string
+        && data.gameId in ['ludo', 'runner', 'football', 'blocks']
+        && data.senderUid is string
+        && isValidId(data.senderUid)
+        && data.senderName is string
+        && data.senderName.size() >= 1
+        && data.senderName.size() <= 40
+        && data.kind is string
+        && data.kind in ['state', 'signal']
+        && data.payloadJson is string
+        && data.payloadJson.size() >= 2
+        && data.payloadJson.size() <= 16000
+        && data.createdAt is timestamp;
+    }
+
+    match /gameRooms/{roomId} {
+      allow get: if isSignedIn() && isValidGameRoomId(roomId);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidGameRoomId(roomId)
+        && isValidGameRoom(incoming(), roomId)
+        && incoming().hostUserId == request.auth.uid
+        && request.auth.uid in incoming().participantUids
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidGameRoomId(roomId)
+        && isValidGameRoom(incoming(), roomId)
+        && incoming().roomCode == existing().roomCode
+        && incoming().gameId == existing().gameId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          request.auth.uid in existing().participantUids ||
+          request.auth.uid in incoming().participantUids
+        );
+      allow delete: if isSignedIn()
+        && isValidGameRoomId(roomId)
+        && existing().hostUserId == request.auth.uid;
+
+      match /events/{eventId} {
+        allow get: if isSignedIn() && isValidGameRoomId(roomId) && isValidId(eventId);
+        allow list: if isSignedIn()
+          && isValidGameRoomId(roomId)
+          && request.auth.uid in get(/databases/$(database)/documents/gameRooms/$(roomId)).data.participantUids;
+        allow create: if isSignedIn()
+          && isValidGameRoomId(roomId)
+          && isValidId(eventId)
+          && isValidGameRoomEvent(incoming(), roomId, eventId)
+          && incoming().senderUid == request.auth.uid
+          && request.auth.uid in get(/databases/$(database)/documents/gameRooms/$(roomId)).data.participantUids
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isSignedIn()
+          && isValidGameRoomId(roomId)
+          && (
+            existing().senderUid == request.auth.uid ||
+            get(/databases/$(database)/documents/gameRooms/$(roomId)).data.hostUserId == request.auth.uid
+          );
+      }
+    }
   }
 }

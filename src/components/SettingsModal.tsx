@@ -14,6 +14,7 @@ import {
   MessageCircle,
   RefreshCw,
   RotateCcw,
+  Send,
   Settings,
   Trash2,
   Volume2,
@@ -49,7 +50,7 @@ import {
   VIDEO_QUALITY_OPTIONS,
   type CacheSummary,
 } from '../hooks/useAppSettings';
-import { WHATSAPP_CHANNEL_URL, type AppSettings } from '../types/cinema';
+import { TELEGRAM_CHANNEL_URL, WHATSAPP_CHANNEL_URL, type AppSettings } from '../types/cinema';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -1132,6 +1133,15 @@ export function SettingsModal({
                       >
                         <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{t('joinWhatsappChannel')}</span>
+                      </a>
+                      <a
+                        href={TELEGRAM_CHANNEL_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-400 hover:text-sky-300 transition-colors"
+                      >
+                        <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Join Telegram Channel</span>
                       </a>
                     </div>
                   </div>

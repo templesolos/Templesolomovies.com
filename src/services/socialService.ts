@@ -31,6 +31,7 @@ import {
   OperationType,
   storage,
 } from '../lib/firebase';
+import { uploadToCloudinaryUnsigned } from './cloudinary';
 import type {
   MemberProfile,
   Movie,
@@ -419,43 +420,45 @@ export async function uploadReelVideo(params: {
   } = params;
 
   const reelId = makeId('reel');
-  const storagePath = `reels/${authorUid}/${reelId}.mp4`;
+  let storagePath = `reels/${authorUid}/${reelId}.mp4`;
   const storageRef = ref(storage, storagePath);
 
-  const task = uploadBytesResumable(storageRef, file, {
-    contentType: 'video/mp4',
-    cacheControl: 'public,max-age=604800',
-  });
-
-  const videoUrl = await new Promise<string>((resolve, reject) => {
-    task.on(
-      'state_changed',
-      (snap) => {
-        if (snap.totalBytes > 0 && onProgress) {
-          onProgress(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
+  let videoUrl = '';
+  try {
+    videoUrl = await new Promise<string>((resolve, reject) => {
+      const task = uploadBytesResumable(storageRef, file, {
+        contentType: 'video/mp4',
+        cacheControl: 'public,max-age=604800',
+      });
+      task.on(
+        'state_changed',
+        (snap) => {
+          if (snap.totalBytes > 0 && onProgress) {
+            onProgress(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
+          }
+        },
+        (error) => {
+          reject(new Error(error.message || error.code || 'Reel video upload failed.'));
+        },
+        async () => {
+          try {
+            const url = await getDownloadURL(task.snapshot.ref);
+            resolve(url);
+          } catch (err) {
+            reject(err);
+          }
         }
-      },
-      (error) => {
-        if (error.code === 'storage/unauthorized') {
-          reject(
-            new Error(
-              'Firebase Storage blocked the upload. Deploy storage.rules in Firebase Console -> Storage -> Rules.'
-            )
-          );
-          return;
-        }
-        reject(new Error(error.message || 'Reel video upload failed.'));
-      },
-      async () => {
-        try {
-          const url = await getDownloadURL(task.snapshot.ref);
-          resolve(url);
-        } catch (err) {
-          reject(err);
-        }
-      }
-    );
-  });
+      );
+    });
+  } catch {
+    onProgress?.(0);
+    const cldResult = await uploadToCloudinaryUnsigned(file, {
+      folder: 'temple-cinema/reels',
+      onProgress,
+    });
+    videoUrl = cldResult.secure_url;
+    storagePath = `cloudinary/${cldResult.public_id}`.slice(0, 300);
+  }
 
   const cleanCaption = caption.trim().slice(0, 400);
   const docPayload: Record<string, unknown> = {
@@ -493,7 +496,9 @@ export async function uploadReelVideo(params: {
     });
     await batch.commit();
   } catch (err) {
-    await deleteObject(storageRef).catch(() => {});
+    if (!storagePath.startsWith('cloudinary/')) {
+      await deleteObject(storageRef).catch(() => {});
+    }
     handleFirestoreError(err, OperationType.CREATE, `reels/${reelId}`);
   }
 
@@ -586,7 +591,7 @@ export async function deleteOwnReel(reel: ReelPost): Promise<void> {
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
-    if (reel.storagePath) {
+    if (reel.storagePath && !reel.storagePath.startsWith('cloudinary/')) {
       await deleteObject(ref(storage, reel.storagePath)).catch(() => {});
     }
   } catch (err) {

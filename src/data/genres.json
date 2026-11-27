@@ -48,6 +48,12 @@
     "tagline": "Futuristic tech, space & beyond"
   },
   {
+    "slug": "ai-movies",
+    "name": "AI Movies",
+    "gradient": "from-cyan-500/35 via-violet-950/40 to-[#111114]",
+    "tagline": "AI-crafted cinema, neural shorts & synthetic worlds"
+  },
+  {
     "slug": "fantasy",
     "name": "Fantasy",
     "gradient": "from-violet-600/35 via-purple-950/40 to-[#111114]",

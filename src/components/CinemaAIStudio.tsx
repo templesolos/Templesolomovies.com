@@ -36,6 +36,7 @@ interface GeminiChatEntry {
   role: 'user' | 'model';
   text: string;
   sources?: ChatSource[];
+  failed?: boolean;
 }
 
 interface VoiceTranscriptItem {
@@ -124,8 +125,9 @@ export function CinemaAIStudio() {
     const trimmed = promptText.trim();
     if (!trimmed || chatLoading) return;
 
+    const userMsgId = `u-${Date.now()}`;
     const userMsg: GeminiChatEntry = {
-      id: `u-${Date.now()}`,
+      id: userMsgId,
       role: 'user',
       text: trimmed,
     };
@@ -137,7 +139,7 @@ export function CinemaAIStudio() {
 
     try {
       const apiHistory = chatHistory
-        .filter((m) => m.id !== 'welcome')
+        .filter((m) => m.id !== 'welcome' && !m.failed)
         .map((m) => ({ role: m.role, text: m.text }));
 
       const res = await fetch(resolveApiUrl('/api/ai/chat'), {
@@ -145,6 +147,19 @@ export function CinemaAIStudio() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: trimmed, history: apiHistory }),
       });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        const preview = await res.text().catch(() => '');
+        const looksHtml =
+          contentType.includes('text/html') ||
+          preview.includes('<!doctype html') ||
+          preview.includes('<div id="root">');
+        if (looksHtml) {
+          throw new Error(
+            'The live AI server is unreachable from this static CDN host. Open the full Temple Cinema backend URL or configure VITE_API_BASE_URL.'
+          );
+        }
+      }
       const data = await safeReadJson<{
         reply?: string;
         sources?: ChatSource[];
@@ -153,7 +168,7 @@ export function CinemaAIStudio() {
       if (!res.ok) {
         throw new Error(extractApiErrorMessage(res, data, 'Failed to get AI response.'));
       }
-      if (!data) {
+      if (!data || !data.reply) {
         throw new Error('The concierge server returned an empty response. Please try again.');
       }
       setChatHistory((prev) => [
@@ -166,6 +181,9 @@ export function CinemaAIStudio() {
         },
       ]);
     } catch (err) {
+      setChatHistory((prev) =>
+        prev.map((m) => (m.id === userMsgId ? { ...m, failed: true } : m))
+      );
       setChatError(err instanceof Error ? err.message : 'Unable to reach AI chat service.');
     } finally {
       setChatLoading(false);
@@ -503,7 +521,13 @@ export function CinemaAIStudio() {
         method: 'POST',
         body: formData,
       });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
       const rawText = await res.text();
+      if (!contentType.includes('application/json') && (contentType.includes('text/html') || rawText.includes('<div id="root">'))) {
+        throw new Error(
+          'Audio transcription server is unavailable on this static host. Configure VITE_API_BASE_URL or use the full Temple Cinema server.'
+        );
+      }
       let data: { transcript?: string; error?: string } = {};
       try {
         data = rawText ? (JSON.parse(rawText) as { transcript?: string; error?: string }) : {};
@@ -751,12 +775,24 @@ export function CinemaAIStudio() {
                   <div
                     className={`max-w-[85%] rounded-xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
                       entry.role === 'user'
-                        ? 'bg-[#E5A93B] text-[#09090B] font-medium'
+                        ? entry.failed
+                          ? 'bg-red-500/20 border border-red-500/50 text-red-100 font-medium'
+                          : 'bg-[#E5A93B] text-[#09090B] font-medium'
                         : 'border border-[#27272A] bg-[#141418] text-[#E4E4E7]'
                     }`}
                   >
                     {entry.text}
                   </div>
+                  {entry.failed && (
+                    <button
+                      type="button"
+                      disabled={chatLoading}
+                      onClick={() => void sendSearchChat(entry.text)}
+                      className="mt-1 text-[11px] font-semibold text-[#E5A93B] hover:underline cursor-pointer"
+                    >
+                      Retry prompt
+                    </button>
+                  )}
 
                   {entry.sources && entry.sources.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-1.5 max-w-[85%]">

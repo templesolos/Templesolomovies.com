@@ -13,6 +13,8 @@ import { attachFootballServer } from './server/footballSocket.ts';
 import { attachMusicRoutes } from './server/musicRoutes.ts';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import type {
+  ArcadeGameId,
+  ArcadeRoomState,
   BrokenLinkReport,
   ChatMessage,
   ChatRoomId,
@@ -120,47 +122,61 @@ async function verifyFirebaseIdToken(
   const { apiKey } = getFirebaseConfig();
   if (!apiKey) return null;
 
-  try {
-    const resp = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-      {
+  const lookupUrl = `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const resp = await fetch(lookupUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken }),
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        if (resp.status >= 500 && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
+        tokenVerifyCache.delete(cacheKey);
+        const errText = await resp.text().catch(() => '');
+        console.warn(`[Upload Auth] Firebase token verification failed (HTTP ${resp.status}): ${errText.slice(0, 180)}`);
+        return null;
       }
-    );
-    if (!resp.ok) {
-      tokenVerifyCache.delete(cacheKey);
-      const errText = await resp.text().catch(() => '');
-      console.warn(`[Upload Auth] Firebase token verification failed (HTTP ${resp.status}): ${errText.slice(0, 180)}`);
+      const data = (await resp.json()) as {
+        users?: Array<{
+          localId?: string;
+          email?: string;
+          emailVerified?: boolean;
+          displayName?: string;
+        }>;
+      };
+      const user = data.users?.[0];
+      if (!user?.localId) return null;
+      const verified: VerifiedFirebaseUser = {
+        uid: user.localId,
+        email: user.email,
+        emailVerified: Boolean(user.emailVerified),
+        displayName: user.displayName,
+        idToken,
+      };
+      if (tokenVerifyCache.size >= 200) {
+        tokenVerifyCache.clear();
+      }
+      tokenVerifyCache.set(cacheKey, { user: verified, expiresAt: now + AUTH_CACHE_TTL_MS });
+      return verified;
+    } catch (err) {
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+      console.error('[Upload Auth] Token verification network/parse error:', err);
       return null;
+    } finally {
+      clearTimeout(timer);
     }
-    const data = (await resp.json()) as {
-      users?: Array<{
-        localId?: string;
-        email?: string;
-        emailVerified?: boolean;
-        displayName?: string;
-      }>;
-    };
-    const user = data.users?.[0];
-    if (!user?.localId) return null;
-    const verified: VerifiedFirebaseUser = {
-      uid: user.localId,
-      email: user.email,
-      emailVerified: Boolean(user.emailVerified),
-      displayName: user.displayName,
-      idToken,
-    };
-    if (tokenVerifyCache.size >= 200) {
-      tokenVerifyCache.clear();
-    }
-    tokenVerifyCache.set(cacheKey, { user: verified, expiresAt: now + AUTH_CACHE_TTL_MS });
-    return verified;
-  } catch (err) {
-    console.error('[Upload Auth] Token verification network/parse error:', err);
-    return null;
   }
+  return null;
 }
 
 async function isAdminUser(verifiedUser: VerifiedFirebaseUser | null): Promise<boolean> {
@@ -1441,6 +1457,7 @@ const VALID_GENRES: MovieGenre[] = [
   'Documentary',
   'Animation',
   'Horror',
+  'AI Movies',
 ];
 
 const VALID_QUALITIES: MovieQuality[] = ['4K UHD', '1080p HD', '720p HD', '480p HD', '360p HD'];
@@ -1752,6 +1769,7 @@ async function startServer() {
     room: ChatRoomId;
     partyCode?: string;
     chessRoomCode?: string;
+    arcadeRoomCode?: string;
     lowPower: boolean;
     inBackground: boolean;
     refreshIntervalMs: number;
@@ -1762,6 +1780,41 @@ async function startServer() {
   const clients = new Map<WebSocket, ConnectedClient>();
   const watchParties = new Map<string, WatchPartyState>();
   const chessRooms = new Map<string, ChessRoomState>();
+  const arcadeRooms = new Map<string, ArcadeRoomState>();
+
+  function sendToArcadeRoom(roomCode: string, event: ServerWsEvent, excludeUserId?: string) {
+    const payload = JSON.stringify(event);
+    for (const [socket, client] of clients.entries()) {
+      if (
+        client.arcadeRoomCode === roomCode &&
+        (!excludeUserId || client.userId !== excludeUserId) &&
+        socket.readyState === WebSocket.OPEN
+      ) {
+        socket.send(payload);
+      }
+    }
+  }
+
+  function removeClientFromArcadeRoom(client: ConnectedClient, targetCode?: string) {
+    const code = targetCode || client.arcadeRoomCode;
+    if (!code) return;
+    if (client.arcadeRoomCode === code) {
+      client.arcadeRoomCode = undefined;
+    }
+    const room = arcadeRooms.get(code);
+    if (!room) return;
+    room.participants = room.participants.filter((p) => p.userId !== client.userId);
+    if (room.participants.length === 0) {
+      arcadeRooms.delete(code);
+      return;
+    }
+    if (room.hostUserId === client.userId) {
+      room.hostUserId = room.participants[0].userId;
+    }
+    room.participants = room.participants.map((p, idx) => ({ ...p, seatIndex: idx }));
+    room.updatedAt = Date.now();
+    sendToArcadeRoom(code, { type: 'arcade:state', room });
+  }
 
   function sendToParty(roomCode: string, event: ServerWsEvent) {
     const payload = JSON.stringify(event);
@@ -2355,6 +2408,120 @@ async function startServer() {
             .slice(0, 12);
           removeClientFromChessRoom(client, roomCode);
           ws.send(JSON.stringify({ type: 'chess:left', roomCode }));
+        } else if (data.type === 'arcade:join') {
+          const roomCode = String(data.roomCode || '')
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9_-]/g, '')
+            .slice(0, 20);
+          const gameId = String(data.gameId || 'ludo').trim().toLowerCase() as ArcadeGameId;
+          if (!roomCode || !['ludo', 'runner', 'football', 'blocks'].includes(gameId)) {
+            safeSendWs(ws, { type: 'arcade:error', message: 'Invalid arcade room code or game ID.' });
+            return;
+          }
+          const actorId = (client.userId || String(data.userId || randomUUID())).slice(0, 64);
+          const actorName =
+            String(data.username || client.username || 'Player').trim().slice(0, 32) || 'Player';
+          const transport = data.transport === 'bluetooth' ? 'bluetooth' : 'online';
+          client.userId = actorId;
+          client.username = actorName;
+
+          if (client.arcadeRoomCode && client.arcadeRoomCode !== roomCode) {
+            removeClientFromArcadeRoom(client, client.arcadeRoomCode);
+          }
+          client.arcadeRoomCode = roomCode;
+
+          let room = arcadeRooms.get(roomCode);
+          if (!room || room.gameId !== gameId) {
+            room = {
+              roomCode,
+              gameId,
+              hostUserId: actorId,
+              participants: [{ userId: actorId, username: actorName, seatIndex: 0, transport }],
+              updatedAt: Date.now(),
+            };
+            arcadeRooms.set(roomCode, room);
+          } else {
+            const existing = room.participants.find((p) => p.userId === actorId);
+            if (existing) {
+              existing.username = actorName;
+              existing.transport = transport;
+            } else if (room.participants.length >= 4) {
+              safeSendWs(ws, { type: 'arcade:error', message: 'Room is full (max 4 players).' });
+              return;
+            } else {
+              room.participants.push({
+                userId: actorId,
+                username: actorName,
+                seatIndex: room.participants.length,
+                transport,
+              });
+            }
+            room.updatedAt = Date.now();
+          }
+
+          sendToArcadeRoom(roomCode, { type: 'arcade:state', room });
+        } else if (data.type === 'arcade:event') {
+          const roomCode = String(data.roomCode || client.arcadeRoomCode || '')
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9_-]/g, '')
+            .slice(0, 20);
+          const room = arcadeRooms.get(roomCode);
+          if (!room) return;
+          const actorId = client.userId || String(data.userId || '');
+          const actorName = client.username || 'Player';
+          if (!room.participants.some((p) => p.userId === actorId)) return;
+          const payloadObj =
+            data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload)
+              ? data.payload
+              : {};
+          sendToArcadeRoom(
+            roomCode,
+            {
+              type: 'arcade:event',
+              roomCode,
+              gameId: room.gameId,
+              fromUserId: actorId,
+              fromName: actorName,
+              payload: payloadObj,
+              ts: Date.now(),
+            },
+            actorId
+          );
+        } else if (data.type === 'arcade:signal') {
+          const roomCode = String(data.roomCode || client.arcadeRoomCode || '')
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9_-]/g, '')
+            .slice(0, 20);
+          const room = arcadeRooms.get(roomCode);
+          if (!room) return;
+          const actorId = client.userId || String(data.userId || '');
+          const actorName = client.username || 'Player';
+          if (!room.participants.some((p) => p.userId === actorId)) return;
+          const signalObj =
+            data.signal && typeof data.signal === 'object' && !Array.isArray(data.signal)
+              ? data.signal
+              : {};
+          sendToArcadeRoom(
+            roomCode,
+            {
+              type: 'arcade:signal',
+              roomCode,
+              gameId: room.gameId,
+              fromUserId: actorId,
+              fromName: actorName,
+              signal: signalObj,
+            },
+            actorId
+          );
+        } else if (data.type === 'arcade:leave') {
+          const roomCode = String(data.roomCode || client.arcadeRoomCode || '')
+            .trim()
+            .toUpperCase()
+            .slice(0, 20);
+          removeClientFromArcadeRoom(client, roomCode);
         } else if (data.type === 'client:power_mode') {
           client.lowPower = Boolean(data.lowPower);
           client.inBackground = Boolean(data.inBackground);
@@ -2381,6 +2548,7 @@ async function startServer() {
         client.queuedEvents = [];
         removeClientFromParty(client);
         removeClientFromChessRoom(client);
+        removeClientFromArcadeRoom(client);
       }
       clients.delete(ws);
       broadcast({ type: 'presence:update', onlineUsers: getOnlineUsers() });
@@ -2388,7 +2556,7 @@ async function startServer() {
   });
 
   const MAX_MOVIE_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
-  const ALLOWED_VIDEO_EXTS = /\.(mp4|webm|mkv|mov|m4v|3gp|avi|mpeg|mpg|ts|flv|wmv)$/i;
+  const ALLOWED_VIDEO_EXTS = /\.(mp4|webm|mkv|mov|m4v|3gp|3g2|avi|mpeg|mpg|ts|mts|m2ts|flv|wmv)$/i;
   const ALLOWED_VIDEO_MIMES = new Set([
     'video/mp4',
     'video/webm',
@@ -2408,7 +2576,7 @@ async function startServer() {
     'video/x-ms-wmv',
   ]);
   const ALLOWED_AUDIO_EXTS =
-    /\.(mp3|m4a|m4b|aac|wav|ogg|oga|flac|opus|wma|weba|amr|aiff?|caf|mpga)$/i;
+    /\.(mp3|m4a|m4b|m4r|aac|wav|ogg|oga|flac|opus|wma|weba|amr|aiff?|caf|mpga)$/i;
   const ALLOWED_AUDIO_MIMES = new Set([
     'audio/mpeg',
     'audio/mpeg3',
@@ -2449,18 +2617,46 @@ async function startServer() {
   ]);
 
   function isAudioMediaUpload(fileName: string, mimeType: string): boolean {
-    const mime = (mimeType || '').toLowerCase();
-    return mime.startsWith('audio/') || ALLOWED_AUDIO_MIMES.has(mime) || ALLOWED_AUDIO_EXTS.test(fileName || '');
+    const cleanName = (fileName || '').trim();
+    const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
+    return mime.startsWith('audio/') || ALLOWED_AUDIO_MIMES.has(mime) || ALLOWED_AUDIO_EXTS.test(cleanName);
+  }
+
+  function inferServerMediaMimeType(fileName: string, rawMime: string): string {
+    const mime = (rawMime || '').split(';')[0].trim().toLowerCase();
+    if (mime && mime !== 'application/octet-stream' && (mime.startsWith('video/') || mime.startsWith('audio/'))) {
+      return mime;
+    }
+    const cleanName = (fileName || '').trim().toLowerCase();
+    if (/\.mp3$|\.mpga$/i.test(cleanName)) return 'audio/mpeg';
+    if (/\.(m4a|m4b|m4r)$/i.test(cleanName)) return 'audio/mp4';
+    if (/\.wav$/i.test(cleanName)) return 'audio/wav';
+    if (/\.aac$/i.test(cleanName)) return 'audio/aac';
+    if (/\.(ogg|oga|opus)$/i.test(cleanName)) return 'audio/ogg';
+    if (/\.flac$/i.test(cleanName)) return 'audio/flac';
+    if (/\.weba$/i.test(cleanName)) return 'audio/webm';
+    if (/\.wma$/i.test(cleanName)) return 'audio/x-ms-wma';
+    if (/\.amr$/i.test(cleanName)) return 'audio/amr';
+    if (/\.aiff?$/i.test(cleanName)) return 'audio/aiff';
+    if (/\.caf$/i.test(cleanName)) return 'audio/x-caf';
+    if (/\.webm$/i.test(cleanName)) return 'video/webm';
+    if (/\.mkv$/i.test(cleanName)) return 'video/x-matroska';
+    if (/\.mov$/i.test(cleanName)) return 'video/quicktime';
+    if (/\.(3gp|3g2)$/i.test(cleanName)) return 'video/3gpp';
+    if (/\.avi$/i.test(cleanName)) return 'video/x-msvideo';
+    if (/\.(ts|mts|m2ts)$/i.test(cleanName)) return 'video/mp2t';
+    return isAudioMediaUpload(cleanName, mime) ? 'audio/mpeg' : 'video/mp4';
   }
 
   function isValidVideoUpload(fileName: string, mimeType: string): boolean {
-    const mime = (mimeType || '').toLowerCase();
+    const cleanName = (fileName || '').trim();
+    const mime = (mimeType || '').split(';')[0].trim().toLowerCase();
     if (mime.startsWith('image/')) return false;
     return (
       mime.startsWith('video/') ||
       ALLOWED_VIDEO_MIMES.has(mime) ||
-      ALLOWED_VIDEO_EXTS.test(fileName || '') ||
-      isAudioMediaUpload(fileName, mimeType)
+      ALLOWED_VIDEO_EXTS.test(cleanName) ||
+      isAudioMediaUpload(cleanName, mimeType)
     );
   }
 
@@ -2758,7 +2954,7 @@ async function startServer() {
       videoUrl: `/storage/movies/${videoUrlFilename}`.slice(0, 1000),
       fileName: (originalFileName || videoUrlFilename).slice(0, 260),
       fileSizeBytes,
-      mimeType: (mimeType || (isAudio ? 'audio/mpeg' : 'video/mp4')).slice(0, 120),
+      mimeType: inferServerMediaMimeType(originalFileName || videoUrlFilename, mimeType).slice(0, 120),
       downloads: 0,
       featured: Boolean(body.featured === 'true' || body.featured === true),
       isSeeded: false,
@@ -3012,7 +3208,7 @@ async function startServer() {
         uploadId,
         fileName,
         fileSizeBytes,
-        mimeType: mimeType || 'video/mp4',
+        mimeType: inferServerMediaMimeType(fileName, mimeType),
         totalChunks,
         ownerUid: verifiedUser?.uid,
         createdAt: Date.now(),
@@ -3115,6 +3311,7 @@ async function startServer() {
       };
 
       req.on('data', (chunk: Buffer) => {
+        if (settled) return;
         receivedBytes += chunk.length;
         if (receivedBytes > MAX_CHUNK_PART_BYTES) {
           failAndCleanup(413, 'Upload chunk exceeds the 25 MB part limit.');
@@ -3123,6 +3320,12 @@ async function startServer() {
 
       req.on('aborted', () => {
         failAndCleanup(499, 'Client aborted chunk upload.');
+      });
+
+      req.on('close', () => {
+        if (!settled && !req.complete) {
+          failAndCleanup(499, 'Client closed connection before chunk upload finished.');
+        }
       });
 
       req.on('error', (err) => {
@@ -3445,7 +3648,22 @@ async function startServer() {
       movie.synopsis = req.body.synopsis.trim().slice(0, 1000) || movie.synopsis;
     }
     if (typeof req.body.director === 'string' && req.body.director.trim()) {
-      movie.director = req.body.director.trim().slice(0, 80);
+      movie.director = req.body.director.trim().slice(0, 100);
+    }
+    if (req.body.year !== undefined) {
+      const parsedYear = Number(req.body.year);
+      if (Number.isFinite(parsedYear)) {
+        movie.year = Math.min(2035, Math.max(1900, Math.round(parsedYear)));
+      }
+    }
+    if (typeof req.body.duration === 'string' && req.body.duration.trim()) {
+      movie.duration = req.body.duration.trim().slice(0, 32);
+    }
+    if (typeof req.body.ageRating === 'string' && req.body.ageRating.trim()) {
+      movie.ageRating = req.body.ageRating.trim().slice(0, 16);
+    }
+    if (typeof req.body.featured === 'boolean') {
+      movie.featured = req.body.featured;
     }
     if (typeof req.body.country === 'string') {
       const nextCountry = req.body.country.trim().slice(0, 60);
@@ -4246,20 +4464,31 @@ async function startServer() {
 
       const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
       const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
-      for (const item of rawHistory.slice(-12)) {
+      const pushMergedTurn = (role: 'user' | 'model', textVal: string) => {
+        const clean = textVal.trim().slice(0, 4000);
+        if (!clean) return;
+        const last = contents[contents.length - 1];
+        if (last && last.role === role) {
+          last.parts[0].text = `${last.parts[0].text}\n\n${clean}`.slice(0, 6000);
+        } else {
+          contents.push({ role, parts: [{ text: clean }] });
+        }
+      };
+
+      for (const item of rawHistory.slice(-14)) {
         if (
           item &&
           (item.role === 'user' || item.role === 'model') &&
           typeof item.text === 'string' &&
           item.text.trim()
         ) {
-          contents.push({
-            role: item.role,
-            parts: [{ text: item.text.trim().slice(0, 4000) }],
-          });
+          pushMergedTurn(item.role, item.text);
         }
       }
-      contents.push({ role: 'user', parts: [{ text: message }] });
+      while (contents.length > 0 && contents[0].role !== 'user') {
+        contents.shift();
+      }
+      pushMergedTurn('user', message);
 
       const vaultSummary = db.movies
         .slice(0, 20)
@@ -4273,23 +4502,31 @@ async function startServer() {
         client: GoogleGenAI;
         model: string;
         useSearch: boolean;
+        label: string;
       }> = [
-        { client: aiV1, model: 'gemini-4-hydrogen', useSearch: true },
-        { client: aiV1, model: 'gemini-4-hydrogen', useSearch: false },
-        { client: aiBeta, model: 'gemini-3.1-flash-lite', useSearch: false },
+        { client: aiV1, model: 'gemini-4-hydrogen', useSearch: true, label: 'default/4-hydrogen+search' },
+        { client: aiBeta, model: 'gemini-4-hydrogen', useSearch: true, label: 'v1beta/4-hydrogen+search' },
+        { client: aiBeta, model: 'gemini-3.1-flash-lite', useSearch: true, label: 'v1beta/3.1-flash-lite+search' },
+        { client: aiV1, model: 'gemini-4-hydrogen', useSearch: false, label: 'default/4-hydrogen' },
+        { client: aiBeta, model: 'gemini-3.1-flash-lite', useSearch: false, label: 'v1beta/3.1-flash-lite' },
       ];
 
       let lastErr: unknown = null;
       for (const attempt of attempts) {
         try {
-          const response = await attempt.client.models.generateContent({
-            model: attempt.model,
-            contents,
-            config: {
-              systemInstruction,
-              ...(attempt.useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-            },
-          });
+          const response = await Promise.race([
+            attempt.client.models.generateContent({
+              model: attempt.model,
+              contents,
+              config: {
+                systemInstruction,
+                ...(attempt.useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+              },
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error(`Gemini request timed out on ${attempt.model}.`)), 35_000)
+            ),
+          ]);
 
           const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
           const seenUris = new Set<string>();
@@ -4306,14 +4543,26 @@ async function startServer() {
             }
           }
 
+          const partsText = (response.candidates?.[0]?.content?.parts || [])
+            .map((p: { text?: string }) => (typeof p?.text === 'string' ? p.text : ''))
+            .join('')
+            .trim();
+          const replyText = (response.text || partsText).trim();
+          if (!replyText) {
+            console.warn(`[AI Chat] Attempt ${attempt.label} returned empty text.`);
+            lastErr = new Error(`Model ${attempt.model} returned empty text.`);
+            continue;
+          }
+
           res.json({
-            reply: response.text || 'I could not generate a response for that query.',
+            reply: replyText,
             sources,
           });
           return;
         } catch (err) {
           lastErr = err;
           const parsed = extractGeminiError(err);
+          console.warn(`[AI Chat] Attempt ${attempt.label} failed (${parsed.status}): ${parsed.message}`);
           // Stop retrying only on invalid key / permission errors
           if (parsed.status === 403) {
             break;
@@ -4486,9 +4735,35 @@ async function startServer() {
 
     let closed = false;
     let liveSession: Awaited<ReturnType<typeof ai.live.connect>> | null = null;
+    const earlyMessages: string[] = [];
+
+    const forwardClientMessage = (rawStr: string) => {
+      if (closed || !liveSession) return;
+      try {
+        const msg = JSON.parse(rawStr) as { audio?: string; text?: string };
+        if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
+        if (typeof msg.audio === 'string' && msg.audio.length > 0) {
+          liveSession.sendRealtimeInput({
+            audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
+          });
+        } else if (typeof msg.text === 'string' && msg.text.trim()) {
+          liveSession.sendClientContent({
+            turns: [{ role: 'user', parts: [{ text: msg.text.trim().slice(0, 1000) }] }],
+            turnComplete: true,
+          });
+        }
+      } catch (err) {
+        const extracted = extractGeminiError(err);
+        sendLiveJson({
+          type: 'error',
+          message: extracted.message || 'Voice stream input could not be processed.',
+        });
+      }
+    };
 
     const cleanupLive = () => {
       closed = true;
+      earlyMessages.length = 0;
       try {
         liveSession?.close();
       } catch {
@@ -4508,26 +4783,15 @@ async function startServer() {
     });
 
     clientWs.on('message', (raw) => {
-      if (closed || !liveSession) return;
-      try {
-        const msg = JSON.parse(raw.toString()) as { audio?: string; text?: string };
-        if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
-        if (typeof msg.audio === 'string' && msg.audio.length > 0) {
-          liveSession.sendRealtimeInput({
-            audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
-          });
-        } else if (typeof msg.text === 'string' && msg.text.trim()) {
-          liveSession.sendRealtimeInput({
-            text: msg.text.trim().slice(0, 1000),
-          });
+      if (closed) return;
+      const rawStr = raw.toString();
+      if (!liveSession) {
+        if (earlyMessages.length < 32) {
+          earlyMessages.push(rawStr);
         }
-      } catch (err) {
-        const extracted = extractGeminiError(err);
-        sendLiveJson({
-          type: 'error',
-          message: extracted.message || 'Voice stream input could not be processed.',
-        });
+        return;
       }
+      forwardClientMessage(rawStr);
     });
 
     try {
@@ -4547,9 +4811,7 @@ async function startServer() {
         },
         callbacks: {
           onopen: () => {
-            if (!closed && clientWs.readyState === WebSocket.OPEN) {
-              sendLiveJson({ type: 'ready', voice: requestedVoice });
-            }
+            // Wait until ai.live.connect resolves and liveSession is assigned before emitting ready
           },
           onmessage: (message: LiveServerMessage) => {
             if (closed || clientWs.readyState !== WebSocket.OPEN) return;
@@ -4621,6 +4883,12 @@ async function startServer() {
       }
 
       liveSession = session;
+      if (earlyMessages.length > 0) {
+        const buffered = earlyMessages.splice(0, earlyMessages.length);
+        for (const frame of buffered) {
+          forwardClientMessage(frame);
+        }
+      }
       if (clientWs.readyState === WebSocket.OPEN) {
         sendLiveJson({ type: 'ready', voice: requestedVoice });
       }

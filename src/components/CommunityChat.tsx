@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import {
+  TELEGRAM_CHANNEL_URL,
   WHATSAPP_CHANNEL_URL,
   type ChatMessage,
   type ChatRoomId,
@@ -434,24 +435,44 @@ export function CommunityChat({
           )}
         </div>
 
-        {/* Official WhatsApp Channel Link */}
-        <a
-          href={WHATSAPP_CHANNEL_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-950/25 px-3 py-2 text-xs transition-colors hover:border-emerald-400/50 hover:bg-emerald-950/40"
-        >
-          <span className="flex items-center gap-2 min-w-0">
-            <MessageCircle className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
-            <span className="truncate font-medium text-emerald-200">
-              {t('joinWhatsappChannel')}
+        {/* Official WhatsApp & Telegram Channel Links */}
+        <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <a
+            href={WHATSAPP_CHANNEL_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-950/25 px-3 py-2 text-xs transition-colors hover:border-emerald-400/50 hover:bg-emerald-950/40"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <MessageCircle className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
+              <span className="truncate font-medium text-emerald-200">
+                {t('joinWhatsappChannel')}
+              </span>
             </span>
-          </span>
-          <span className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-400 shrink-0">
-            <span>{t('whatsappChannel')}</span>
-            <ExternalLink className="h-3 w-3" aria-hidden="true" />
-          </span>
-        </a>
+            <span className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-400 shrink-0">
+              <span>{t('whatsappChannel')}</span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </span>
+          </a>
+
+          <a
+            href={TELEGRAM_CHANNEL_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-950/25 px-3 py-2 text-xs transition-colors hover:border-sky-400/50 hover:bg-sky-950/40"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Send className="h-4 w-4 text-sky-400 shrink-0" aria-hidden="true" />
+              <span className="truncate font-medium text-sky-200">
+                Join Telegram Channel
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1 text-[11px] font-mono text-sky-400 shrink-0">
+              <span>Telegram</span>
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </span>
+          </a>
+        </div>
 
         {/* Expandable Online Users Drawer */}
         {showUsers && (

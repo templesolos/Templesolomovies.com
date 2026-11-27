@@ -1,4 +1,4 @@
-import { resolveApiUrl, type UploadSpeedStats } from '../services/cloudinary';
+import { inferMediaMimeType, resolveApiUrl, type UploadSpeedStats } from '../services/cloudinary';
 import type { Movie } from '../types/cinema';
 import { formatFileSize } from './format';
 import { safeReadJson } from './safeJson';
@@ -113,7 +113,7 @@ const CHUNK_SIZE_LADDER = [
   256 * 1024, // 256 KB (ultra-strict proxy fallback)
 ] as const;
 
-const STALL_TIMEOUT_MS = 45_000;
+const STALL_TIMEOUT_MS = 90_000;
 
 export function getAdaptiveVaultTransferProfile(): {
   initialChunkSizeBytes: number;
@@ -293,7 +293,7 @@ export function sendVaultXhr<T>(params: {
         fail(
           new UploadHttpError(
             408,
-            'Upload connection stalled for 45s without data transfer — retrying chunk...'
+            'Upload connection stalled for 90s without data transfer — retrying chunk...'
           )
         );
       }, STALL_TIMEOUT_MS);
@@ -462,38 +462,57 @@ export async function uploadMovieToVaultServer(params: {
   if (videoFile.size <= tinyDirectThreshold) {
     try {
       const startedAt = Date.now();
-      onStatus('Uploading movie file...');
-      const fd = new FormData();
-      fd.append('video', videoFile);
-      if (posterFile) fd.append('poster', posterFile);
-      appendMetadata(fd);
+      onStatus('Uploading media file to Temple Vault Server...');
+      const sendDirectOnce = async (tokenToUse: string) => {
+        const fd = new FormData();
+        fd.append('video', videoFile);
+        if (posterFile) fd.append('poster', posterFile);
+        appendMetadata(fd);
 
-      const parsed = await sendVaultXhr<{ movie: Movie }>({
-        url: resolveApiUrl('/api/movies'),
-        body: fd,
-        token: activeToken,
-        signal,
-        pauseSignal,
-        onProgress: (loaded, total) => {
-          if (total > 0) {
-            onProgress(Math.min(99, Math.round((loaded / total) * 100)));
-            if (onStats) {
-              const elapsedSec = Math.max(0.25, (Date.now() - startedAt) / 1000);
-              const bytesPerSec = loaded / elapsedSec;
-              const etaSeconds =
-                bytesPerSec > 1024 ? Math.round(Math.max(0, total - loaded) / bytesPerSec) : null;
-              onStats({
-                bytesPerSec,
-                etaSeconds,
-                loadedBytes: loaded,
-                totalBytes: total,
-                chunkSizeBytes: videoFile.size,
-                concurrency: 1,
-              });
+        return sendVaultXhr<{ movie: Movie }>({
+          url: resolveApiUrl('/api/movies'),
+          body: fd,
+          token: tokenToUse,
+          signal,
+          pauseSignal,
+          onProgress: (loaded, total) => {
+            if (total > 0) {
+              onProgress(Math.min(99, Math.round((loaded / total) * 100)));
+              if (onStats) {
+                const elapsedSec = Math.max(0.25, (Date.now() - startedAt) / 1000);
+                const bytesPerSec = loaded / elapsedSec;
+                const etaSeconds =
+                  bytesPerSec > 1024 ? Math.round(Math.max(0, total - loaded) / bytesPerSec) : null;
+                onStats({
+                  bytesPerSec,
+                  etaSeconds,
+                  loadedBytes: loaded,
+                  totalBytes: total,
+                  chunkSizeBytes: videoFile.size,
+                  concurrency: 1,
+                });
+              }
             }
+          },
+        });
+      };
+
+      let parsed: { movie: Movie };
+      try {
+        parsed = await sendDirectOnce(activeToken);
+      } catch (firstDirectErr) {
+        if (firstDirectErr instanceof UploadHttpError && firstDirectErr.status === 401) {
+          const refreshed = await refreshToken();
+          if (refreshed) {
+            activeToken = refreshed;
+            parsed = await sendDirectOnce(activeToken);
+          } else {
+            throw firstDirectErr;
           }
-        },
-      });
+        } else {
+          throw firstDirectErr;
+        }
+      }
       onProgress(100);
       return parsed.movie;
     } catch (directErr) {
@@ -528,13 +547,26 @@ export async function uploadMovieToVaultServer(params: {
     ) {
       try {
         onStatus('Resuming upload — checking parts already saved on server...');
-        const statusRes = await fetch(
+        let statusRes = await fetch(
           resolveApiUrl(`/api/movies/chunked/${encodeURIComponent(resumeSession.uploadId)}/status`),
           {
             headers: { Authorization: `Bearer ${activeToken}` },
             signal,
           }
         );
+        if (statusRes.status === 401) {
+          const refreshed = await refreshToken();
+          if (refreshed) {
+            activeToken = refreshed;
+            statusRes = await fetch(
+              resolveApiUrl(`/api/movies/chunked/${encodeURIComponent(resumeSession.uploadId)}/status`),
+              {
+                headers: { Authorization: `Bearer ${activeToken}` },
+                signal,
+              }
+            );
+          }
+        }
         if (statusRes.ok) {
           const statusData = await safeReadJson<{
             uploadId?: string;
@@ -560,20 +592,36 @@ export async function uploadMovieToVaultServer(params: {
           profile.isSlowNetwork ? ', slow-link mode' : ''
         })...`
       );
-      const initRes = await fetch(resolveApiUrl('/api/movies/chunked/init'), {
+      const initBody = JSON.stringify({
+        fileName: videoFile.name,
+        mimeType: inferMediaMimeType(videoFile),
+        fileSizeBytes: videoFile.size,
+        totalChunks,
+      });
+      let initRes = await fetch(resolveApiUrl('/api/movies/chunked/init'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${activeToken}`,
         },
         signal,
-        body: JSON.stringify({
-          fileName: videoFile.name,
-          mimeType: videoFile.type || 'video/mp4',
-          fileSizeBytes: videoFile.size,
-          totalChunks,
-        }),
+        body: initBody,
       });
+      if (initRes.status === 401) {
+        const refreshed = await refreshToken();
+        if (refreshed) {
+          activeToken = refreshed;
+          initRes = await fetch(resolveApiUrl('/api/movies/chunked/init'), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${activeToken}`,
+            },
+            signal,
+            body: initBody,
+          });
+        }
+      }
       const initData = await parseJsonResponse<{ uploadId: string }>(initRes);
       uploadId = initData.uploadId;
     }
@@ -740,22 +788,58 @@ export async function uploadMovieToVaultServer(params: {
         throw new UploadPausedError('Upload paused. You can resume anytime.');
       }
 
-      onStatus('Finalizing movie file on server...');
+      onStatus('Finalizing file on Temple Vault Server...');
       onProgress(96);
 
-      const completeForm = new FormData();
-      if (posterFile) {
-        completeForm.append('poster', posterFile);
-      }
-      appendMetadata(completeForm);
+      let completed: { movie: Movie } | null = null;
+      let completeErr: Error | null = null;
+      let finalToken = (await refreshToken()) || activeToken;
 
-      const finalToken = (await refreshToken()) || activeToken;
-      const completed = await sendVaultXhr<{ movie: Movie }>({
-        url: resolveApiUrl(`/api/movies/chunked/${encodeURIComponent(uploadId)}/complete`),
-        body: completeForm,
-        token: finalToken,
-        signal,
-      });
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        if (signal.aborted) throw new Error('Upload cancelled.');
+        try {
+          const completeForm = new FormData();
+          if (posterFile) {
+            completeForm.append('poster', posterFile);
+          }
+          appendMetadata(completeForm);
+
+          completed = await sendVaultXhr<{ movie: Movie }>({
+            url: resolveApiUrl(`/api/movies/chunked/${encodeURIComponent(uploadId)}/complete`),
+            body: completeForm,
+            token: finalToken,
+            signal,
+          });
+          break;
+        } catch (err) {
+          completeErr = err instanceof Error ? err : new Error('Failed to finalize upload.');
+          if (signal.aborted || err instanceof StaticHostUploadError) throw err;
+          if (err instanceof UploadHttpError && err.status === 401) {
+            const refreshed = await refreshToken();
+            if (refreshed) {
+              activeToken = refreshed;
+              finalToken = refreshed;
+            }
+          }
+          const retryable =
+            err instanceof UploadHttpError &&
+            (err.status === 0 ||
+              err.status === 401 ||
+              err.status === 408 ||
+              err.status === 502 ||
+              err.status === 503 ||
+              err.status === 504);
+          if (!retryable || attempt >= 3) {
+            throw completeErr;
+          }
+          onStatus(`Retrying server finalization (attempt ${attempt + 1}/3)...`);
+          await new Promise((r) => setTimeout(r, 900 * attempt));
+        }
+      }
+
+      if (!completed?.movie) {
+        throw completeErr || new Error('Upload completion failed.');
+      }
       clearVaultResumeState(videoFile);
       activeUploadId = null;
       return completed.movie;

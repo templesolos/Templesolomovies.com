@@ -89,6 +89,7 @@ const GENRE_OPTIONS: Array<'All' | MovieGenre> = [
   'Documentary',
   'Animation',
   'Horror',
+  'AI Movies',
 ];
 
 const QUALITY_OPTIONS: Array<'All' | MovieQuality> = [

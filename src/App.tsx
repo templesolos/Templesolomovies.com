@@ -23,6 +23,7 @@ import { useDownloadManager } from './hooks/useDownloadManager';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { useMusicPlayer } from './contexts/MusicPlayerContext';
 import {
+  TELEGRAM_CHANNEL_URL,
   WHATSAPP_CHANNEL_URL,
   type ChatMessage,
   type ChatRoomId,
@@ -3326,6 +3327,14 @@ export default function App() {
                 className="text-emerald-400 hover:text-emerald-300 transition-colors"
               >
                 {t('joinWhatsappChannel')}
+              </a>
+              <a
+                href={TELEGRAM_CHANNEL_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-sky-400 hover:text-sky-300 transition-colors"
+              >
+                Join Telegram Channel
               </a>
               <button
                 type="button"
