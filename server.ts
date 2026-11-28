@@ -4582,6 +4582,118 @@ async function startServer() {
     }
   });
 
+  app.post('/api/gemini/movie-chat', async (req, res) => {
+    try {
+      const aiV1 = getGeminiClient();
+      const aiBeta = getGeminiClient('v1beta');
+      if (!aiV1 || !aiBeta) {
+        res.status(503).json({
+          error: 'Gemini API key is not configured on the server yet. Please check Settings > Secrets.',
+        });
+        return;
+      }
+
+      const message = String(req.body?.message || '').trim().slice(0, 4000);
+      if (!message) {
+        res.status(400).json({ error: 'Please enter a message.' });
+        return;
+      }
+
+      const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+      const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+      const pushMergedTurn = (role: 'user' | 'model', textVal: string) => {
+        const clean = textVal.trim().slice(0, 4000);
+        if (!clean) return;
+        const last = contents[contents.length - 1];
+        if (last && last.role === role) {
+          last.parts[0].text = `${last.parts[0].text}\n\n${clean}`.slice(0, 6000);
+        } else {
+          contents.push({ role, parts: [{ text: clean }] });
+        }
+      };
+
+      for (const item of rawHistory.slice(-16)) {
+        if (
+          item &&
+          (item.role === 'user' || item.role === 'model') &&
+          typeof item.text === 'string' &&
+          item.text.trim()
+        ) {
+          pushMergedTurn(item.role, item.text);
+        }
+      }
+      while (contents.length > 0 && contents[0].role !== 'user') {
+        contents.shift();
+      }
+      pushMergedTurn('user', message);
+
+      const vaultHighlights = db.movies
+        .slice(0, 24)
+        .map((m) => `${m.title} (${m.year}, ${m.genre}, Dir. ${m.director})`)
+        .join('; ');
+
+      const systemInstruction = `You are Gemini AI, the expert movie assistant on Temple Cinema (templesolosmovies.com).
+Your specialty is helping film fans with:
+1. Personalized movie recommendations based on mood, genre, pace, or favorite titles.
+2. Clear, engaging plot summaries (warn briefly before major ending spoilers if asked for a full recap).
+3. Cast, director, crew, trivia, and release year info.
+4. Highlighting relevant movies currently in the Temple Cinema vault when they match what the user is looking for.
+
+Format your replies cleanly using Markdown (short headings, bold movie titles with release year, and bullet points) so they read clearly on mobile screens.
+Current Temple Cinema catalog highlights: ${vaultHighlights || 'Action, Sci-Fi, Nollywood, Thriller, and Drama films.'}`;
+
+      const attempts: Array<{ client: GoogleGenAI; model: string; label: string }> = [
+        { client: aiV1, model: 'gemini-4-hydrogen', label: 'default/4-hydrogen' },
+        { client: aiBeta, model: 'gemini-4-hydrogen', label: 'v1beta/4-hydrogen' },
+        { client: aiBeta, model: 'gemini-3.1-flash-lite', label: 'v1beta/3.1-flash-lite' },
+      ];
+
+      let lastErr: unknown = null;
+      for (const attempt of attempts) {
+        try {
+          const response = await Promise.race([
+            attempt.client.models.generateContent({
+              model: attempt.model,
+              contents,
+              config: { systemInstruction },
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error(`Gemini request timed out on ${attempt.model}.`)), 35_000)
+            ),
+          ]);
+
+          const partsText = (response.candidates?.[0]?.content?.parts || [])
+            .map((p: { text?: string }) => (typeof p?.text === 'string' ? p.text : ''))
+            .join('')
+            .trim();
+          const replyText = (response.text || partsText).trim();
+          if (!replyText) {
+            lastErr = new Error(`Model ${attempt.model} returned empty text.`);
+            continue;
+          }
+
+          res.json({ reply: replyText, model: attempt.model });
+          return;
+        } catch (err) {
+          lastErr = err;
+          const parsed = extractGeminiError(err);
+          console.warn(`[Gemini Movie Chat] Attempt ${attempt.label} failed (${parsed.status}): ${parsed.message}`);
+          if (parsed.status === 403) {
+            break;
+          }
+        }
+      }
+
+      const extracted = extractGeminiError(lastErr);
+      res.status(extracted.status).json({ error: extracted.message });
+    } catch (err) {
+      const extracted = extractGeminiError(err);
+      if (!res.headersSent) {
+        res.status(extracted.status).json({ error: extracted.message });
+      }
+    }
+  });
+
   app.post('/api/ai/transcribe', audioUpload.single('audio'), async (req, res) => {
     try {
       const aiV1 = getGeminiClient();

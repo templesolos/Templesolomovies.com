@@ -189,6 +189,26 @@ function ensureUserDocuments(user: User, preferredName?: string): Promise<void> 
       handleFirestoreError(err, OperationType.WRITE, memberProfilePath);
     }
 
+    const messengerUserPath = `users/${user.uid}`;
+    const messengerUserRef = doc(db, 'users', user.uid);
+    try {
+      const mSnap = await getDocFromServer(messengerUserRef);
+      if (!mSnap.exists()) {
+        await setDoc(messengerUserRef, {
+          id: user.uid,
+          name: displayName,
+          avatar: existingAvatarUrl,
+          isOnline: true,
+          lastSeen: serverTimestamp(),
+          showActive: true,
+          note: '',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, messengerUserPath);
+    }
+
     if (user.email) {
       const privatePath = `users/${user.uid}/private/account`;
       const privateRef = doc(db, 'users', user.uid, 'private', 'account');
@@ -518,6 +538,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logOut = useCallback(async () => {
+    const current = auth.currentUser;
+    if (current) {
+      await updateDoc(doc(db, 'users', current.uid), {
+        isOnline: false,
+        lastSeen: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
     await signOut(auth);
   }, []);
 
@@ -572,6 +600,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, memberPath);
       }
+
+      const messengerPayload: Record<string, unknown> = {
+        name: cleanName,
+        updatedAt: serverTimestamp(),
+      };
+      if (cleanAvatar !== undefined) messengerPayload.avatar = cleanAvatar;
+      await updateDoc(doc(db, 'users', user.uid), messengerPayload).catch(() => {});
     },
     [user]
   );

@@ -24,7 +24,7 @@ export function ReelUploadModal({
   onUploaded,
   onNotify,
 }: ReelUploadModalProps) {
-  const { user, profile } = useAuth();
+  const { user, profile, getIdToken } = useAuth();
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [durationSec, setDurationSec] = useState<number>(0);
@@ -34,14 +34,22 @@ export function ReelUploadModal({
   const [validating, setValidating] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [progressPct, setProgressPct] = useState(0);
+  const [statusText, setStatusText] = useState('Uploading Reel video...');
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [previewUrl]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -97,8 +105,11 @@ export function ReelUploadModal({
     e.preventDefault();
     if (!user || !selectedFile || uploading) return;
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setUploading(true);
     setProgressPct(0);
+    setStatusText('Preparing Reel upload...');
     setError(null);
     try {
       const created = await uploadReelVideo({
@@ -110,7 +121,10 @@ export function ReelUploadModal({
         authorName: profile?.displayName || user.displayName || 'Member',
         authorUsername: profile?.username,
         authorAvatarUrl: profile?.avatarUrl || user.photoURL || '',
+        signal: controller.signal,
         onProgress: setProgressPct,
+        onStatus: setStatusText,
+        getAuthToken: (force = false) => getIdToken(force),
       });
       onUploaded(created);
       onNotify('Reel published!');
@@ -122,8 +136,15 @@ export function ReelUploadModal({
       setMovieSearch('');
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed.');
+      if (controller.signal.aborted) {
+        setError('Reel upload cancelled.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Upload failed.');
+      }
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setUploading(false);
     }
   };
@@ -142,7 +163,7 @@ export function ReelUploadModal({
             <div>
               <h2 className="font-display text-base font-bold text-[#FAFAFA]">Upload Reel</h2>
               <p className="text-[11px] text-[#A1A1AA]">
-                MP4 only · Max {MAX_REEL_DURATION_SEC}s · Max {Math.round(MAX_REEL_BYTES / (1024 * 1024))} MB
+                MP4, MOV, or WEBM · Max {MAX_REEL_DURATION_SEC}s · Max {Math.round(MAX_REEL_BYTES / (1024 * 1024))} MB · Publishes live immediately
               </p>
             </div>
           </div>
@@ -161,7 +182,7 @@ export function ReelUploadModal({
           <input
             ref={fileInputRef}
             type="file"
-            accept="video/mp4,.mp4"
+            accept="video/mp4,video/webm,video/quicktime,video/x-m4v,.mp4,.mov,.webm,.m4v"
             onChange={handleFileChange}
             className="hidden"
           />
@@ -206,9 +227,9 @@ export function ReelUploadModal({
               ) : (
                 <div className="flex flex-col items-center gap-2">
                   <Video className="h-8 w-8 text-[#E5A93B]" />
-                  <span className="text-sm font-semibold text-[#FAFAFA]">Select MP4 Video</span>
+                  <span className="text-sm font-semibold text-[#FAFAFA]">Select Reel Video</span>
                   <span className="text-xs text-[#71717A]">
-                    Vertical or landscape MP4 · Up to 30 seconds · 20 MB max
+                    MP4, MOV, or WEBM · Up to 30 seconds · 20 MB max
                   </span>
                 </div>
               )}
@@ -287,9 +308,9 @@ export function ReelUploadModal({
 
           {uploading && (
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs text-[#E5A93B]">
-                <span>Uploading Reel video...</span>
-                <span className="font-mono">{progressPct}%</span>
+              <div className="flex items-center justify-between gap-2 text-xs text-[#E5A93B]">
+                <span className="truncate">{statusText || 'Uploading Reel video...'}</span>
+                <span className="font-mono shrink-0">{progressPct}%</span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-[#27272A]">
                 <div
@@ -307,14 +328,23 @@ export function ReelUploadModal({
           )}
 
           <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={onClose}
-              className="min-h-[44px] rounded-xl border border-[#27272A] bg-[#09090B] px-4 py-2 text-xs font-semibold text-[#D4D4D8] hover:text-[#FAFAFA] disabled:opacity-40 cursor-pointer"
-            >
-              Cancel
-            </button>
+            {uploading ? (
+              <button
+                type="button"
+                onClick={() => abortControllerRef.current?.abort()}
+                className="min-h-[44px] rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs font-semibold text-red-200 hover:bg-red-500/20 cursor-pointer"
+              >
+                Cancel Upload
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[44px] rounded-xl border border-[#27272A] bg-[#09090B] px-4 py-2 text-xs font-semibold text-[#D4D4D8] hover:text-[#FAFAFA] cursor-pointer"
+              >
+                Cancel
+              </button>
+            )}
             <button
               type="submit"
               disabled={!selectedFile || uploading || validating}

@@ -16,6 +16,14 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import {
+  acceptFriendRequest,
+  buildPairId,
+  declineOrRemoveFriend,
+  sendFriendRequest,
+} from '../services/messengerService';
 import {
   blockUser,
   fetchMemberProfile,
@@ -28,7 +36,7 @@ import {
   unblockUser,
   uploadAvatarToStorage,
 } from '../services/socialService';
-import type { MemberProfile, ReelPost, SavedReelItem } from '../types/cinema';
+import type { Friendship, MemberProfile, ReelPost, SavedReelItem } from '../types/cinema';
 import { SafetyReportModal } from './SafetyReportModal';
 import { UserAvatar } from './UserAvatar';
 
@@ -63,6 +71,8 @@ export function ProfileViewModal({
   const [following, setFollowing] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
   const [blockBusy, setBlockBusy] = useState(false);
+  const [friendshipDoc, setFriendshipDoc] = useState<Friendship | null>(null);
+  const [friendBusy, setFriendBusy] = useState(false);
 
   const [isEditing, setIsEditing] = useState(false);
   const [editDisplayName, setEditDisplayName] = useState('');
@@ -96,8 +106,30 @@ export function ProfileViewModal({
       user && user.uid !== targetUid
         ? isFollowingUser(user.uid, targetUid).catch(() => false)
         : Promise.resolve(false),
-    ]).then(([loadedProfile, loadedReels, loadedSavedReels, isFoll]) => {
+      user && user.uid !== targetUid
+        ? getDoc(doc(db, 'friendships', buildPairId(user.uid, targetUid).pairId))
+            .then((snap) => {
+              if (!snap.exists()) return null;
+              const d = snap.data() as Record<string, unknown>;
+              return {
+                friendshipId: snap.id,
+                userId: String(d.userId || ''),
+                friendId: String(d.friendId || ''),
+                participantA: String(d.participantA || ''),
+                participantB: String(d.participantB || ''),
+                participants: Array.isArray(d.participants) ? d.participants.map(String) : [],
+                userNames: (d.userNames as Record<string, string>) || {},
+                userAvatars: (d.userAvatars as Record<string, string>) || {},
+                status: d.status === 'accepted' ? 'accepted' : 'pending',
+                createdAtMs: Date.now(),
+                updatedAtMs: Date.now(),
+              } as Friendship;
+            })
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]).then(([loadedProfile, loadedReels, loadedSavedReels, isFoll, loadedFriendship]) => {
       if (!active) return;
+      setFriendshipDoc(loadedFriendship);
       if (loadedProfile) {
         setMember(loadedProfile);
         setEditDisplayName(loadedProfile.displayName);
@@ -177,6 +209,67 @@ export function ProfileViewModal({
       onNotify(err instanceof Error ? err.message : 'Could not update follow status.');
     } finally {
       setFollowBusy(false);
+    }
+  };
+
+  const handleFriendAction = async () => {
+    if (!user || !myProfile) {
+      onRequireAuth();
+      return;
+    }
+    if (!member || friendBusy || isOwnProfile) return;
+    setFriendBusy(true);
+    try {
+      const actor = {
+        uid: user.uid,
+        displayName: myProfile.displayName || user.displayName || 'Member',
+        avatarUrl: myProfile.avatarUrl || '',
+      };
+      if (friendshipDoc?.status === 'accepted') {
+        await declineOrRemoveFriend(friendshipDoc, user.uid);
+        setFriendshipDoc(null);
+        onNotify(`Removed ${member.displayName} from friends.`);
+      } else if (friendshipDoc?.status === 'pending' && friendshipDoc.friendId === user.uid) {
+        await acceptFriendRequest(friendshipDoc, actor);
+        setFriendshipDoc({ ...friendshipDoc, status: 'accepted' });
+        onNotify(`You and ${member.displayName} are now friends!`);
+      } else if (friendshipDoc?.status === 'pending' && friendshipDoc.userId === user.uid) {
+        await declineOrRemoveFriend(friendshipDoc, user.uid);
+        setFriendshipDoc(null);
+        onNotify('Friend request cancelled.');
+      } else {
+        const res = await sendFriendRequest({
+          actor,
+          target: {
+            uid: member.uid,
+            displayName: member.displayName,
+            avatarUrl: member.avatarUrl,
+          },
+        });
+        const pair = buildPairId(user.uid, member.uid);
+        setFriendshipDoc({
+          friendshipId: pair.pairId,
+          userId: user.uid,
+          friendId: member.uid,
+          participantA: pair.participantA,
+          participantB: pair.participantB,
+          participants: [pair.participantA, pair.participantB],
+          userNames: { [user.uid]: actor.displayName, [member.uid]: member.displayName },
+          userAvatars: { [user.uid]: actor.avatarUrl, [member.uid]: member.avatarUrl },
+          status: res === 'accepted' || res === 'already_friends' ? 'accepted' : 'pending',
+          createdAtMs: Date.now(),
+          updatedAtMs: Date.now(),
+        });
+        onNotify(
+          res === 'accepted'
+            ? `You and ${member.displayName} are now friends!`
+            : `Friend request sent to ${member.displayName}.`
+        );
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update friend request.');
+    } finally {
+      setFriendBusy(false);
     }
   };
 
@@ -406,6 +499,43 @@ export function ProfileViewModal({
                     >
                       {following ? <UserCheck className="h-4 w-4" /> : <UserPlus className="h-4 w-4" />}
                       <span>{following ? 'Following' : 'Follow'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={friendBusy || isBlocked}
+                      onClick={() => void handleFriendAction()}
+                      className={`min-h-[44px] flex-1 inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 ${
+                        friendshipDoc?.status === 'accepted'
+                          ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                          : friendshipDoc?.status === 'pending' && friendshipDoc.friendId === user?.uid
+                            ? 'bg-[#0084FF] text-white'
+                            : friendshipDoc?.status === 'pending'
+                              ? 'border border-[#27272A] bg-[#18181B] text-[#A1A1AA]'
+                              : 'bg-[#0084FF]/15 border border-[#0084FF]/40 text-[#60A5FA] hover:bg-[#0084FF] hover:text-white'
+                      }`}
+                    >
+                      {friendshipDoc?.status === 'accepted' ? (
+                        <>
+                          <UserCheck className="h-4 w-4" />
+                          <span>Friends</span>
+                        </>
+                      ) : friendshipDoc?.status === 'pending' && friendshipDoc.friendId === user?.uid ? (
+                        <>
+                          <Check className="h-4 w-4" />
+                          <span>Accept Friend</span>
+                        </>
+                      ) : friendshipDoc?.status === 'pending' ? (
+                        <>
+                          <UserCheck className="h-4 w-4" />
+                          <span>Pending</span>
+                        </>
+                      ) : (
+                        <>
+                          <UserPlus className="h-4 w-4" />
+                          <span>Add Friend</span>
+                        </>
+                      )}
                     </button>
 
                     <button

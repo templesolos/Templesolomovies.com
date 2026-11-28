@@ -1,15 +1,24 @@
 import { memo, type ComponentType } from 'react';
-import { Clapperboard, Download, Gamepad2, MessageCircle, Search, User } from 'lucide-react';
+import { Clapperboard, Download, Gamepad2, Menu, MessageCircle, Search, User } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { TempleNavHomeIcon } from './TempleLogo';
 
-export type MobileNavTab = 'home' | 'reels' | 'chat' | 'search' | 'downloads' | 'games' | 'profile';
+export type MobileNavTab =
+  | 'home'
+  | 'reels'
+  | 'chat'
+  | 'search'
+  | 'downloads'
+  | 'games'
+  | 'profile'
+  | 'menu';
 
 interface BottomNavBarProps {
   activeTab: MobileNavTab;
   activeDownloadsCount?: number;
   unreadChatCount?: number;
+  menuNotificationCount?: number;
   onSelectHome: () => void;
   onSelectReels: () => void;
   onSelectChat: () => void;
@@ -17,12 +26,14 @@ interface BottomNavBarProps {
   onSelectDownloads: () => void;
   onSelectGames: () => void;
   onSelectProfile: () => void;
+  onSelectMenu: () => void;
 }
 
 export const BottomNavBar = memo(function BottomNavBar({
   activeTab,
   activeDownloadsCount = 0,
   unreadChatCount = 0,
+  menuNotificationCount = 0,
   onSelectHome,
   onSelectReels,
   onSelectChat,
@@ -30,6 +41,7 @@ export const BottomNavBar = memo(function BottomNavBar({
   onSelectDownloads,
   onSelectGames,
   onSelectProfile,
+  onSelectMenu,
 }: BottomNavBarProps) {
   const { t } = useLanguage();
   const { isMicBusy } = usePWAInstall();
@@ -46,11 +58,12 @@ export const BottomNavBar = memo(function BottomNavBar({
   }> = [
     { id: 'home', label: t('navHome'), icon: TempleNavHomeIcon, onClick: onSelectHome },
     { id: 'reels', label: 'Reels', icon: Clapperboard, onClick: onSelectReels },
-    { id: 'chat', label: 'Chat', icon: MessageCircle, onClick: onSelectChat },
+    { id: 'chat', label: 'Messages', icon: MessageCircle, onClick: onSelectChat },
     { id: 'search', label: t('navSearch'), icon: Search, onClick: onSelectSearch },
     { id: 'downloads', label: t('navDownloads'), icon: Download, onClick: onSelectDownloads },
     { id: 'games', label: 'Games', icon: Gamepad2, onClick: onSelectGames },
     { id: 'profile', label: t('navProfile'), icon: User, onClick: onSelectProfile },
+    { id: 'menu', label: 'Menu', icon: Menu, onClick: onSelectMenu },
   ];
 
   return (
@@ -58,7 +71,7 @@ export const BottomNavBar = memo(function BottomNavBar({
       aria-label="Mobile navigation"
       className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[#27272A] bg-[#0A0A0C]/98 pb-[env(safe-area-inset-bottom)] touch-manipulation"
     >
-      <div className="grid grid-cols-7 items-center h-16 max-w-2xl mx-auto px-0.5">
+      <div className="grid grid-cols-8 items-center h-16 max-w-2xl mx-auto px-0.5">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -80,12 +93,17 @@ export const BottomNavBar = memo(function BottomNavBar({
                   </span>
                 )}
                 {tab.id === 'chat' && unreadChatCount > 0 && (
-                  <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E6A93C] px-1 font-mono text-[9px] font-bold text-[#0A0A0C]">
+                  <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[9px] font-bold text-white">
                     {unreadChatCount > 99 ? '99+' : unreadChatCount}
                   </span>
                 )}
+                {tab.id === 'menu' && menuNotificationCount > 0 && (
+                  <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[9px] font-bold text-white">
+                    {menuNotificationCount > 99 ? '99+' : menuNotificationCount}
+                  </span>
+                )}
               </span>
-              <span className="text-[10px] font-medium tracking-tight leading-none max-w-full truncate px-0.5">
+              <span className="text-[9.5px] font-medium tracking-tight leading-none max-w-full truncate px-0.5">
                 {tab.label}
               </span>
             </button>

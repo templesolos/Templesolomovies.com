@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Edit3,
   Film,
   Image as ImageIcon,
@@ -16,6 +17,7 @@ import {
   Upload,
   Video,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   isAudioMediaFile,
@@ -41,7 +43,13 @@ import {
 } from '../services/cloudinary';
 import { useAuth } from '../contexts/AuthContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import type { HomeCategoryChip, Movie, MovieGenre, MovieQuality } from '../types/cinema';
+import type {
+  HomeCategoryChip,
+  Movie,
+  MovieGenre,
+  MovieQuality,
+  MusicSubmission,
+} from '../types/cinema';
 import { formatDurationSeconds, formatFileSize } from '../utils/format';
 import { safeReadJson } from '../utils/safeJson';
 import {
@@ -75,15 +83,19 @@ export interface AdminMovieUpdatePayload {
 interface AdminUploadModalProps {
   isOpen: boolean;
   movies: Movie[];
+  musicSubmissions?: MusicSubmission[];
   defaultUploader: string;
   onClose: () => void;
   onCreateMovie: (movie: Movie) => void;
   onEditMovie: (movieId: string, updates: AdminMovieUpdatePayload) => Promise<void> | void;
   onDeleteMovie: (movieId: string) => Promise<void> | void;
+  onApproveMusicSubmission?: (submission: MusicSubmission) => Promise<void> | void;
+  onRejectMusicSubmission?: (submissionId: string, reason: string) => Promise<void> | void;
+  onDeleteMusicSubmission?: (submissionId: string) => Promise<void> | void;
   onNotify: (message: string) => void;
 }
 
-type AdminTab = 'upload' | 'manage';
+type AdminTab = 'upload' | 'approvals' | 'manage';
 type CategoryOption = Exclude<HomeCategoryChip, 'All'>;
 
 const GENRES: MovieGenre[] = [
@@ -116,11 +128,15 @@ const AGE_RATINGS = ['G', 'PG', '13+', '16+', '18+', 'R'] as const;
 export function AdminUploadModal({
   isOpen,
   movies,
+  musicSubmissions = [],
   defaultUploader,
   onClose,
   onCreateMovie,
   onEditMovie,
   onDeleteMovie,
+  onApproveMusicSubmission,
+  onRejectMusicSubmission,
+  onDeleteMusicSubmission,
   onNotify,
 }: AdminUploadModalProps) {
   const { user, getIdToken } = useAuth();
@@ -131,6 +147,8 @@ export function AdminUploadModal({
   const [cloudNameInput, setCloudNameInput] = useState(() => getCloudinaryConfig().cloudName);
   const [presetInput, setPresetInput] = useState(() => getCloudinaryConfig().uploadPreset);
   const [activeTab, setActiveTab] = useState<AdminTab>('upload');
+  const [moderatingId, setModeratingId] = useState<string | null>(null);
+  const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
 
   // Upload form fields
   const [uploadMediaKind, setUploadMediaKind] = useState<'video' | 'music'>('video');
@@ -1030,6 +1048,20 @@ export function AdminUploadModal({
     return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
   });
 
+  const pendingSubmissions = useMemo(
+    () => musicSubmissions.filter((s) => s.status === 'pending'),
+    [musicSubmissions]
+  );
+
+  const sortedSubmissions = useMemo(() => {
+    const orderRank = (s: MusicSubmission) => (s.status === 'pending' ? 0 : s.status === 'rejected' ? 1 : 2);
+    return [...musicSubmissions].sort((a, b) => {
+      const rankDiff = orderRank(a) - orderRank(b);
+      if (rankDiff !== 0) return rankDiff;
+      return b.createdAtMs - a.createdAtMs;
+    });
+  }, [musicSubmissions]);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0C]/95 md:bg-[#0A0A0C]/85 md:backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
@@ -1052,7 +1084,7 @@ export function AdminUploadModal({
                 Admin Studio — Cloudinary Vault
               </h2>
               <p className="text-xs text-[#A1A1AA] truncate">
-                Direct unsigned uploads to Cloudinary & catalog management
+                Direct uploads, music approvals &amp; catalog management
               </p>
             </div>
           </div>
@@ -1069,7 +1101,7 @@ export function AdminUploadModal({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-2 border-b border-[#27272A] bg-[#09090B] px-5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2 border-b border-[#27272A] bg-[#09090B] px-5 py-2.5">
           <button
             type="button"
             onClick={() => setActiveTab('upload')}
@@ -1081,6 +1113,23 @@ export function AdminUploadModal({
           >
             <Upload className="h-4 w-4" aria-hidden="true" />
             <span>Upload Movie</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('approvals')}
+            className={`min-h-[44px] inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+              activeTab === 'approvals'
+                ? 'bg-[#E6A93C] text-[#0A0A0C]'
+                : pendingSubmissions.length > 0
+                  ? 'border border-[#E6A93B]/60 bg-[#E6A93B]/15 text-[#E6A93C] hover:bg-[#E6A93B]/25'
+                  : 'border border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:text-[#FAFAFA]'
+            }`}
+          >
+            <Music2 className="h-4 w-4" aria-hidden="true" />
+            <span>
+              Music Approvals{pendingSubmissions.length > 0 ? ` (${pendingSubmissions.length})` : ''}
+            </span>
           </button>
 
           <button
@@ -2195,6 +2244,193 @@ export function AdminUploadModal({
                             {savingEdit ? 'Saving...' : 'Save Changes'}
                           </button>
                         </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {/* Tab 3: Pending Music Approvals */}
+        {activeTab === 'approvals' && (
+          <div className="p-5 sm:p-6 space-y-4 max-h-[78vh] overflow-y-auto">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-bold text-[#FAFAFA]">
+                  Community Music Queue
+                </h3>
+                <p className="text-xs text-[#A1A1AA]">
+                  Reels go live immediately without review; user-uploaded music stays Pending until you approve it.
+                </p>
+              </div>
+              <span className="text-xs font-mono text-[#E6A93C]">
+                {pendingSubmissions.length} pending
+              </span>
+            </div>
+
+            {sortedSubmissions.length === 0 ? (
+              <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-8 text-center">
+                <Music2 className="mx-auto h-8 w-8 text-[#71717A] mb-2" aria-hidden="true" />
+                <p className="text-sm font-semibold text-[#FAFAFA]">No music submissions yet</p>
+                <p className="text-xs text-[#71717A] mt-1">
+                  When members upload music tracks, they will appear here as Pending for your approval.
+                </p>
+              </div>
+            ) : (
+              sortedSubmissions.map((sub) => {
+                const isBusy = moderatingId === sub.submissionId;
+                const isVideoTrack = sub.mimeType.startsWith('video/');
+                return (
+                  <div
+                    key={sub.submissionId}
+                    className="rounded-xl border border-[#27272A] bg-[#09090B] p-4 space-y-3"
+                  >
+                    <div className="flex items-start gap-3">
+                      <img
+                        src={sub.posterUrl || '/app-icon.jpg'}
+                        alt={sub.title}
+                        className="h-14 w-14 rounded-lg border border-[#27272A] object-cover shrink-0 bg-[#18181B]"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="font-display text-sm font-semibold text-[#FAFAFA] truncate">
+                            {sub.title}
+                          </h4>
+                          <span className="text-xs font-medium inline-flex items-center gap-1">
+                            {sub.status === 'approved' ? (
+                              <>
+                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                                <span className="text-emerald-300">Approved</span>
+                              </>
+                            ) : sub.status === 'rejected' ? (
+                              <>
+                                <XCircle className="h-3.5 w-3.5 text-red-400" aria-hidden="true" />
+                                <span className="text-red-300">Declined</span>
+                              </>
+                            ) : (
+                              <>
+                                <Clock className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />
+                                <span className="text-[#E5A93B]">Pending</span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+
+                        <p className="text-xs text-[#D4D4D8] mt-0.5">
+                          Artist: <strong>{sub.artist}</strong> · {sub.musicGenre} · {sub.duration} · {formatFileSize(sub.fileSizeBytes)}
+                        </p>
+                        <p className="text-[11px] text-[#71717A] mt-0.5">
+                          Uploaded by {sub.submitterName} · {new Date(sub.createdAtMs).toLocaleString()}
+                        </p>
+                        {sub.synopsis && (
+                          <p className="text-xs text-[#A1A1AA] mt-1.5 line-clamp-2">
+                            {sub.synopsis}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {sub.audioUrl && (
+                      <div>
+                        {isVideoTrack ? (
+                          <video
+                            controls
+                            preload="metadata"
+                            src={sub.audioUrl}
+                            className="w-full max-h-48 rounded-lg bg-black"
+                          />
+                        ) : (
+                          <audio
+                            controls
+                            preload="metadata"
+                            src={sub.audioUrl}
+                            className="w-full h-10"
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    {sub.status === 'pending' ? (
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-2 border-t border-[#27272A]">
+                        <input
+                          type="text"
+                          value={rejectReasons[sub.submissionId] || ''}
+                          onChange={(e) =>
+                            setRejectReasons((prev) => ({
+                              ...prev,
+                              [sub.submissionId]: e.target.value,
+                            }))
+                          }
+                          placeholder="Optional decline note for uploader..."
+                          className="flex-1 min-h-[38px] rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
+                        />
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {onApproveMusicSubmission && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={async () => {
+                                setModeratingId(sub.submissionId);
+                                try {
+                                  await onApproveMusicSubmission(sub);
+                                } finally {
+                                  setModeratingId(null);
+                                }
+                              }}
+                              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#E6A93C] px-3.5 py-2 text-xs font-bold text-[#0A0A0C] hover:bg-[#F5C563] disabled:opacity-50 cursor-pointer"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{isBusy ? 'Approving...' : 'Approve & Publish'}</span>
+                            </button>
+                          )}
+                          {onRejectMusicSubmission && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={async () => {
+                                setModeratingId(sub.submissionId);
+                                try {
+                                  await onRejectMusicSubmission(
+                                    sub.submissionId,
+                                    rejectReasons[sub.submissionId] || ''
+                                  );
+                                } finally {
+                                  setModeratingId(null);
+                                }
+                              }}
+                              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-50 cursor-pointer"
+                            >
+                              <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Decline</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#27272A] text-xs">
+                        <span className="text-[#A1A1AA]">
+                          {sub.reviewNote || (sub.status === 'approved' ? 'Published to Temple Music.' : 'Declined.')}
+                        </span>
+                        {onDeleteMusicSubmission && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setModeratingId(sub.submissionId);
+                              try {
+                                await onDeleteMusicSubmission(sub.submissionId);
+                              } finally {
+                                setModeratingId(null);
+                              }
+                            }}
+                            className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-[#27272A] bg-[#18181B] px-2.5 py-1 text-xs text-[#A1A1AA] hover:text-red-300 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Remove</span>
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

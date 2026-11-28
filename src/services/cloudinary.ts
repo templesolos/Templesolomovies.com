@@ -29,11 +29,13 @@ export interface UploadSpeedStats {
 
 export interface UnsignedUploadOptions {
   folder?: string;
+  chunkSizeBytes?: number;
   onProgress?: (percent: number) => void;
+  onStatus?: (statusText: string) => void;
   onStats?: (stats: UploadSpeedStats) => void;
   signal?: AbortSignal;
   pauseSignal?: AbortSignal;
-  getAuthToken?: () => Promise<string | null>;
+  getAuthToken?: (forceRefresh?: boolean) => Promise<string | null>;
 }
 
 const LOCAL_CLOUDINARY_STORAGE_KEY = 'tsm_cloudinary_unsigned_v1';
@@ -67,9 +69,11 @@ function getCloudinaryTransferProfile(): {
   chunkSizeBytes: number;
   isSlow: boolean;
 } {
+  // Cloudinary Content-Range minimum non-final chunk size is 5 MB (5,242,880 bytes)
+  const FIVE_MB = 5 * 1024 * 1024;
   if (typeof navigator === 'undefined') {
     return {
-      chunkThresholdBytes: 8 * 1024 * 1024,
+      chunkThresholdBytes: 6 * 1024 * 1024,
       chunkSizeBytes: 6 * 1024 * 1024,
       isSlow: false,
     };
@@ -82,28 +86,27 @@ function getCloudinaryTransferProfile(): {
     eff === '2g' ||
     eff === 'slow-2g' ||
     eff === '3g' ||
-    (downlink !== undefined && downlink > 0 && downlink < 2);
+    (downlink !== undefined && downlink > 0 && downlink < 2.5);
 
   if (isSlow) {
-    // 5 MB is Cloudinary's minimum chunk size for Content-Range uploads; keep music files <=10 MB single-POST
     return {
-      chunkThresholdBytes: 10 * 1024 * 1024,
-      chunkSizeBytes: 5 * 1024 * 1024,
+      chunkThresholdBytes: FIVE_MB,
+      chunkSizeBytes: FIVE_MB,
       isSlow: true,
     };
   }
 
-  const isFast = eff === '4g' && (downlink === undefined || downlink >= 4);
+  const isFast = eff === '4g' && (downlink === undefined || downlink >= 6);
   if (isFast) {
     return {
-      chunkThresholdBytes: 20 * 1024 * 1024,
-      chunkSizeBytes: 12 * 1024 * 1024,
+      chunkThresholdBytes: 8 * 1024 * 1024,
+      chunkSizeBytes: 8 * 1024 * 1024,
       isSlow: false,
     };
   }
 
   return {
-    chunkThresholdBytes: 20 * 1024 * 1024,
+    chunkThresholdBytes: 6 * 1024 * 1024,
     chunkSizeBytes: 6 * 1024 * 1024,
     isSlow: false,
   };
@@ -527,7 +530,7 @@ export class CloudinaryFileTooLargeError extends CloudinaryStorageRejectedError 
 
 const CLOUDINARY_RESUME_PREFIX = 'tsm_cld_resume_v1::';
 
-interface CloudinaryResumeRecord {
+export interface CloudinaryResumeRecord {
   uniqueUploadId: string;
   chunkSizeBytes: number;
   totalChunks: number;
@@ -540,7 +543,7 @@ function getCloudinaryResumeKey(file: File): string {
   return `${CLOUDINARY_RESUME_PREFIX}${file.name}::${file.size}::${file.lastModified}`;
 }
 
-function readCloudinaryResumeState(file: File): CloudinaryResumeRecord | null {
+export function readCloudinaryResumeState(file: File): CloudinaryResumeRecord | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(getCloudinaryResumeKey(file));
@@ -560,6 +563,11 @@ function readCloudinaryResumeState(file: File): CloudinaryResumeRecord | null {
   } catch {
     return null;
   }
+}
+
+export function hasCloudinaryResumeState(file: File): boolean {
+  const rec = readCloudinaryResumeState(file);
+  return Boolean(rec && rec.nextChunkIndex > 0 && rec.nextChunkIndex < rec.totalChunks);
 }
 
 function saveCloudinaryResumeState(file: File, record: CloudinaryResumeRecord): void {
@@ -753,7 +761,16 @@ function sendCloudinaryXhr(params: {
     xhr.onerror = () => {
       fail(
         new CloudinaryRetryableError(
-          'Network error while uploading to Cloudinary. Check your internet connection.'
+          'Network error while uploading to Cloudinary. Retrying chunk...'
+        )
+      );
+    };
+
+    xhr.ontimeout = () => {
+      fail(
+        new CloudinaryRetryableError(
+          'Cloudinary request timed out on slow network. Retrying chunk...',
+          408
         )
       );
     };
@@ -770,11 +787,92 @@ function sendCloudinaryXhr(params: {
   });
 }
 
+async function waitForAbortableDelay(
+  ms: number,
+  signal?: AbortSignal,
+  pauseSignal?: AbortSignal
+): Promise<void> {
+  if (pauseSignal?.aborted) {
+    throw new CloudinaryUploadPausedError('Upload paused. You can resume anytime.');
+  }
+  if (signal?.aborted) {
+    throw new Error('Upload cancelled.');
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      cleanup();
+      resolve();
+    }, ms);
+
+    const onAbort = () => {
+      cleanup();
+      reject(new Error('Upload cancelled.'));
+    };
+
+    const onPause = () => {
+      cleanup();
+      reject(new CloudinaryUploadPausedError('Upload paused. You can resume anytime.'));
+    };
+
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      pauseSignal?.removeEventListener('abort', onPause);
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+    pauseSignal?.addEventListener('abort', onPause, { once: true });
+  });
+}
+
+async function waitForNetworkOnline(
+  maxWaitMs: number,
+  signal?: AbortSignal,
+  pauseSignal?: AbortSignal
+): Promise<void> {
+  if (typeof navigator === 'undefined' || navigator.onLine !== false || typeof window === 'undefined') {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      cleanup();
+      resolve();
+    }, maxWaitMs);
+
+    const onOnline = () => {
+      cleanup();
+      resolve();
+    };
+
+    const onAbort = () => {
+      cleanup();
+      reject(new Error('Upload cancelled.'));
+    };
+
+    const onPause = () => {
+      cleanup();
+      reject(new CloudinaryUploadPausedError('Upload paused. You can resume anytime.'));
+    };
+
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('online', onOnline);
+      signal?.removeEventListener('abort', onAbort);
+      pauseSignal?.removeEventListener('abort', onPause);
+    };
+
+    window.addEventListener('online', onOnline, { once: true });
+    signal?.addEventListener('abort', onAbort, { once: true });
+    pauseSignal?.addEventListener('abort', onPause, { once: true });
+  });
+}
+
 async function withChunkRetry<T>(
   task: () => Promise<T>,
   signal?: AbortSignal,
   pauseSignal?: AbortSignal,
-  maxAttempts = 4
+  maxAttempts = 6,
+  onRetryStatus?: (attempt: number, maxAttempts: number, waitSec: number, offline: boolean) => void
 ): Promise<T> {
   let lastError: Error | null = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -798,7 +896,16 @@ async function withChunkRetry<T>(
       if (!isRetryable || attempt >= maxAttempts) {
         throw lastError;
       }
-      await new Promise((r) => setTimeout(r, Math.min(6000, 700 * attempt)));
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const baseDelayMs = Math.min(12_000, 900 * Math.pow(2, attempt - 1));
+      const jitterMs = Math.round(Math.random() * 450);
+      const waitMs = baseDelayMs + jitterMs;
+      onRetryStatus?.(attempt + 1, maxAttempts, Math.max(1, Math.round(waitMs / 1000)), isOffline);
+      if (isOffline) {
+        await waitForNetworkOnline(30_000, signal, pauseSignal);
+      } else {
+        await waitForAbortableDelay(waitMs, signal, pauseSignal);
+      }
     }
   }
   throw lastError || new Error('Upload failed after retries.');
@@ -939,7 +1046,13 @@ export async function uploadToCloudinaryUnsigned(
     options.onStats({ bytesPerSec, etaSeconds, loadedBytes, totalBytes });
   };
 
-  if (file.size <= profile.chunkThresholdBytes) {
+  const requestedChunkSize =
+    options.chunkSizeBytes && options.chunkSizeBytes >= 5 * 1024 * 1024
+      ? options.chunkSizeBytes
+      : profile.chunkSizeBytes;
+  const effectiveChunkThreshold = Math.min(profile.chunkThresholdBytes, requestedChunkSize);
+
+  if (file.size <= effectiveChunkThreshold) {
     const candidateResourceTypes: Array<'image' | 'video' | 'auto' | 'raw'> =
       resourceType === 'image'
         ? ['image']
@@ -970,7 +1083,15 @@ export async function uploadToCloudinaryUnsigned(
             });
           },
           options.signal,
-          options.pauseSignal
+          options.pauseSignal,
+          6,
+          (attempt, maxAttempts, waitSec, isOffline) => {
+            options.onStatus?.(
+              isOffline
+                ? 'Connection dropped — waiting for internet to resume Cloudinary upload...'
+                : `Unstable connection — retrying Cloudinary upload (${attempt}/${maxAttempts}) in ${waitSec}s...`
+            );
+          }
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
@@ -1004,7 +1125,8 @@ export async function uploadToCloudinaryUnsigned(
             });
           },
           options.signal,
-          options.pauseSignal
+          options.pauseSignal,
+          6
         );
       }
     };
@@ -1052,7 +1174,7 @@ export async function uploadToCloudinaryUnsigned(
     };
   }
 
-  // Adaptive resumable chunked upload for large media files (5 MB on slow networks, 6–12 MB on fast links)
+  // Adaptive resumable chunked upload for large video/reel files (5 MB on slow/unstable links, 6–8 MB on fast links)
   const chunkResourceCandidates: Array<'image' | 'video' | 'raw'> =
     primaryChunkResourceType === 'image' ? ['image'] : ['video', 'raw'];
 
@@ -1062,7 +1184,7 @@ export async function uploadToCloudinaryUnsigned(
     const chunkEndpoint = endpointForType(chunkResourceType);
     const totalBytes = file.size;
     const savedResume = readCloudinaryResumeState(file);
-    const chunkSizeBytes = savedResume?.chunkSizeBytes || profile.chunkSizeBytes;
+    const chunkSizeBytes = savedResume?.chunkSizeBytes || requestedChunkSize;
     const totalChunks = Math.ceil(totalBytes / chunkSizeBytes);
     const uniqueUploadId =
       savedResume && savedResume.totalChunks === totalChunks
@@ -1073,10 +1195,14 @@ export async function uploadToCloudinaryUnsigned(
         ? Math.max(0, Math.min(totalChunks - 1, savedResume.nextChunkIndex))
         : 0;
     const preloadedBytes = startIndex * chunkSizeBytes;
+    let peakUploadedBytes = preloadedBytes;
 
     if (startIndex > 0) {
       const resumedPct = Math.min(99, Math.round((preloadedBytes / totalBytes) * 100));
       options.onProgress?.(resumedPct);
+      options.onStatus?.(
+        `Resuming Cloudinary chunk ${startIndex + 1}/${totalChunks} (${resumedPct}% saved)...`
+      );
     }
 
     let lastResult: Partial<CloudinaryUploadResult> = {};
@@ -1092,6 +1218,22 @@ export async function uploadToCloudinaryUnsigned(
       const start = i * chunkSizeBytes;
       const end = Math.min(totalBytes, start + chunkSizeBytes) - 1;
       const chunkBlob = file.slice(start, end + 1);
+      options.onStatus?.(
+        `Uploading chunk ${i + 1} of ${totalChunks} to Cloudinary...`
+      );
+
+      const notifyChunkRetry = (
+        attempt: number,
+        maxAttempts: number,
+        waitSec: number,
+        isOffline: boolean
+      ) => {
+        options.onStatus?.(
+          isOffline
+            ? `Connection lost on chunk ${i + 1}/${totalChunks} — waiting for internet to resume...`
+            : `Unstable connection on chunk ${i + 1}/${totalChunks} — retrying (${attempt}/${maxAttempts}) in ${waitSec}s...`
+        );
+      };
 
       try {
         lastResult = await withChunkRetry(
@@ -1111,14 +1253,17 @@ export async function uploadToCloudinaryUnsigned(
               pauseSignal: options.pauseSignal,
               onProgress: (loaded, chunkTotal) => {
                 const uploadedSoFar = start + (chunkTotal > 0 ? Math.min(chunkBlob.size, loaded) : 0);
-                const pct = Math.min(99, Math.max(0, Math.round((uploadedSoFar / totalBytes) * 100)));
+                peakUploadedBytes = Math.max(peakUploadedBytes, uploadedSoFar);
+                const pct = Math.min(99, Math.max(0, Math.round((peakUploadedBytes / totalBytes) * 100)));
                 options.onProgress?.(pct);
-                emitSpeedStats(uploadedSoFar, totalBytes, preloadedBytes);
+                emitSpeedStats(peakUploadedBytes, totalBytes, preloadedBytes);
               },
             });
           },
           options.signal,
-          options.pauseSignal
+          options.pauseSignal,
+          6,
+          notifyChunkRetry
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
@@ -1150,14 +1295,17 @@ export async function uploadToCloudinaryUnsigned(
               pauseSignal: options.pauseSignal,
               onProgress: (loaded, chunkTotal) => {
                 const uploadedSoFar = start + (chunkTotal > 0 ? Math.min(chunkBlob.size, loaded) : 0);
-                const pct = Math.min(99, Math.max(0, Math.round((uploadedSoFar / totalBytes) * 100)));
+                peakUploadedBytes = Math.max(peakUploadedBytes, uploadedSoFar);
+                const pct = Math.min(99, Math.max(0, Math.round((peakUploadedBytes / totalBytes) * 100)));
                 options.onProgress?.(pct);
-                emitSpeedStats(uploadedSoFar, totalBytes, preloadedBytes);
+                emitSpeedStats(peakUploadedBytes, totalBytes, preloadedBytes);
               },
             });
           },
           options.signal,
-          options.pauseSignal
+          options.pauseSignal,
+          6,
+          notifyChunkRetry
         );
       }
 
@@ -1265,4 +1413,13 @@ export function getDownloadAttachmentUrl(url: string): string {
   }
   if (url.includes('fl_attachment')) return url;
   return url.replace('/upload/', '/upload/fl_attachment/');
+}
+
+export function getCloudinaryAutoPosterUrl(videoSecureUrl: string): string | null {
+  if (!videoSecureUrl || !videoSecureUrl.includes('/video/upload/')) {
+    return null;
+  }
+  return videoSecureUrl
+    .replace('/video/upload/', '/video/upload/so_1,w_540,q_auto,f_jpg/')
+    .replace(/\.[^/.?#]+(\?.*)?$/i, '.jpg');
 }

@@ -1,0 +1,1828 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Clapperboard,
+  Film,
+  ImagePlus,
+  Loader2,
+  MessageCircle,
+  MoreHorizontal,
+  Phone,
+  Plus,
+  Search,
+  Send,
+  Settings,
+  Smile,
+  Sparkles,
+  ThumbsUp,
+  Tv,
+  Users,
+  Video,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
+import {
+  buildPairId,
+  CHAT_REACTION_EMOJIS,
+  formatActiveAgo,
+  markConversationSeen,
+  sendConversationMessage,
+  setConversationTyping,
+  subscribeConversationMessages,
+  toggleConversationReaction,
+  updateMyNote,
+  uploadMessengerMedia,
+} from '../../services/messengerService';
+import type {
+  Conversation,
+  ConversationMessage,
+  Friendship,
+  MessengerUser,
+  Movie,
+  UserStatus,
+} from '../../types/cinema';
+import { formatTime } from '../../utils/format';
+import { UserAvatar } from '../UserAvatar';
+import { FriendsPanel } from './FriendsPanel';
+import { MessagesSettingsModal } from './MessagesSettingsModal';
+import { StatusCreatorModal } from './StatusCreatorModal';
+import { StatusViewerModal, type StatusGroup } from './StatusViewerModal';
+
+export interface ActiveMessengerPartner {
+  uid: string;
+  displayName: string;
+  avatarUrl?: string;
+}
+
+interface MessagesShellProps {
+  movies: Movie[];
+  friendships: Friendship[];
+  conversations: Conversation[];
+  statuses: UserStatus[];
+  myMessengerUser: MessengerUser | null;
+  friendPresenceMap: Record<string, MessengerUser>;
+  blockedUids: Set<string>;
+  notificationsEnabled: boolean;
+  selectedPartner: ActiveMessengerPartner | null;
+  initialTab?: 'inbox' | 'friends';
+  onSelectPartner: (partner: ActiveMessengerPartner | null) => void;
+  onToggleNotifications: (enabled: boolean) => void;
+  onBack: () => void;
+  onOpenReels: () => void;
+  onOpenMovieById: (movieId: string) => void;
+  onOpenReelId: (reelId: string) => void;
+  onOpenProfile: (uid: string) => void;
+  onStartWatchParty: () => void;
+  onRequireAuth: () => void;
+  onNotify: (msg: string) => void;
+}
+
+const COMPOSER_EMOJIS = ['😂', '❤️', '🔥', '😍', '👏', '🎬', '🍿', '🙌', '😭', '👍', '✨', '😎'];
+
+function isEmojiOnly(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 12) return false;
+  return /^[\p{Emoji}\u200d\ufe0f\s]+$/u.test(trimmed) && !/[0-9a-zA-Z]/.test(trimmed);
+}
+
+function formatMessageDivider(ms: number): string {
+  const d = new Date(ms);
+  const today = new Date();
+  const timeStr = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (d.toDateString() === today.toDateString()) {
+    return timeStr;
+  }
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} · ${timeStr}`;
+}
+
+export function MessagesShell({
+  movies,
+  friendships,
+  conversations,
+  statuses,
+  myMessengerUser,
+  friendPresenceMap,
+  blockedUids,
+  notificationsEnabled,
+  selectedPartner,
+  initialTab = 'inbox',
+  onSelectPartner,
+  onToggleNotifications,
+  onBack,
+  onOpenReels,
+  onOpenMovieById,
+  onOpenReelId,
+  onOpenProfile,
+  onStartWatchParty,
+  onRequireAuth,
+  onNotify,
+}: MessagesShellProps) {
+  const { user, profile } = useAuth();
+
+  const [tab, setTab] = useState<'inbox' | 'friends'>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Modals / Sheets
+  const [noteModalOpen, setNoteModalOpen] = useState(false);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
+
+  const [statusCreatorOpen, setStatusCreatorOpen] = useState(false);
+  const [statusViewerGroupIdx, setStatusViewerGroupIdx] = useState<number | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [newChatPickerOpen, setNewChatPickerOpen] = useState(false);
+  const [callModalMode, setCallModalMode] = useState<'audio' | 'video' | null>(null);
+
+  // Active conversation messages + optimistic queue
+  const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [optimisticMsgs, setOptimisticMsgs] = useState<ConversationMessage[]>([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [composerText, setComposerText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [uploadingMediaPct, setUploadingMediaPct] = useState<number | null>(null);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [moviePickerOpen, setMoviePickerOpen] = useState(false);
+  const [movieQuery, setMovieQuery] = useState('');
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
+  const [reactionTargetId, setReactionTargetId] = useState<string | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const typingTimeoutRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+
+  const currentUserInfo = useMemo(
+    () => ({
+      uid: user?.uid || '',
+      displayName: profile?.displayName || user?.displayName || 'Member',
+      avatarUrl: profile?.avatarUrl || user?.photoURL || '',
+    }),
+    [user, profile]
+  );
+
+  // Accepted friends derived from friendships
+  const acceptedFriends = useMemo(() => {
+    if (!user) return [];
+    return friendships
+      .filter((f) => f.status === 'accepted')
+      .map((f) => {
+        const uid = f.participants.find((id) => id !== user.uid) || '';
+        const presence = friendPresenceMap[uid];
+        const name = presence?.name || f.userNames[uid] || 'Friend';
+        const avatar = presence?.avatar || f.userAvatars[uid] || '';
+        const showActive = presence ? presence.showActive : false;
+        const isOnline = Boolean(presence?.showActive && presence?.isOnline);
+        const lastSeenMs = presence?.lastSeenMs || f.updatedAtMs;
+        const note = presence?.note || '';
+        return { uid, name, avatar, showActive, isOnline, lastSeenMs, note, friendship: f };
+      })
+      .filter((item) => item.uid && !blockedUids.has(item.uid))
+      .sort((a, b) => {
+        if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+        return b.lastSeenMs - a.lastSeenMs;
+      });
+  }, [user, friendships, friendPresenceMap, blockedUids]);
+
+  const acceptedFriendUids = useMemo(
+    () => acceptedFriends.map((f) => f.uid),
+    [acceptedFriends]
+  );
+
+  const acceptedFriendSet = useMemo(
+    () => new Set(acceptedFriendUids),
+    [acceptedFriendUids]
+  );
+
+  const pendingRequestsCount = useMemo(() => {
+    if (!user) return 0;
+    return friendships.filter(
+      (f) => f.status === 'pending' && f.friendId === user.uid && !blockedUids.has(f.userId)
+    ).length;
+  }, [user, friendships, blockedUids]);
+
+  const gearBadgeCount = pendingRequestsCount + (notificationsEnabled ? 0 : 1);
+
+  // Group 24h statuses by owner (only self + accepted friends)
+  const statusGroups: StatusGroup[] = useMemo(() => {
+    if (!user) return [];
+    const byUser = new Map<string, StatusGroup>();
+    const now = Date.now();
+    for (const st of statuses) {
+      if (st.expiresAtMs <= now) continue;
+      if (st.userId !== user.uid && (!acceptedFriendSet.has(st.userId) || blockedUids.has(st.userId))) {
+        continue;
+      }
+      const existing = byUser.get(st.userId);
+      if (existing) {
+        existing.statuses.push(st);
+      } else {
+        const friend = acceptedFriends.find((f) => f.uid === st.userId);
+        byUser.set(st.userId, {
+          userId: st.userId,
+          userName: friend?.name || st.userName,
+          userAvatar: friend?.avatar || st.userAvatar,
+          statuses: [st],
+        });
+      }
+    }
+    const list = Array.from(byUser.values());
+    list.sort((a, b) => {
+      if (a.userId === user.uid) return -1;
+      if (b.userId === user.uid) return 1;
+      const aLatest = a.statuses[a.statuses.length - 1]?.createdAtMs || 0;
+      const bLatest = b.statuses[b.statuses.length - 1]?.createdAtMs || 0;
+      return bLatest - aLatest;
+    });
+    return list;
+  }, [user, statuses, acceptedFriendSet, acceptedFriends, blockedUids]);
+
+  const statusGroupIndexByUid = useMemo(() => {
+    const map = new Map<string, number>();
+    statusGroups.forEach((g, idx) => map.set(g.userId, idx));
+    return map;
+  }, [statusGroups]);
+
+  const activeConversationId = useMemo(() => {
+    if (!user || !selectedPartner) return null;
+    return buildPairId(user.uid, selectedPartner.uid).pairId;
+  }, [user, selectedPartner]);
+
+  const activeConversation = useMemo(() => {
+    if (!activeConversationId) return null;
+    return conversations.find((c) => c.id === activeConversationId) || null;
+  }, [conversations, activeConversationId]);
+
+  const partnerPresence = selectedPartner ? friendPresenceMap[selectedPartner.uid] : undefined;
+  const partnerIsAcceptedFriend = Boolean(selectedPartner && acceptedFriendSet.has(selectedPartner.uid));
+  const partnerIsOnline = Boolean(
+    partnerIsAcceptedFriend && partnerPresence?.showActive && partnerPresence?.isOnline
+  );
+  const partnerTyping = useMemo(() => {
+    if (!activeConversation || !selectedPartner) return false;
+    const ts = activeConversation.typingBy[selectedPartner.uid] || 0;
+    return Date.now() - ts < 6500;
+  }, [activeConversation, selectedPartner]);
+
+  // Subscribe to active chat messages
+  useEffect(() => {
+    if (!user || !activeConversationId || !partnerIsAcceptedFriend) {
+      setMessages([]);
+      setOptimisticMsgs([]);
+      setLoadingMessages(false);
+      return;
+    }
+    setLoadingMessages(true);
+    const unsub = subscribeConversationMessages(activeConversationId, user.uid, (list) => {
+      setMessages(list);
+      setLoadingMessages(false);
+      // Remove optimistic messages that match confirmed content
+      setOptimisticMsgs((prev) =>
+        prev.filter(
+          (opt) =>
+            !list.some(
+              (real) =>
+                real.senderId === opt.senderId &&
+                real.content === opt.content &&
+                Math.abs(real.timestampMs - opt.timestampMs) < 15_000
+            )
+        )
+      );
+    });
+    return () => unsub();
+  }, [user, activeConversationId, partnerIsAcceptedFriend]);
+
+  // Mark seen whenever active conversation receives unseen messages
+  useEffect(() => {
+    if (!user || !activeConversation || !partnerIsAcceptedFriend) return;
+    void markConversationSeen(activeConversation, user.uid, messages);
+  }, [user, activeConversation, messages, partnerIsAcceptedFriend]);
+
+  const renderedMessages = useMemo(
+    () => [...messages, ...optimisticMsgs].sort((a, b) => a.timestampMs - b.timestampMs),
+    [messages, optimisticMsgs]
+  );
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [renderedMessages.length, partnerTyping, activeConversationId]);
+
+  // Inbox filtered conversations & friends
+  const visibleConversations = useMemo(() => {
+    if (!user) return [];
+    const q = searchQuery.trim().toLowerCase();
+    return conversations
+      .filter((c) => {
+        const partnerUid = c.participants.find((id) => id !== user.uid);
+        if (!partnerUid || blockedUids.has(partnerUid) || !acceptedFriendSet.has(partnerUid)) {
+          return false;
+        }
+        if (!q) return true;
+        const name = (
+          friendPresenceMap[partnerUid]?.name ||
+          c.participantNames[partnerUid] ||
+          'Friend'
+        ).toLowerCase();
+        return name.includes(q);
+      })
+      .map((c) => {
+        const partnerUid = c.participants.find((id) => id !== user.uid) || '';
+        const presence = friendPresenceMap[partnerUid];
+        const partnerName = presence?.name || c.participantNames[partnerUid] || 'Friend';
+        const partnerAvatar = presence?.avatar || c.participantAvatars[partnerUid] || '';
+        const isOnline = Boolean(presence?.showActive && presence?.isOnline);
+        const unread = c.unreadCount[user.uid] || 0;
+        const isMine = c.lastMessage.senderId === user.uid;
+        const preview =
+          c.lastMessage.type === 'image' || c.lastMessage.type === 'video'
+            ? isMine
+              ? 'You sent an attachment.'
+              : 'Sent an attachment.'
+            : isMine
+              ? `You: ${c.lastMessage.text}`
+              : c.lastMessage.text;
+        return {
+          conversation: c,
+          partnerUid,
+          partnerName,
+          partnerAvatar,
+          isOnline,
+          unread,
+          isMine,
+          seen: c.lastMessage.seen,
+          preview,
+        };
+      });
+  }, [user, conversations, searchQuery, blockedUids, acceptedFriendSet, friendPresenceMap]);
+
+  const matchingFriendsNotInList = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const existingPartnerUids = new Set(visibleConversations.map((v) => v.partnerUid));
+    return acceptedFriends.filter(
+      (f) => !existingPartnerUids.has(f.uid) && f.name.toLowerCase().includes(q)
+    );
+  }, [searchQuery, acceptedFriends, visibleConversations]);
+
+  const filteredCatalogMovies = useMemo(() => {
+    const q = movieQuery.trim().toLowerCase();
+    const list = q
+      ? movies.filter(
+          (m) =>
+            m.title.toLowerCase().includes(q) || m.genre.toLowerCase().includes(q)
+        )
+      : movies;
+    return list.slice(0, 12);
+  }, [movies, movieQuery]);
+
+  // If guest / not signed in
+  if (!user) {
+    return (
+      <section className="mx-auto w-full max-w-[440px] min-h-[calc(100dvh-130px)] sm:my-4 sm:rounded-3xl sm:border sm:border-[#27272A] bg-[#09090B] p-6 flex flex-col items-center justify-center text-center space-y-4">
+        <div className="flex h-16 w-16 items-center justify-center rounded-full bg-[#0084FF]/15 text-[#0084FF]">
+          <MessageCircle className="h-8 w-8" />
+        </div>
+        <h1 className="font-display text-xl font-bold text-[#FAFAFA]">Messages &amp; Friends</h1>
+        <p className="text-xs text-[#A1A1AA] max-w-xs leading-relaxed">
+          Sign in with Google to chat in real time with friends, see who&apos;s active now, and share 24-hour statuses.
+        </p>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onBack}
+            className="min-h-[44px] rounded-xl border border-[#27272A] px-4 py-2 text-xs font-semibold text-[#D4D4D8] cursor-pointer"
+          >
+            Back
+          </button>
+          <button
+            type="button"
+            onClick={onRequireAuth}
+            className="min-h-[44px] rounded-xl bg-[#0084FF] px-5 py-2 text-xs font-bold text-white hover:bg-[#0073E6] cursor-pointer"
+          >
+            Sign in with Google
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  const handleSaveNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingNote) return;
+    setSavingNote(true);
+    try {
+      await updateMyNote({
+        uid: user.uid,
+        name: currentUserInfo.displayName,
+        avatar: currentUserInfo.avatarUrl,
+        note: noteDraft,
+      });
+      setNoteModalOpen(false);
+      onNotify(noteDraft.trim() ? 'Note updated!' : 'Note cleared.');
+    } catch {
+      onNotify('Could not update your note.');
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const handleTypingChange = (nextVal: string) => {
+    setComposerText(nextVal);
+    if (!activeConversationId || !partnerIsAcceptedFriend) return;
+    if (typingTimeoutRef.current) {
+      window.clearTimeout(typingTimeoutRef.current);
+    }
+    if (nextVal.trim().length > 0) {
+      void setConversationTyping(activeConversationId, user.uid, true);
+      typingTimeoutRef.current = window.setTimeout(() => {
+        void setConversationTyping(activeConversationId, user.uid, false);
+      }, 3500);
+    } else {
+      void setConversationTyping(activeConversationId, user.uid, false);
+    }
+  };
+
+  const sendMessageWithOptimism = async (params: {
+    type: ConversationMessage['type'];
+    content: string;
+    mediaUrl?: string;
+    attachmentName?: string;
+    sharedMovie?: Movie;
+  }) => {
+    if (!selectedPartner || !activeConversationId) return;
+    if (!partnerIsAcceptedFriend) {
+      onNotify('You can only message accepted friends.');
+      return;
+    }
+
+    const optId = `opt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const [participantA, participantB] = [user.uid, selectedPartner.uid].sort();
+    const optimistic: ConversationMessage = {
+      id: optId,
+      conversationId: activeConversationId,
+      participantA,
+      participantB,
+      participants: [participantA, participantB],
+      senderId: user.uid,
+      senderName: currentUserInfo.displayName,
+      type: params.type,
+      content: params.content,
+      mediaUrl: params.mediaUrl,
+      attachmentName: params.attachmentName,
+      sharedMovie: params.sharedMovie
+        ? {
+            movieId: params.sharedMovie.id,
+            title: params.sharedMovie.title,
+            genre: params.sharedMovie.genre,
+            year: params.sharedMovie.year,
+            quality: params.sharedMovie.quality,
+            posterUrl: params.sharedMovie.posterUrl,
+          }
+        : undefined,
+      timestampMs: Date.now(),
+      seen: false,
+      reactions: {},
+      updatedAtMs: Date.now(),
+      optimistic: true,
+    };
+
+    setOptimisticMsgs((prev) => [...prev, optimistic]);
+    setSending(true);
+
+    try {
+      await sendConversationMessage({
+        sender: currentUserInfo,
+        recipient: selectedPartner,
+        type: params.type,
+        content: params.content,
+        mediaUrl: params.mediaUrl,
+        attachmentName: params.attachmentName,
+        sharedMovie: optimistic.sharedMovie,
+      });
+    } catch (err) {
+      setOptimisticMsgs((prev) => prev.filter((m) => m.id !== optId));
+      onNotify(err instanceof Error ? err.message : 'Message failed to send.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSubmitChatText = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const clean = composerText.trim();
+    if (!clean) return;
+    setComposerText('');
+    setEmojiPickerOpen(false);
+    const msgType = isEmojiOnly(clean) ? 'emoji' : 'text';
+    await sendMessageWithOptimism({ type: msgType, content: clean });
+  };
+
+  const handleQuickThumbsUp = async () => {
+    await sendMessageWithOptimism({ type: 'emoji', content: '👍' });
+  };
+
+  const handleMediaFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeConversationId || !selectedPartner) return;
+    setAttachMenuOpen(false);
+    setUploadingMediaPct(0);
+    try {
+      const uploaded = await uploadMessengerMedia({
+        folder: 'chatMedia',
+        ownerUid: user.uid,
+        conversationId: activeConversationId,
+        file,
+        onProgress: (pct) => setUploadingMediaPct(pct),
+      });
+      await sendMessageWithOptimism({
+        type: uploaded.mediaType,
+        content: '',
+        mediaUrl: uploaded.url,
+        attachmentName: file.name,
+      });
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not upload attachment.');
+    } finally {
+      setUploadingMediaPct(null);
+    }
+  };
+
+  const handleLongPressStart = (messageId: string) => {
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = window.setTimeout(() => {
+      setReactionTargetId(messageId);
+    }, 420);
+  };
+
+  const handleLongPressCancel = () => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  const latestSeenSentId = useMemo(() => {
+    for (let i = renderedMessages.length - 1; i >= 0; i--) {
+      const m = renderedMessages[i];
+      if (m.senderId === user.uid && !m.optimistic) {
+        return m.seen ? m.id : null;
+      }
+    }
+    return null;
+  }, [renderedMessages, user.uid]);
+
+  return (
+    <section
+      aria-label="Messages"
+      className="mx-auto w-full max-w-[440px] min-h-[calc(100dvh-124px)] sm:my-4 sm:h-[calc(100dvh-110px)] sm:rounded-3xl sm:border sm:border-[#27272A] bg-[#09090B] shadow-2xl overflow-hidden flex flex-col relative"
+    >
+      {/* ================================================================
+          CHAT SCREEN (WHEN A CONVERSATION IS OPEN)
+      ================================================================ */}
+      {selectedPartner ? (
+        <div className="flex h-full flex-col flex-1 min-h-0">
+          {/* Chat Header */}
+          <div className="flex items-center justify-between gap-2 border-b border-[#27272A] bg-[#09090B] px-2.5 py-2.5 shrink-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectPartner(null);
+                  setReactionTargetId(null);
+                }}
+                aria-label="Back to messages"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenProfile(selectedPartner.uid)}
+                className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+              >
+                <div className="relative shrink-0">
+                  <UserAvatar
+                    name={partnerPresence?.name || selectedPartner.displayName}
+                    avatarUrl={partnerPresence?.avatar || selectedPartner.avatarUrl}
+                    size="md"
+                  />
+                  {partnerIsOnline && (
+                    <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#09090B] bg-emerald-500" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-display text-sm font-bold text-[#FAFAFA] truncate">
+                    {partnerPresence?.name || selectedPartner.displayName}
+                  </h2>
+                  <p className={`text-[11px] truncate ${partnerIsOnline ? 'text-emerald-400 font-medium' : 'text-[#A1A1AA]'}`}>
+                    {!partnerIsAcceptedFriend
+                      ? 'Add as friend to message'
+                      : partnerIsOnline
+                        ? 'Active now'
+                        : partnerPresence?.showActive
+                          ? formatActiveAgo(partnerPresence.lastSeenMs)
+                          : 'Messenger'}
+                  </p>
+                </div>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCallModalMode('audio')}
+                aria-label="Audio call"
+                title="Voice Call"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer"
+              >
+                <Phone className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setCallModalMode('video')}
+                aria-label="Video call"
+                title="Video Call & Watch Party"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer"
+              >
+                <Video className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Messages List */}
+          <div
+            onClick={() => setReactionTargetId(null)}
+            className="flex-1 overflow-y-auto px-3 py-3 space-y-2 bg-[#09090B]"
+          >
+            {!partnerIsAcceptedFriend ? (
+              <div className="py-16 text-center space-y-3 px-4">
+                <Users className="mx-auto h-8 w-8 text-[#0084FF]" />
+                <p className="text-sm font-bold text-[#FAFAFA]">Friends-Only Messaging</p>
+                <p className="text-xs text-[#A1A1AA]">
+                  Only accepted friends can message each other on Temple Messenger.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectPartner(null);
+                    setTab('friends');
+                  }}
+                  className="min-h-[44px] rounded-xl bg-[#0084FF] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                >
+                  Open Friends
+                </button>
+              </div>
+            ) : loadingMessages ? (
+              <div className="space-y-3 py-4 animate-pulse">
+                <div className="h-10 w-2/3 rounded-2xl bg-[#18181B]" />
+                <div className="ml-auto h-10 w-1/2 rounded-2xl bg-[#0084FF]/25" />
+                <div className="h-14 w-3/4 rounded-2xl bg-[#18181B]" />
+              </div>
+            ) : renderedMessages.length === 0 ? (
+              <div className="py-12 text-center space-y-2.5">
+                <UserAvatar
+                  name={partnerPresence?.name || selectedPartner.displayName}
+                  avatarUrl={partnerPresence?.avatar || selectedPartner.avatarUrl}
+                  size="xl"
+                  className="mx-auto"
+                />
+                <p className="font-display text-sm font-bold text-[#FAFAFA]">
+                  {partnerPresence?.name || selectedPartner.displayName}
+                </p>
+                <p className="text-xs text-[#71717A] max-w-[230px] mx-auto">
+                  Say hello, send a 👍, or share a movie or photo together.
+                </p>
+              </div>
+            ) : (
+              renderedMessages.map((msg, idx) => {
+                const isMine = msg.senderId === user.uid;
+                const prev = idx > 0 ? renderedMessages[idx - 1] : null;
+                const showDivider =
+                  !prev || msg.timestampMs - prev.timestampMs > 15 * 60 * 1000;
+                const reactionValues = Object.values(msg.reactions);
+                const bigEmoji = msg.type === 'emoji' && isEmojiOnly(msg.content);
+
+                return (
+                  <div key={msg.id} className="space-y-1.5">
+                    {showDivider && (
+                      <div className="py-2 text-center">
+                        <span className="text-[11px] font-medium text-[#71717A]">
+                          {formatMessageDivider(msg.timestampMs)}
+                        </span>
+                      </div>
+                    )}
+
+                    <div
+                      className={`group flex items-end gap-1.5 ${
+                        isMine ? 'justify-end' : 'justify-start'
+                      }`}
+                    >
+                      {!isMine && (
+                        <UserAvatar
+                          name={selectedPartner.displayName}
+                          avatarUrl={selectedPartner.avatarUrl}
+                          size="xs"
+                          className="mb-1 shrink-0"
+                        />
+                      )}
+
+                      <div
+                        className={`relative max-w-[78%] ${isMine ? 'items-end' : 'items-start'} flex flex-col`}
+                        onTouchStart={() => handleLongPressStart(msg.id)}
+                        onTouchEnd={handleLongPressCancel}
+                        onTouchMove={handleLongPressCancel}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setReactionTargetId(msg.id);
+                        }}
+                      >
+                        {/* Emoji Reaction Popover */}
+                        {reactionTargetId === msg.id && !msg.optimistic && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className={`absolute -top-11 z-30 flex items-center gap-1 rounded-full border border-[#27272A] bg-[#18181B] px-2 py-1 shadow-xl ${
+                              isMine ? 'right-0' : 'left-0'
+                            }`}
+                          >
+                            {CHAT_REACTION_EMOJIS.map((emoji) => (
+                              <button
+                                key={emoji}
+                                type="button"
+                                onClick={() => {
+                                  setReactionTargetId(null);
+                                  if (activeConversationId) {
+                                    void toggleConversationReaction({
+                                      conversationId: activeConversationId,
+                                      message: msg,
+                                      myUid: user.uid,
+                                      emoji,
+                                    });
+                                  }
+                                }}
+                                className="h-7 w-7 flex items-center justify-center rounded-full text-base hover:scale-125 hover:bg-[#27272A] transition-transform cursor-pointer"
+                              >
+                                {emoji}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Bubble Content */}
+                        <div
+                          className={`${
+                            bigEmoji
+                              ? 'px-1 py-0.5 text-4xl leading-none bg-transparent'
+                              : isMine
+                                ? 'rounded-2xl rounded-br-md bg-[#0084FF] text-white px-3.5 py-2'
+                                : 'rounded-2xl rounded-bl-md bg-[#E4E6EB] text-[#09090B] px-3.5 py-2'
+                          } ${msg.optimistic ? 'opacity-75' : ''} space-y-2 shadow-xs`}
+                        >
+                          {/* Quoted Status Reply */}
+                          {msg.statusReplyRef && (
+                            <div
+                              className={`rounded-xl px-2.5 py-1.5 text-[11px] ${
+                                isMine
+                                  ? 'bg-black/20 text-white/90'
+                                  : 'bg-black/10 text-zinc-800'
+                              }`}
+                            >
+                              <p className="font-bold opacity-80">
+                                Replied to status
+                              </p>
+                              <p className="truncate">{msg.statusReplyRef.previewText}</p>
+                            </div>
+                          )}
+
+                          {/* Image Attachment */}
+                          {msg.type === 'image' && msg.mediaUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxImageUrl(msg.mediaUrl || null)}
+                              className="block overflow-hidden rounded-xl cursor-pointer"
+                            >
+                              <img
+                                src={msg.mediaUrl}
+                                alt={msg.attachmentName || 'Attachment'}
+                                className="max-h-60 w-auto rounded-xl object-cover"
+                              />
+                            </button>
+                          )}
+
+                          {/* Video Attachment */}
+                          {msg.type === 'video' && msg.mediaUrl && (
+                            <video
+                              src={msg.mediaUrl}
+                              controls
+                              playsInline
+                              className="max-h-60 w-full rounded-xl bg-black"
+                            />
+                          )}
+
+                          {/* Shared Movie Card */}
+                          {msg.type === 'movie' && msg.sharedMovie && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenMovieById(msg.sharedMovie!.movieId)}
+                              className={`flex w-full items-center gap-2.5 rounded-xl p-2 text-left cursor-pointer ${
+                                isMine ? 'bg-black/20' : 'bg-white/75'
+                              }`}
+                            >
+                              <img
+                                src={msg.sharedMovie.posterUrl}
+                                alt={msg.sharedMovie.title}
+                                className="h-12 w-9 rounded object-cover shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold truncate">
+                                  {msg.sharedMovie.title}
+                                </p>
+                                <p className="text-[10px] opacity-80">
+                                  {msg.sharedMovie.genre} · {msg.sharedMovie.year}
+                                </p>
+                              </div>
+                            </button>
+                          )}
+
+                          {/* Shared Reel Card */}
+                          {msg.type === 'reel' && msg.sharedReel && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenReelId(msg.sharedReel!.reelId)}
+                              className={`flex w-full items-center gap-2 rounded-xl p-2 text-left cursor-pointer ${
+                                isMine ? 'bg-black/20' : 'bg-white/75'
+                              }`}
+                            >
+                              <Clapperboard className="h-4 w-4 shrink-0" />
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold truncate">
+                                  Reel by {msg.sharedReel.authorName}
+                                </p>
+                                {msg.sharedReel.caption && (
+                                  <p className="text-[10px] opacity-80 truncate">
+                                    {msg.sharedReel.caption}
+                                  </p>
+                                )}
+                              </div>
+                            </button>
+                          )}
+
+                          {/* Text */}
+                          {msg.content && (
+                            <p className={bigEmoji ? 'text-4xl' : 'text-[13.5px] leading-snug break-words whitespace-pre-wrap'}>
+                              {msg.content}
+                            </p>
+                          )}
+                        </div>
+
+                        {/* Reactions Pill */}
+                        {reactionValues.length > 0 && (
+                          <div
+                            className={`-mt-2 z-10 inline-flex items-center gap-0.5 rounded-full border border-[#27272A] bg-[#18181B] px-1.5 py-0.5 text-xs shadow ${
+                              isMine ? 'self-end mr-1' : 'self-start ml-1'
+                            }`}
+                          >
+                            {reactionValues.map((e, rIdx) => (
+                              <span key={`${msg.id}_r_${rIdx}`}>{e}</span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Desktop quick-react hover button */}
+                      {!msg.optimistic && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setReactionTargetId((prev) => (prev === msg.id ? null : msg.id));
+                          }}
+                          aria-label="React to message"
+                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 h-7 w-7 inline-flex items-center justify-center rounded-full text-[#71717A] hover:bg-[#18181B] hover:text-[#FAFAFA] transition-opacity cursor-pointer"
+                        >
+                          <Smile className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {isMine && latestSeenSentId === msg.id && (
+                      <p className="text-right text-[10px] font-medium text-[#A1A1AA] pr-1">
+                        Seen
+                      </p>
+                    )}
+                  </div>
+                );
+              })
+            )}
+
+            {/* Typing Indicator */}
+            {partnerTyping && (
+              <div className="flex items-end gap-1.5">
+                <UserAvatar
+                  name={selectedPartner.displayName}
+                  avatarUrl={selectedPartner.avatarUrl}
+                  size="xs"
+                />
+                <div className="rounded-2xl rounded-bl-md bg-[#E4E6EB] px-3.5 py-2.5 text-xs font-medium text-[#52525B] flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-zinc-500 animate-bounce" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-zinc-500 animate-bounce [animation-delay:120ms]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-zinc-500 animate-bounce [animation-delay:240ms]" />
+                  <span className="ml-1 text-[11px]">typing...</span>
+                </div>
+              </div>
+            )}
+
+            <div ref={messagesEndRef} />
+          </div>
+
+          {/* Attachment upload progress */}
+          {uploadingMediaPct !== null && (
+            <div className="border-t border-[#27272A] bg-[#111114] px-3 py-2 space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-[#A1A1AA]">
+                <span>Uploading attachment...</span>
+                <span className="font-mono">{uploadingMediaPct}%</span>
+              </div>
+              <div className="h-1 w-full rounded-full bg-[#27272A] overflow-hidden">
+                <div
+                  className="h-full bg-[#0084FF] transition-all"
+                  style={{ width: `${uploadingMediaPct}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Emoji Picker Tray */}
+          {emojiPickerOpen && (
+            <div className="border-t border-[#27272A] bg-[#111114] px-3 py-2 flex items-center justify-between gap-1 overflow-x-auto">
+              {COMPOSER_EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => handleTypingChange(`${composerText}${emoji}`)}
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full text-xl hover:bg-[#18181B] cursor-pointer"
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* "+" Attachment Drawer */}
+          {attachMenuOpen && (
+            <div className="border-t border-[#27272A] bg-[#111114] px-3 py-2.5 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => mediaInputRef.current?.click()}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#27272A] bg-[#09090B] text-xs font-semibold text-[#FAFAFA] hover:border-[#0084FF] cursor-pointer"
+              >
+                <ImagePlus className="h-4 w-4 text-[#0084FF]" />
+                <span>Photo / Video</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAttachMenuOpen(false);
+                  setMoviePickerOpen(true);
+                }}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#27272A] bg-[#09090B] text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
+              >
+                <Film className="h-4 w-4 text-[#E5A93B]" />
+                <span>Share Movie</span>
+              </button>
+            </div>
+          )}
+
+          <input
+            ref={mediaInputRef}
+            type="file"
+            accept="image/*,video/*"
+            onChange={(e) => void handleMediaFileSelected(e)}
+            className="hidden"
+          />
+
+          {/* Bottom Composer */}
+          {partnerIsAcceptedFriend && (
+            <form
+              onSubmit={(e) => void handleSubmitChatText(e)}
+              className="flex items-center gap-1.5 border-t border-[#27272A] bg-[#09090B] px-2.5 py-2 shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setAttachMenuOpen((v) => !v);
+                  setEmojiPickerOpen(false);
+                }}
+                aria-label="Attachments"
+                className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full bg-[#0084FF] text-white hover:bg-[#0073E6] cursor-pointer shrink-0"
+              >
+                <Plus className={`h-5 w-5 transition-transform ${attachMenuOpen ? 'rotate-45' : ''}`} />
+              </button>
+
+              <div className="relative flex-1 flex items-center">
+                <input
+                  type="text"
+                  maxLength={2000}
+                  value={composerText}
+                  onChange={(e) => handleTypingChange(e.target.value)}
+                  placeholder="Message"
+                  className="w-full min-h-[42px] rounded-full border border-[#27272A] bg-[#18181B] pl-4 pr-10 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmojiPickerOpen((v) => !v);
+                    setAttachMenuOpen(false);
+                  }}
+                  aria-label="Emoji"
+                  className="absolute right-1.5 h-8 w-8 inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#27272A]/60 cursor-pointer"
+                >
+                  <Smile className="h-5 w-5" />
+                </button>
+              </div>
+
+              {composerText.trim().length > 0 ? (
+                <button
+                  type="submit"
+                  disabled={sending}
+                  aria-label="Send message"
+                  className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer shrink-0"
+                >
+                  {sending ? (
+                    <Loader2 className="h-5 w-5 animate-spin" />
+                  ) : (
+                    <Send className="h-5 w-5 fill-current" />
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleQuickThumbsUp()}
+                  aria-label="Send thumbs up"
+                  className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer shrink-0"
+                >
+                  <ThumbsUp className="h-5 w-5 fill-current" />
+                </button>
+              )}
+            </form>
+          )}
+        </div>
+      ) : (
+        /* ================================================================
+           MESSAGES INBOX SCREEN + FRIENDS TAB
+        ================================================================ */
+        <div className="flex h-full flex-col flex-1 min-h-0">
+          {/* Top Bar */}
+          <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-[#27272A] bg-[#09090B] shrink-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                onClick={tab === 'friends' ? () => setTab('inbox') : onBack}
+                aria-label="Back"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#FAFAFA] hover:bg-[#18181B] cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+              <h1 className="font-display text-xl font-extrabold tracking-tight text-[#FAFAFA] truncate">
+                {tab === 'friends' ? 'Friends' : 'Messages'}
+              </h1>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setTab((t) => (t === 'friends' ? 'inbox' : 'friends'))}
+                aria-label="Friends"
+                title="Friends & Requests"
+                className={`relative min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+                  tab === 'friends'
+                    ? 'bg-[#0084FF] text-white'
+                    : 'bg-[#18181B] text-[#FAFAFA] hover:bg-[#27272A]'
+                }`}
+              >
+                <Users className="h-4.5 w-4.5" />
+                {pendingRequestsCount > 0 && tab !== 'friends' && (
+                  <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+                    {pendingRequestsCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                aria-label="Messages settings"
+                className="relative min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full bg-[#18181B] text-[#FAFAFA] hover:bg-[#27272A] cursor-pointer"
+              >
+                <Settings className="h-4.5 w-4.5" />
+                {gearBadgeCount > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+                    {gearBadgeCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      window.setTimeout(() => searchInputRef.current?.focus(), 40);
+                    } else {
+                      setSearchQuery('');
+                    }
+                    return next;
+                  });
+                }}
+                aria-label="Search messages and friends"
+                className={`min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+                  searchOpen
+                    ? 'bg-[#0084FF] text-white'
+                    : 'bg-[#18181B] text-[#FAFAFA] hover:bg-[#27272A]'
+                }`}
+              >
+                <Search className="h-4.5 w-4.5" />
+              </button>
+            </div>
+          </div>
+
+          {tab === 'friends' ? (
+            <FriendsPanel
+              currentUser={currentUserInfo}
+              friendships={friendships}
+              friendPresenceMap={friendPresenceMap}
+              blockedUids={blockedUids}
+              onStartChat={(friend) => {
+                onSelectPartner(friend);
+                setTab('inbox');
+              }}
+              onOpenProfile={onOpenProfile}
+              onNotify={onNotify}
+            />
+          ) : (
+            <div className="flex-1 overflow-y-auto flex flex-col">
+              {/* Dismissible Chat Notifications Banner */}
+              {!notificationsEnabled && !bannerDismissed && (
+                <div className="mx-3 mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#27272A] bg-[#141418] px-3 py-2.5 text-xs">
+                  <p className="text-[#D4D4D8]">
+                    Chat notifications are off.{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onToggleNotifications(true);
+                        if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'default') {
+                          void window.Notification.requestPermission().catch(() => {});
+                        }
+                        onNotify('Chat notifications turned on!');
+                      }}
+                      className="font-bold text-[#0084FF] hover:underline cursor-pointer"
+                    >
+                      Turn on
+                    </button>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setBannerDismissed(true)}
+                    aria-label="Dismiss banner"
+                    className="h-7 w-7 inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:bg-[#27272A] hover:text-white cursor-pointer shrink-0"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Search Input (when opened) */}
+              {searchOpen && (
+                <div className="px-3 pt-2.5">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#71717A]" />
+                    <input
+                      ref={searchInputRef}
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search conversations and friends..."
+                      className="w-full rounded-full border border-[#27272A] bg-[#141418] py-2 pl-10 pr-4 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Horizontal Scrolling Avatars Row: Your Note + Add Status + Friends & Pages */}
+              <div className="flex items-start gap-3 overflow-x-auto px-3.5 pt-5 pb-3 border-b border-[#27272A]/60 shrink-0">
+                {/* Item 1: Your Note */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNoteDraft(myMessengerUser?.note || '');
+                    setNoteModalOpen(true);
+                  }}
+                  className="relative flex flex-col items-center gap-1.5 w-[68px] shrink-0 cursor-pointer group pt-2"
+                >
+                  <div className="absolute -top-1 left-1/2 -translate-x-1/2 z-10 max-w-[74px] rounded-2xl border border-[#27272A] bg-[#1C1C21] px-2 py-0.5 text-[10px] font-medium text-[#E4E4E7] shadow-md truncate">
+                    {myMessengerUser?.note?.trim() ? myMessengerUser.note : 'Share a note…'}
+                  </div>
+                  <div
+                    className={`rounded-full p-0.5 ${
+                      statusGroupIndexByUid.has(user.uid) ? 'ring-2 ring-[#0084FF]' : ''
+                    }`}
+                  >
+                    <UserAvatar
+                      name={currentUserInfo.displayName}
+                      avatarUrl={currentUserInfo.avatarUrl}
+                      size="lg"
+                    />
+                  </div>
+                  <span className="text-[11px] font-medium text-[#A1A1AA] group-hover:text-[#FAFAFA] truncate w-full text-center">
+                    Your note
+                  </span>
+                </button>
+
+                {/* Item 2: + Add Status */}
+                <button
+                  type="button"
+                  onClick={() => setStatusCreatorOpen(true)}
+                  className="flex flex-col items-center gap-1.5 w-[68px] shrink-0 cursor-pointer group pt-2"
+                >
+                  <div className="h-14 w-14 rounded-full border-2 border-dashed border-[#0084FF] bg-[#0084FF]/10 flex items-center justify-center text-[#0084FF] group-hover:bg-[#0084FF]/20 transition-colors">
+                    <Plus className="h-6 w-6" />
+                  </div>
+                  <span className="text-[11px] font-medium text-[#FAFAFA] truncate w-full text-center">
+                    Add status
+                  </span>
+                </button>
+
+                {/* Own Status Viewer Circle if user has active statuses */}
+                {statusGroupIndexByUid.has(user.uid) && (
+                  <button
+                    type="button"
+                    onClick={() => setStatusViewerGroupIdx(statusGroupIndexByUid.get(user.uid) ?? 0)}
+                    className="flex flex-col items-center gap-1.5 w-[68px] shrink-0 cursor-pointer pt-2"
+                  >
+                    <div className="rounded-full p-0.5 ring-2 ring-[#0084FF]">
+                      <UserAvatar
+                        name={currentUserInfo.displayName}
+                        avatarUrl={currentUserInfo.avatarUrl}
+                        size="lg"
+                      />
+                    </div>
+                    <span className="text-[11px] font-semibold text-[#60A5FA] truncate w-full text-center">
+                      Your status
+                    </span>
+                  </button>
+                )}
+
+                {/* Accepted Friends Avatars (Blue Ring for Status, Green Dot for Online) */}
+                {acceptedFriends.map((friend) => {
+                  const statusIdx = statusGroupIndexByUid.get(friend.uid);
+                  const hasStatus = statusIdx !== undefined;
+                  return (
+                    <button
+                      key={friend.uid}
+                      type="button"
+                      onClick={() => {
+                        if (hasStatus) {
+                          setStatusViewerGroupIdx(statusIdx!);
+                        } else {
+                          onSelectPartner({
+                            uid: friend.uid,
+                            displayName: friend.name,
+                            avatarUrl: friend.avatar,
+                          });
+                        }
+                      }}
+                      className="relative flex flex-col items-center gap-1.5 w-[68px] shrink-0 cursor-pointer group pt-2"
+                    >
+                      {friend.note && (
+                        <div className="absolute -top-1 left-1/2 -translate-x-1/2 z-10 max-w-[72px] rounded-2xl border border-[#27272A] bg-[#1C1C21] px-2 py-0.5 text-[10px] text-[#E4E4E7] shadow truncate">
+                          {friend.note}
+                        </div>
+                      )}
+                      <div className="relative">
+                        <div
+                          className={`rounded-full p-0.5 ${
+                            hasStatus ? 'ring-2 ring-[#0084FF]' : ''
+                          }`}
+                        >
+                          <UserAvatar name={friend.name} avatarUrl={friend.avatar} size="lg" />
+                        </div>
+                        {friend.isOnline && (
+                          <span className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full border-2 border-[#09090B] bg-emerald-500" />
+                        )}
+                      </div>
+                      <span className="text-[11px] font-medium text-[#FAFAFA] truncate w-full text-center">
+                        {friend.name.split(' ')[0]}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {/* Official Temple Cinema Page Quick Avatar */}
+                <button
+                  type="button"
+                  onClick={onOpenReels}
+                  className="flex flex-col items-center gap-1.5 w-[68px] shrink-0 cursor-pointer pt-2"
+                >
+                  <div className="relative h-14 w-14 rounded-full border border-[#E5A93B]/60 bg-[#E5A93B]/15 flex items-center justify-center text-[#E5A93B]">
+                    <Sparkles className="h-6 w-6" />
+                    <span className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full border-2 border-[#09090B] bg-emerald-500" />
+                  </div>
+                  <span className="text-[11px] font-medium text-[#A1A1AA] truncate w-full text-center">
+                    Temple Reels
+                  </span>
+                </button>
+              </div>
+
+              {/* Conversation Rows */}
+              <div className="flex-1 divide-y divide-[#27272A]/40 pb-20">
+                {visibleConversations.length === 0 && matchingFriendsNotInList.length === 0 ? (
+                  <div className="px-6 py-12 text-center space-y-3">
+                    <div className="mx-auto h-12 w-12 rounded-full bg-[#0084FF]/15 flex items-center justify-center text-[#0084FF]">
+                      <MessageCircle className="h-6 w-6" />
+                    </div>
+                    <p className="text-sm font-bold text-[#FAFAFA]">
+                      {acceptedFriends.length === 0
+                        ? 'Add friends to start chatting'
+                        : 'No conversations yet'}
+                    </p>
+                    <p className="text-xs text-[#71717A] max-w-[260px] mx-auto">
+                      {acceptedFriends.length === 0
+                        ? 'Only accepted friends can message each other and view statuses.'
+                        : 'Tap the blue + button below to message one of your friends.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        acceptedFriends.length === 0
+                          ? setTab('friends')
+                          : setNewChatPickerOpen(true)
+                      }
+                      className="min-h-[42px] rounded-xl bg-[#0084FF] px-4 py-2 text-xs font-bold text-white hover:bg-[#0073E6] cursor-pointer"
+                    >
+                      {acceptedFriends.length === 0 ? 'Find Friends' : 'Start a Chat'}
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {visibleConversations.map((row) => {
+                      const isUnread = row.unread > 0;
+                      return (
+                        <button
+                          key={row.conversation.id}
+                          type="button"
+                          onClick={() =>
+                            onSelectPartner({
+                              uid: row.partnerUid,
+                              displayName: row.partnerName,
+                              avatarUrl: row.partnerAvatar,
+                            })
+                          }
+                          className="flex w-full items-center gap-3 px-3.5 py-3 text-left hover:bg-[#111114] transition-colors cursor-pointer"
+                        >
+                          <div className="relative shrink-0">
+                            <UserAvatar
+                              name={row.partnerName}
+                              avatarUrl={row.partnerAvatar}
+                              size="lg"
+                            />
+                            {row.isOnline && (
+                              <span className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full border-2 border-[#09090B] bg-emerald-500" />
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <p
+                                className={`text-sm truncate ${
+                                  isUnread
+                                    ? 'font-extrabold text-[#FAFAFA]'
+                                    : 'font-semibold text-[#E4E4E7]'
+                                }`}
+                              >
+                                {row.partnerName}
+                              </p>
+                              <span className="text-[11px] text-[#71717A] shrink-0">
+                                {formatTime(new Date(row.conversation.lastMessage.timestampMs).toISOString())}
+                              </span>
+                            </div>
+                            <p
+                              className={`mt-0.5 text-xs truncate ${
+                                isUnread
+                                  ? 'font-bold text-[#FAFAFA]'
+                                  : 'text-[#A1A1AA]'
+                              }`}
+                            >
+                              {row.preview}
+                            </p>
+                          </div>
+
+                          <div className="shrink-0 flex items-center pl-1">
+                            {isUnread ? (
+                              <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-500 px-1.5 text-[11px] font-bold text-white">
+                                {row.unread > 99 ? '99+' : row.unread}
+                              </span>
+                            ) : row.isMine && row.seen ? (
+                              <CheckCircle2
+                                className="h-4 w-4 text-[#0084FF]"
+                                aria-label="Seen"
+                              />
+                            ) : null}
+                          </div>
+                        </button>
+                      );
+                    })}
+
+                    {/* Matching accepted friends from search that don't have a thread yet */}
+                    {matchingFriendsNotInList.map((friend) => (
+                      <button
+                        key={`search_friend_${friend.uid}`}
+                        type="button"
+                        onClick={() =>
+                          onSelectPartner({
+                            uid: friend.uid,
+                            displayName: friend.name,
+                            avatarUrl: friend.avatar,
+                          })
+                        }
+                        className="flex w-full items-center gap-3 px-3.5 py-3 text-left hover:bg-[#111114] transition-colors cursor-pointer"
+                      >
+                        <div className="relative shrink-0">
+                          <UserAvatar name={friend.name} avatarUrl={friend.avatar} size="lg" />
+                          {friend.isOnline && (
+                            <span className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full border-2 border-[#09090B] bg-emerald-500" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-[#FAFAFA] truncate">
+                            {friend.name}
+                          </p>
+                          <p className="text-xs text-[#0084FF]">Tap to start chatting</p>
+                        </div>
+                      </button>
+                    ))}
+                  </>
+                )}
+              </div>
+
+              {/* Floating Blue "+" Button to Start New Chat */}
+              <button
+                type="button"
+                onClick={() => setNewChatPickerOpen(true)}
+                aria-label="New message"
+                title="Start a new chat"
+                className="fixed bottom-20 lg:bottom-8 right-5 sm:absolute sm:bottom-5 sm:right-5 z-30 h-14 w-14 rounded-full bg-[#0084FF] text-white shadow-xl hover:bg-[#0073E6] active:scale-95 transition-all flex items-center justify-center cursor-pointer"
+              >
+                <Plus className="h-6 w-6" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================
+          MODALS & OVERLAYS
+      ================================================================ */}
+
+      {/* Note Editor Modal */}
+      {noteModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Share a note"
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          onClick={() => setNoteModalOpen(false)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => void handleSaveNote(e)}
+            className="w-full max-w-xs rounded-2xl border border-[#27272A] bg-[#111114] p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-sm font-bold text-[#FAFAFA]">Your Note</h2>
+              <button
+                type="button"
+                onClick={() => setNoteModalOpen(false)}
+                className="h-8 w-8 inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:bg-[#18181B] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input
+              type="text"
+              maxLength={80}
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              placeholder="Share a quick thought or movie mood..."
+              autoFocus
+              className="w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3.5 py-2.5 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+            />
+            <div className="flex items-center justify-between text-[11px] text-[#71717A]">
+              <span>Visible to friends above your avatar</span>
+              <span className="font-mono">{noteDraft.length}/80</span>
+            </div>
+            <div className="flex gap-2">
+              {myMessengerUser?.note && (
+                <button
+                  type="button"
+                  disabled={savingNote}
+                  onClick={() => {
+                    setNoteDraft('');
+                    void updateMyNote({
+                      uid: user.uid,
+                      name: currentUserInfo.displayName,
+                      avatar: currentUserInfo.avatarUrl,
+                      note: '',
+                    }).then(() => {
+                      setNoteModalOpen(false);
+                      onNotify('Note cleared.');
+                    });
+                  }}
+                  className="min-h-[42px] rounded-xl border border-[#27272A] px-3 text-xs font-semibold text-[#A1A1AA] hover:text-red-400 cursor-pointer"
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={savingNote}
+                className="min-h-[42px] flex-1 rounded-xl bg-[#0084FF] text-xs font-bold text-white hover:bg-[#0073E6] disabled:opacity-50 cursor-pointer"
+              >
+                {savingNote ? 'Saving...' : 'Share Note'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* New Chat Friend Picker Modal */}
+      {newChatPickerOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="New Message"
+          className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/80 p-0 sm:p-4 backdrop-blur-sm"
+          onClick={() => setNewChatPickerOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[440px] max-h-[80dvh] rounded-t-3xl sm:rounded-2xl border border-[#27272A] bg-[#111114] p-4 flex flex-col space-y-3"
+          >
+            <div className="flex items-center justify-between border-b border-[#27272A] pb-2.5">
+              <h2 className="font-display text-sm font-bold text-[#FAFAFA]">New Message</h2>
+              <button
+                type="button"
+                onClick={() => setNewChatPickerOpen(false)}
+                className="h-9 w-9 inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:bg-[#18181B] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto space-y-1.5">
+              {acceptedFriends.length === 0 ? (
+                <div className="py-8 text-center space-y-3">
+                  <p className="text-xs text-[#A1A1AA]">
+                    Add and accept a friend first to start chatting.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewChatPickerOpen(false);
+                      setTab('friends');
+                    }}
+                    className="min-h-[42px] rounded-xl bg-[#0084FF] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                  >
+                    Find &amp; Add Friends
+                  </button>
+                </div>
+              ) : (
+                acceptedFriends.map((friend) => (
+                  <button
+                    key={friend.uid}
+                    type="button"
+                    onClick={() => {
+                      setNewChatPickerOpen(false);
+                      onSelectPartner({
+                        uid: friend.uid,
+                        displayName: friend.name,
+                        avatarUrl: friend.avatar,
+                      });
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-[#18181B] cursor-pointer"
+                  >
+                    <div className="relative shrink-0">
+                      <UserAvatar name={friend.name} avatarUrl={friend.avatar} size="md" />
+                      {friend.isOnline && (
+                        <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#111114] bg-emerald-500" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-[#FAFAFA] truncate">{friend.name}</p>
+                      <p className="text-[11px] text-[#71717A]">
+                        {friend.isOnline
+                          ? 'Active now'
+                          : friend.showActive
+                            ? formatActiveAgo(friend.lastSeenMs)
+                            : 'Friend'}
+                      </p>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Share Movie Attachment Modal */}
+      {moviePickerOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Share a movie"
+          className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/80 p-0 sm:p-4 backdrop-blur-sm"
+          onClick={() => setMoviePickerOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[440px] max-h-[75dvh] rounded-t-3xl sm:rounded-2xl border border-[#27272A] bg-[#111114] p-4 flex flex-col space-y-3"
+          >
+            <div className="flex items-center justify-between border-b border-[#27272A] pb-2.5">
+              <h2 className="font-display text-sm font-bold text-[#FAFAFA]">Share a Movie</h2>
+              <button
+                type="button"
+                onClick={() => setMoviePickerOpen(false)}
+                className="h-9 w-9 inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:bg-[#18181B] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input
+              type="search"
+              value={movieQuery}
+              onChange={(e) => setMovieQuery(e.target.value)}
+              placeholder="Search movies..."
+              className="w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-[#FAFAFA] focus:border-[#0084FF] focus:outline-none"
+            />
+            <div className="flex-1 overflow-y-auto space-y-1.5">
+              {filteredCatalogMovies.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setMoviePickerOpen(false);
+                    void sendMessageWithOptimism({
+                      type: 'movie',
+                      content: `Check out "${m.title}"`,
+                      sharedMovie: m,
+                    });
+                  }}
+                  className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left hover:bg-[#18181B] cursor-pointer"
+                >
+                  <img
+                    src={m.posterUrl}
+                    alt={m.title}
+                    className="h-12 w-9 rounded object-cover shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-[#FAFAFA] truncate">{m.title}</p>
+                    <p className="text-[11px] text-[#71717A]">
+                      {m.genre} · {m.year}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Voice / Video Call Sheet */}
+      {callModalMode && selectedPartner && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Call options"
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+          onClick={() => setCallModalMode(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs rounded-2xl border border-[#27272A] bg-[#111114] p-5 text-center space-y-4 shadow-2xl"
+          >
+            <UserAvatar
+              name={selectedPartner.displayName}
+              avatarUrl={selectedPartner.avatarUrl}
+              size="xl"
+              className="mx-auto"
+            />
+            <div>
+              <h3 className="font-display text-base font-bold text-[#FAFAFA]">
+                {callModalMode === 'video' ? 'Video Watch Together' : 'Voice Check-In'}
+              </h3>
+              <p className="mt-1 text-xs text-[#A1A1AA]">
+                Invite {selectedPartner.displayName} into a live Temple Watch Party or send a ping in chat.
+              </p>
+            </div>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCallModalMode(null);
+                  onStartWatchParty();
+                }}
+                className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0084FF] text-xs font-bold text-white hover:bg-[#0073E6] cursor-pointer"
+              >
+                <Tv className="h-4 w-4" />
+                <span>Start Watch Party Room</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const label =
+                    callModalMode === 'video'
+                      ? '📹 Invited you to watch together — tap Watch Party to join!'
+                      : '📞 Pinged you for a quick voice catch-up!';
+                  setCallModalMode(null);
+                  void sendMessageWithOptimism({ type: 'text', content: label });
+                }}
+                className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#27272A] bg-[#09090B] text-xs font-semibold text-[#FAFAFA] hover:border-[#0084FF] cursor-pointer"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+                <span>Send Ping in Chat</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Image Attachment Lightbox */}
+      {lightboxImageUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Image preview"
+          onClick={() => setLightboxImageUrl(null)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/95 p-4"
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxImageUrl(null)}
+            aria-label="Close image preview"
+            className="absolute right-4 top-4 h-11 w-11 inline-flex items-center justify-center rounded-full bg-white/10 text-white cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={lightboxImageUrl}
+            alt="Full attachment"
+            className="max-h-[88dvh] max-w-full rounded-2xl object-contain"
+          />
+        </div>
+      )}
+
+      <StatusCreatorModal
+        isOpen={statusCreatorOpen}
+        user={currentUserInfo}
+        acceptedFriendUids={acceptedFriendUids}
+        onClose={() => setStatusCreatorOpen(false)}
+        onCreated={() => {}}
+        onNotify={onNotify}
+      />
+
+      {statusViewerGroupIdx !== null && statusGroups.length > 0 && (
+        <StatusViewerModal
+          groups={statusGroups}
+          initialGroupIndex={statusViewerGroupIdx}
+          currentUser={currentUserInfo}
+          onClose={() => setStatusViewerGroupIdx(null)}
+          onReplySent={(uid, displayName, avatarUrl) => {
+            setStatusViewerGroupIdx(null);
+            onSelectPartner({ uid, displayName, avatarUrl });
+          }}
+          onNotify={onNotify}
+        />
+      )}
+
+      <MessagesSettingsModal
+        isOpen={settingsOpen}
+        uid={user.uid}
+        showActive={myMessengerUser?.showActive !== false}
+        notificationsEnabled={notificationsEnabled}
+        pendingRequestsCount={pendingRequestsCount}
+        blockedUids={Array.from(blockedUids)}
+        onToggleNotifications={onToggleNotifications}
+        onOpenFriends={() => setTab('friends')}
+        onClose={() => setSettingsOpen(false)}
+        onNotify={onNotify}
+      />
+    </section>
+  );
+}

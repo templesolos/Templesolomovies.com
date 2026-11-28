@@ -30,5 +30,53 @@ service firebase.storage {
         && request.resource.contentType == 'video/mp4';
       allow delete: if request.auth != null && request.auth.uid == userId;
     }
+
+    // 24h Statuses photos & short videos (max 25 MB, owner write/delete, signed-in read)
+    match /statuses/{userId}/{fileName} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 25 * 1024 * 1024
+        && (request.resource.contentType.matches('image/.*') || request.resource.contentType.matches('video/.*'));
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // 1:1 Chat images & video attachments (max 25 MB, participant path scoped)
+    match /chatMedia/{conversationId}/{userId}/{fileName} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 25 * 1024 * 1024
+        && (request.resource.contentType.matches('image/.*') || request.resource.contentType.matches('video/.*'));
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Profile cover photos (max 5 MB image, owner write only)
+    match /covers/{userId}/{fileName} {
+      allow read: if true;
+      allow write: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Profile timeline post photos & videos (max 25 MB, owner write/delete, signed-in/public read)
+    match /posts/{userId}/{fileName} {
+      allow read: if true;
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 25 * 1024 * 1024
+        && (request.resource.contentType.matches('image/.*') || request.resource.contentType.matches('video/.*'));
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
   }
 }

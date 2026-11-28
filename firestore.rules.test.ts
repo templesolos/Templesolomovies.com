@@ -36,5 +36,10 @@ export const DIRTY_DOZEN_CASES = [
   { name: 'Cross-user block creation spoofing blockerUid', path: '/blocks/u2__u1', actor: 'u1', expected: 'PERMISSION_DENIED' },
   { name: 'Cross-user savedReels list on /users/u2/savedReels', path: '/users/u2/savedReels', actor: 'u1', expected: 'PERMISSION_DENIED' },
   { name: 'Bookmarking non-existent reelId rejected on savedReels create', path: '/users/u1/savedReels/missing_reel', actor: 'u1', expected: 'PERMISSION_DENIED' },
+  { name: 'Non-friend reading /users/u1 active status rejected', path: '/users/u1', actor: 'u3', expected: 'PERMISSION_DENIED' },
+  { name: 'Requester self-accepting /friendships/u1__u2 rejected', path: '/friendships/u1__u2', actor: 'u1', expected: 'PERMISSION_DENIED' },
+  { name: 'Unfriended user creating /conversations/u1__u3 rejected', path: '/conversations/u1__u3', actor: 'u1', expected: 'PERMISSION_DENIED' },
+  { name: 'Non-friend reading /statuses/s1 owned by u1 rejected', path: '/statuses/s1', actor: 'u3', expected: 'PERMISSION_DENIED' },
 ] as const;
+
 

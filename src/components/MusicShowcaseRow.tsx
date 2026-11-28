@@ -1,5 +1,18 @@
 import { memo, useMemo, useState, type FormEvent } from 'react';
-import { Disc3, Download, ExternalLink, Music2, Pause, Play, Search, Upload } from 'lucide-react';
+import {
+  CheckCircle2,
+  Clock,
+  Disc3,
+  Download,
+  ExternalLink,
+  Music2,
+  Pause,
+  Play,
+  Search,
+  Trash2,
+  Upload,
+  XCircle,
+} from 'lucide-react';
 import {
   buildBoomplaySearchUrl,
   buildSpotifySearchUrl,
@@ -7,10 +20,12 @@ import {
   MUSIC_GENRES,
 } from '../constants/musicGenres';
 import { useMusicPlayer } from '../contexts/MusicPlayerContext';
-import type { Movie } from '../types/cinema';
+import type { Movie, MusicSubmission } from '../types/cinema';
 
 interface MusicShowcaseRowProps {
   movies?: Movie[];
+  mySubmissions?: MusicSubmission[];
+  onWithdrawSubmission?: (submissionId: string) => void;
   onOpenMovie?: (movie: Movie) => void;
   onDownloadMovie?: (movie: Movie) => void;
   isAdmin?: boolean;
@@ -19,6 +34,8 @@ interface MusicShowcaseRowProps {
 
 export const MusicShowcaseRow = memo(function MusicShowcaseRow({
   movies = [],
+  mySubmissions = [],
+  onWithdrawSubmission,
   onOpenMovie,
   onDownloadMovie,
   isAdmin = false,
@@ -103,14 +120,14 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {isAdmin && onOpenUpload && (
+            {onOpenUpload && (
               <button
                 type="button"
                 onClick={onOpenUpload}
                 className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-[#E5A93B]/50 bg-[#E5A93B]/15 px-4 py-2 text-xs font-bold text-[#E5A93B] hover:bg-[#E5A93B]/25 cursor-pointer"
               >
                 <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Upload Music</span>
+                <span>{isAdmin ? 'Upload Music' : 'Upload Music (Approval)'}</span>
               </button>
             )}
 
@@ -236,6 +253,85 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow({
           </p>
         )}
 
+        {/* Uploader's Personal Music Approval Queue (Pending / Approved / Declined) */}
+        {mySubmissions.length > 0 && (
+          <div className="rounded-2xl border border-[#27272A] bg-[#111114] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-[#FAFAFA]">
+                  Your Music Submissions ({mySubmissions.length})
+                </h3>
+                <p className="text-[11px] text-[#A1A1AA]">
+                  Music tracks remain in Pending status until reviewed and approved by an admin.
+                </p>
+              </div>
+            </div>
+            <div className="divide-y divide-[#27272A]">
+              {mySubmissions.map((sub) => (
+                <div
+                  key={sub.submissionId}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-3 first:pt-1 last:pb-0"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={sub.posterUrl || '/app-icon.jpg'}
+                      alt={sub.title}
+                      className="h-12 w-12 rounded-lg border border-[#27272A] object-cover shrink-0 bg-[#18181B]"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#FAFAFA] truncate">{sub.title}</p>
+                      <p className="text-xs text-[#A1A1AA] truncate">
+                        {sub.artist} · {sub.musicGenre} · {sub.duration}
+                      </p>
+                      <div className="mt-1 flex items-center gap-1.5 text-xs font-medium">
+                        {sub.status === 'approved' ? (
+                          <>
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                            <span className="text-emerald-300">Approved &amp; Published</span>
+                          </>
+                        ) : sub.status === 'rejected' ? (
+                          <>
+                            <XCircle className="h-3.5 w-3.5 text-red-400 shrink-0" aria-hidden="true" />
+                            <span className="text-red-300">
+                              Declined{sub.reviewNote ? ` · ${sub.reviewNote}` : ''}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Clock className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
+                            <span className="text-[#E5A93B]">Pending admin approval</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {sub.audioUrl && (
+                      <audio
+                        controls
+                        preload="none"
+                        src={sub.audioUrl}
+                        className="h-9 max-w-[210px]"
+                      />
+                    )}
+                    {onWithdrawSubmission && sub.status !== 'approved' && (
+                      <button
+                        type="button"
+                        onClick={() => onWithdrawSubmission(sub.submissionId)}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-300 hover:bg-red-500/20 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Remove</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Uploaded-Only Temple Music Grid */}
         {isTempleMusicMode ? (
           filteredTempleTracks.length === 0 ? (
@@ -249,7 +345,7 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow({
                 </p>
                 <p className="text-xs text-[#A1A1AA] max-w-md mx-auto">
                   {allUploadedTempleTracks.length === 0
-                    ? 'Only songs uploaded directly to Temple Cinema appear inside Temple Music.'
+                    ? 'Only approved songs uploaded to Temple Cinema appear inside Temple Music.'
                     : 'Try searching by song title, artist name, or music style.'}
                 </p>
               </div>
@@ -261,14 +357,14 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow({
                 >
                   Show all uploaded songs ({allUploadedTempleTracks.length})
                 </button>
-              ) : isAdmin && onOpenUpload ? (
+              ) : onOpenUpload ? (
                 <button
                   type="button"
                   onClick={onOpenUpload}
                   className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#E5A93B] px-5 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
                 >
                   <Upload className="h-4 w-4" aria-hidden="true" />
-                  <span>Upload First Temple Music Track</span>
+                  <span>{isAdmin ? 'Upload First Temple Music Track' : 'Submit Music for Approval'}</span>
                 </button>
               ) : null}
             </div>

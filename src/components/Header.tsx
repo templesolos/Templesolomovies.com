@@ -27,6 +27,7 @@ import {
   Bell,
   Clapperboard,
   Send,
+  Menu,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { LANGUAGES, useLanguage, type AppLanguage } from '../contexts/LanguageContext';
@@ -52,6 +53,8 @@ export type AppMainView =
   | 'home'
   | 'reels'
   | 'chat'
+  | 'menu'
+  | 'gemini-ai'
   | 'search'
   | 'downloads'
   | 'games'
@@ -68,10 +71,12 @@ interface HeaderProps {
   userStats: UserWatchStats;
   unreadChatCount?: number;
   unreadNotificationsCount?: number;
+  menuNotificationCount?: number;
   onSelectView: (view: AppMainView, anchorId?: string) => void;
   onSearchChange: (query: string) => void;
   onOpenUpload: () => void;
   onOpenAdminPanel?: () => void;
+  pendingMusicApprovalsCount?: number;
   onOpenAuth: (mode: 'login' | 'signup') => void;
   onOpenStats: () => void;
   onOpenMyProfile?: () => void;
@@ -93,10 +98,12 @@ export const Header = memo(function Header({
   userStats,
   unreadChatCount = 0,
   unreadNotificationsCount = 0,
+  menuNotificationCount = 0,
   onSelectView,
   onSearchChange,
   onOpenUpload,
   onOpenAdminPanel,
+  pendingMusicApprovalsCount = 0,
   onOpenAuth,
   onOpenStats,
   onOpenMyProfile,
@@ -329,10 +336,27 @@ export const Header = memo(function Header({
             }`}
           >
             <MessageCircle className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
-            <span>Chat</span>
+            <span>Messages</span>
             {unreadChatCount > 0 && (
-              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E5A93B] px-1 font-mono text-[9px] font-bold text-[#09090B]">
+              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[9px] font-bold text-white">
                 {unreadChatCount > 99 ? '99+' : unreadChatCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectView('menu')}
+            className={`relative inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeView === 'menu' || activeView === 'gemini-ai'
+                ? 'text-[#E6A93C] font-semibold'
+                : 'hover:text-[#FAFAFA]'
+            }`}
+          >
+            <Menu className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
+            <span>Menu</span>
+            {menuNotificationCount > 0 && (
+              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[9px] font-bold text-white">
+                {menuNotificationCount > 99 ? '99+' : menuNotificationCount}
               </span>
             )}
           </button>
@@ -691,7 +715,7 @@ export const Header = memo(function Header({
           <button
             type="button"
             onClick={() => onSelectView('chat')}
-            aria-label="Private Chat"
+            aria-label="Messages"
             className={`relative hidden sm:inline-flex xl:hidden min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeView === 'chat'
                 ? 'border-[#E5A93B] bg-[#E5A93B]/15 text-[#E5A93B]'
@@ -699,10 +723,30 @@ export const Header = memo(function Header({
             }`}
           >
             <MessageCircle className="h-3.5 w-3.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
-            <span>Chat</span>
+            <span>Messages</span>
             {unreadChatCount > 0 && (
-              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E5A93B] px-1 font-mono text-[9px] font-bold text-[#09090B]">
+              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[9px] font-bold text-white">
                 {unreadChatCount > 99 ? '99+' : unreadChatCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectView('menu')}
+            aria-label="Menu"
+            title="Menu"
+            className={`relative inline-flex xl:hidden min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeView === 'menu' || activeView === 'gemini-ai'
+                ? 'border-[#E5A93B] bg-[#E5A93B]/15 text-[#E5A93B]'
+                : 'border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#FAFAFA]'
+            }`}
+          >
+            <Menu className="h-4 w-4 text-[#E5A93B] shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">Menu</span>
+            {menuNotificationCount > 0 && (
+              <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[9px] font-bold text-white">
+                {menuNotificationCount > 99 ? '99+' : menuNotificationCount}
               </span>
             )}
           </button>
@@ -861,10 +905,17 @@ export const Header = memo(function Header({
                             setMenuOpen(false);
                             onOpenAdminPanel();
                           }}
-                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-[#E5A93B] hover:bg-[#18181B] cursor-pointer"
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-[#E5A93B] hover:bg-[#18181B] cursor-pointer"
                         >
-                          <ShieldCheck className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />
-                          <span>Admin</span>
+                          <span className="inline-flex items-center gap-2">
+                            <ShieldCheck className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />
+                            <span>Admin</span>
+                          </span>
+                          {pendingMusicApprovalsCount > 0 && (
+                            <span className="font-mono text-[11px] text-[#E5A93B]">
+                              {pendingMusicApprovalsCount} pending
+                            </span>
+                          )}
                         </button>
                       )}
 

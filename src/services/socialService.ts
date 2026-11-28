@@ -21,9 +21,7 @@ import {
 } from 'firebase/firestore';
 import {
   deleteObject,
-  getDownloadURL,
   ref,
-  uploadBytesResumable,
 } from 'firebase/storage';
 import {
   db,
@@ -78,6 +76,11 @@ function mapMemberProfile(uid: string, d: Record<string, unknown>): MemberProfil
     username: rawUsername,
     bio: typeof d.bio === 'string' ? d.bio.slice(0, 240) : '',
     avatarUrl: typeof d.avatarUrl === 'string' ? d.avatarUrl.slice(0, 1000) : '',
+    coverPhoto: typeof d.coverPhoto === 'string' ? d.coverPhoto.slice(0, 1000) : '',
+    birthday: typeof d.birthday === 'string' ? d.birthday.slice(0, 60) : '',
+    location: typeof d.location === 'string' ? d.location.slice(0, 100) : '',
+    relationship: typeof d.relationship === 'string' ? d.relationship.slice(0, 60) : '',
+    note: typeof d.note === 'string' ? d.note.slice(0, 80) : '',
     favoriteGenre: typeof d.favoriteGenre === 'string' ? d.favoriteGenre : undefined,
     followersCount: Math.max(0, Number(d.followersCount) || 0),
     followingCount: Math.max(0, Number(d.followingCount) || 0),
@@ -216,42 +219,11 @@ export async function uploadAvatarToStorage(
   if (file.size > MAX_AVATAR_BYTES) {
     throw new Error('Avatar image must be 5 MB or smaller.');
   }
-  const ext = file.name.split('.').pop()?.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || 'jpg';
-  const storageRef = ref(storage, `avatars/${uid}/avatar_${Date.now()}.${ext}`);
-  const task = uploadBytesResumable(storageRef, file, {
-    contentType: file.type,
-    cacheControl: 'public,max-age=86400',
+  const cldResult = await uploadToCloudinaryUnsigned(file, {
+    folder: `temple-cinema/avatars/${uid}`,
+    onProgress,
   });
-
-  return new Promise<string>((resolve, reject) => {
-    task.on(
-      'state_changed',
-      (snap) => {
-        if (snap.totalBytes > 0 && onProgress) {
-          onProgress(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
-        }
-      },
-      (error) => {
-        if (error.code === 'storage/unauthorized') {
-          reject(
-            new Error(
-              'Firebase Storage blocked the upload. Deploy the included storage.rules file in Firebase Console -> Storage -> Rules.'
-            )
-          );
-          return;
-        }
-        reject(new Error(error.message || 'Avatar upload failed.'));
-      },
-      async () => {
-        try {
-          const url = await getDownloadURL(task.snapshot.ref);
-          resolve(url);
-        } catch (err) {
-          reject(err);
-        }
-      }
-    );
-  });
+  return cldResult.secure_url;
 }
 
 export async function isFollowingUser(myUid: string, targetUid: string): Promise<boolean> {
@@ -263,6 +235,22 @@ export async function isFollowingUser(myUid: string, targetUid: string): Promise
     return snap.exists();
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function fetchFollowingUids(myUid: string): Promise<Set<string>> {
+  if (!myUid) return new Set();
+  try {
+    const q = query(collection(db, 'follows'), where('followerUid', '==', myUid), limit(200));
+    const snap = await getDocs(q);
+    const next = new Set<string>();
+    for (const d of snap.docs) {
+      const data = d.data() as { targetUid?: unknown };
+      if (typeof data.targetUid === 'string') next.add(data.targetUid);
+    }
+    return next;
+  } catch {
+    return new Set();
   }
 }
 
@@ -348,10 +336,15 @@ export async function toggleFollowUser(params: {
 // ============================================================================
 
 export async function validateMp4ReelFile(file: File): Promise<{ durationSec: number }> {
-  const isMp4 =
-    file.type.toLowerCase() === 'video/mp4' || file.name.toLowerCase().endsWith('.mp4');
-  if (!isMp4) {
-    throw new Error('Only MP4 videos are supported for Reels.');
+  const mime = (file.type || '').toLowerCase();
+  const isSupportedVideo =
+    mime === 'video/mp4' ||
+    mime === 'video/webm' ||
+    mime === 'video/quicktime' ||
+    mime === 'video/x-m4v' ||
+    /\.(mp4|webm|mov|m4v)$/i.test(file.name || '');
+  if (!isSupportedVideo) {
+    throw new Error('Please choose an MP4, MOV, M4V, or WEBM video for Reels.');
   }
   if (file.size <= 0) {
     throw new Error('Selected video file is empty.');
@@ -380,7 +373,7 @@ export async function validateMp4ReelFile(file: File): Promise<{ durationSec: nu
       };
       video.onerror = () => {
         cleanup();
-        reject(new Error('Unable to read MP4 metadata. Try another MP4 file.'));
+        reject(new Error('Unable to read video metadata. Try another MP4/WEBM/MOV file.'));
       };
       video.src = objectUrl;
     });
@@ -405,7 +398,10 @@ export async function uploadReelVideo(params: {
   authorName: string;
   authorUsername?: string;
   authorAvatarUrl: string;
+  signal?: AbortSignal;
   onProgress?: (pct: number) => void;
+  onStatus?: (statusText: string) => void;
+  getAuthToken?: (forceRefresh?: boolean) => Promise<string | null>;
 }): Promise<ReelPost> {
   const {
     file,
@@ -416,49 +412,37 @@ export async function uploadReelVideo(params: {
     authorName,
     authorUsername,
     authorAvatarUrl,
+    signal,
     onProgress,
+    onStatus,
+    getAuthToken,
   } = params;
 
   const reelId = makeId('reel');
-  let storagePath = `reels/${authorUid}/${reelId}.mp4`;
-  const storageRef = ref(storage, storagePath);
 
-  let videoUrl = '';
-  try {
-    videoUrl = await new Promise<string>((resolve, reject) => {
-      const task = uploadBytesResumable(storageRef, file, {
-        contentType: 'video/mp4',
-        cacheControl: 'public,max-age=604800',
-      });
-      task.on(
-        'state_changed',
-        (snap) => {
-          if (snap.totalBytes > 0 && onProgress) {
-            onProgress(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
-          }
-        },
-        (error) => {
-          reject(new Error(error.message || error.code || 'Reel video upload failed.'));
-        },
-        async () => {
-          try {
-            const url = await getDownloadURL(task.snapshot.ref);
-            resolve(url);
-          } catch (err) {
-            reject(err);
-          }
-        }
-      );
-    });
-  } catch {
-    onProgress?.(0);
-    const cldResult = await uploadToCloudinaryUnsigned(file, {
-      folder: 'temple-cinema/reels',
-      onProgress,
-    });
-    videoUrl = cldResult.secure_url;
-    storagePath = `cloudinary/${cldResult.public_id}`.slice(0, 300);
-  }
+  onStatus?.(
+    file.size > 5 * 1024 * 1024
+      ? 'Uploading Reel via Cloudinary chunked transfer...'
+      : 'Uploading Reel video to Cloudinary...'
+  );
+
+  const cldResult = await uploadToCloudinaryUnsigned(file, {
+    folder: 'temple-cinema/reels',
+    chunkSizeBytes: 5 * 1024 * 1024,
+    signal,
+    onProgress,
+    onStatus,
+    getAuthToken,
+  });
+
+  // Normalize MOV/non-MP4 reels via Cloudinary f_mp4 delivery when needed for universal playback
+  const rawUrl = cldResult.secure_url;
+  const videoUrl =
+    cldResult.format && !['mp4', 'webm'].includes(cldResult.format.toLowerCase()) && rawUrl.includes('/video/upload/')
+      ? rawUrl.replace('/video/upload/', '/video/upload/f_mp4,q_auto:good/').replace(/\.[^/.?#]+(\?.*)?$/i, '.mp4')
+      : rawUrl;
+  const storagePath = `cloudinary/${cldResult.public_id}`.slice(0, 300);
+  const storageRef = ref(storage, `reels/${authorUid}/${reelId}.mp4`);
 
   const cleanCaption = caption.trim().slice(0, 400);
   const docPayload: Record<string, unknown> = {
@@ -487,10 +471,33 @@ export async function uploadReelVideo(params: {
     docPayload.moviePosterUrl = (movie.posterUrl || '/app-icon.jpg').slice(0, 1000);
   }
 
+  onStatus?.('Publishing reel to feed...');
   try {
+    const profileRef = doc(db, 'profiles', authorUid);
+    const profileSnap = await getDoc(profileRef).catch(() => null);
+    if (profileSnap && !profileSnap.exists()) {
+      const fallbackUsername =
+        (authorUsername && /^[a-zA-Z0-9_.]{3,30}$/.test(authorUsername)
+          ? authorUsername
+          : `temple_${authorUid.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 8) || 'user'}`
+        ).slice(0, 30);
+      await setDoc(profileRef, {
+        uid: authorUid,
+        displayName: String(docPayload.authorName),
+        username: fallbackUsername,
+        bio: '',
+        avatarUrl: String(docPayload.authorAvatarUrl),
+        followersCount: 0,
+        followingCount: 0,
+        reelsCount: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
     const batch = writeBatch(db);
     batch.set(doc(db, 'reels', reelId), docPayload);
-    batch.update(doc(db, 'profiles', authorUid), {
+    batch.update(profileRef, {
       reelsCount: increment(1),
       updatedAt: serverTimestamp(),
     });

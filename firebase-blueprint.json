@@ -89,6 +89,31 @@
           "minLength": 0,
           "maxLength": 1000
         },
+        "coverPhoto": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "birthday": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "location": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "relationship": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
         "favoriteGenre": {
           "type": "string",
           "minLength": 1,
@@ -1305,6 +1330,679 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MusicSubmission": {
+      "title": "MusicSubmission",
+      "description": "User-uploaded Temple Music track awaiting administrator approval before publishing to the catalog.",
+      "type": "object",
+      "properties": {
+        "submissionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "submitterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "submitterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "submitterAvatarUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "musicGenre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "director": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "year": {
+          "type": "number"
+        },
+        "duration": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "quality": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "country": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "synopsis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "posterUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "audioUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "fileSizeBytes": {
+          "type": "number"
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "cloudinaryPublicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "posterPublicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "reviewNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "approvedMovieId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "submissionId",
+        "submitterUid",
+        "submitterName",
+        "submitterAvatarUrl",
+        "title",
+        "artist",
+        "musicGenre",
+        "director",
+        "year",
+        "duration",
+        "quality",
+        "synopsis",
+        "posterUrl",
+        "audioUrl",
+        "fileName",
+        "fileSizeBytes",
+        "mimeType",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MessengerUser": {
+      "title": "MessengerUser",
+      "description": "Non-PII presence, active-status privacy, and Messenger short-note record for a signed-in user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "avatar": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "isOnline": {
+          "type": "boolean"
+        },
+        "lastSeen": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "showActive": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "noteUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "avatar", "isOnline", "lastSeen", "showActive", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Friend request or accepted mutual friendship keyed by sorted participantA__participantB.",
+      "type": "object",
+      "properties": {
+        "friendshipId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "friendId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantA": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantB": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participants": {
+          "type": "array"
+        },
+        "userNames": {
+          "type": "object"
+        },
+        "userAvatars": {
+          "type": "object"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "friendshipId",
+        "userId",
+        "friendId",
+        "participantA",
+        "participantB",
+        "participants",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "1:1 Messenger conversation between accepted friends keyed by sorted participantA__participantB.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantA": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantB": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participants": {
+          "type": "array"
+        },
+        "participantNames": {
+          "type": "object"
+        },
+        "participantAvatars": {
+          "type": "object"
+        },
+        "lastMessage": {
+          "type": "object"
+        },
+        "unreadCount": {
+          "type": "object"
+        },
+        "typingBy": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "participantA",
+        "participantB",
+        "participants",
+        "participantNames",
+        "participantAvatars",
+        "lastMessage",
+        "unreadCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ConversationMessage": {
+      "title": "ConversationMessage",
+      "description": "Message inside a 1:1 friend conversation supporting text, emoji, images, videos, movie/reel cards, status replies, seen status, and reactions.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "conversationId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantA": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participantB": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participants": {
+          "type": "array"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "type": {
+          "type": "string",
+          "enum": ["text", "image", "video", "emoji", "movie", "reel", "status_reply"]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000
+        },
+        "mediaUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1200
+        },
+        "attachmentName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "sharedMovie": {
+          "type": "object"
+        },
+        "sharedReel": {
+          "type": "object"
+        },
+        "statusReplyRef": {
+          "type": "object"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "seen": {
+          "type": "boolean"
+        },
+        "reactions": {
+          "type": "object"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "conversationId",
+        "participantA",
+        "participantB",
+        "participants",
+        "senderId",
+        "senderName",
+        "type",
+        "content",
+        "timestamp",
+        "seen",
+        "reactions",
+        "updatedAt"
+      ]
+    },
+    "UserStatus": {
+      "title": "UserStatus",
+      "description": "24-hour disappearing status (photo, short video, or colored-background text) visible only to accepted friends.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "userAvatar": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "type": {
+          "type": "string",
+          "enum": ["image", "video", "text"]
+        },
+        "mediaUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1200
+        },
+        "storagePath": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "text": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "bgColor": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "visibleToUids": {
+          "type": "array"
+        },
+        "viewers": {
+          "type": "object"
+        },
+        "reactions": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "userName",
+        "userAvatar",
+        "type",
+        "mediaUrl",
+        "text",
+        "bgColor",
+        "visibleToUids",
+        "viewers",
+        "reactions",
+        "createdAt",
+        "expiresAt",
+        "updatedAt"
+      ]
+    },
+    "ProfilePost": {
+      "title": "ProfilePost",
+      "description": "Timeline post on a member profile with privacy audience, optional media, shared post reference, likes, and comments counter.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "authorAvatar": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "text": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000
+        },
+        "mediaUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1200
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["none", "image", "video"]
+        },
+        "storagePath": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "audience": {
+          "type": "string",
+          "enum": ["public", "friends", "only_me"]
+        },
+        "feeling": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "taggedFriends": {
+          "type": "array"
+        },
+        "sharedPostId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "sharedSnapshot": {
+          "type": "object"
+        },
+        "likes": {
+          "type": "array"
+        },
+        "commentsCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "authorId",
+        "authorName",
+        "authorAvatar",
+        "text",
+        "mediaUrl",
+        "mediaType",
+        "audience",
+        "likes",
+        "commentsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProfilePostComment": {
+      "title": "ProfilePostComment",
+      "description": "Comment or reply posted on a profile timeline post.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "postId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "authorAvatar": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "parentCommentId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "postId", "authorId", "authorName", "authorAvatar", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -1395,6 +2093,38 @@
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRole" },
       "description": "Administrator registry for movie upload and management permissions."
+    },
+    "/musicSubmissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/MusicSubmission" },
+      "description": "Pending and reviewed user-submitted music tracks requiring admin approval before publishing."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/MessengerUser" },
+      "description": "Non-PII presence, active-status preference, and Messenger short-note document readable by owner and accepted friends."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Friend request and accepted friendship documents keyed by participantA__participantB."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "1:1 Messenger conversations restricted strictly to accepted friends."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ConversationMessage" },
+      "description": "Messages inside an accepted-friend conversation with seen status and reactions."
+    },
+    "/statuses/{statusId}": {
+      "schema": { "$ref": "#/entities/UserStatus" },
+      "description": "24-hour disappearing stories readable only by the owner and accepted friends."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/ProfilePost" },
+      "description": "Timeline posts on user profiles with public, friends-only, and only-me visibility rules."
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/ProfilePostComment" },
+      "description": "Comments and replies on profile timeline posts."
     }
   }
 }

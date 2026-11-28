@@ -96,6 +96,25 @@
   background: #3F3F46;
 }
 
+@keyframes reelHeartPop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.45);
+  }
+  25% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.18);
+  }
+  65% {
+    opacity: 0.95;
+    transform: translate(-50%, -62%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -85%) scale(1.25);
+  }
+}
+
 @layer utilities {
   .perf-section {
     contain: layout style;
@@ -104,6 +123,10 @@
   .perf-row {
     content-visibility: auto;
     contain-intrinsic-size: auto 360px;
+  }
+
+  .animate-reel-heart {
+    animation: reelHeartPop 760ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
   }
 }
 

@@ -541,6 +541,11 @@ export interface MemberProfile {
   username: string;
   bio: string;
   avatarUrl: string;
+  coverPhoto?: string;
+  birthday?: string;
+  location?: string;
+  relationship?: string;
+  note?: string;
   favoriteGenre?: MovieGenre;
   followersCount: number;
   followingCount: number;
@@ -567,6 +572,9 @@ export interface ReelPost {
   commentsCount: number;
   viewsCount: number;
   sharesCount: number;
+  isSponsored?: boolean;
+  isVerified?: boolean;
+  isCatalogReel?: boolean;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -662,3 +670,195 @@ export interface UserNotificationItem {
   createdAtMs: number;
 }
 
+export type MusicSubmissionStatus = 'pending' | 'approved' | 'rejected';
+
+export interface MusicSubmission {
+  submissionId: string;
+  submitterUid: string;
+  submitterName: string;
+  submitterAvatarUrl: string;
+  title: string;
+  artist: string;
+  musicGenre: string;
+  director: string;
+  year: number;
+  duration: string;
+  quality: MovieQuality;
+  country?: string;
+  synopsis: string;
+  posterUrl: string;
+  audioUrl: string;
+  fileName: string;
+  fileSizeBytes: number;
+  mimeType: string;
+  cloudinaryPublicId?: string;
+  posterPublicId?: string;
+  status: MusicSubmissionStatus;
+  reviewNote?: string;
+  approvedMovieId?: string;
+  reviewedByUid?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface MessengerUser {
+  id: string;
+  name: string;
+  avatar: string;
+  isOnline: boolean;
+  lastSeenMs: number;
+  showActive: boolean;
+  note?: string;
+  noteUpdatedAtMs?: number;
+  updatedAtMs: number;
+}
+
+export type FriendshipStatus = 'pending' | 'accepted';
+
+export interface Friendship {
+  friendshipId: string;
+  userId: string;
+  friendId: string;
+  participantA: string;
+  participantB: string;
+  participants: string[];
+  userNames: Record<string, string>;
+  userAvatars: Record<string, string>;
+  status: FriendshipStatus;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export type ConversationMessageType =
+  | 'text'
+  | 'image'
+  | 'video'
+  | 'emoji'
+  | 'movie'
+  | 'reel'
+  | 'status_reply';
+
+export interface ConversationLastMessage {
+  text: string;
+  senderId: string;
+  type: ConversationMessageType;
+  seen: boolean;
+  timestampMs: number;
+}
+
+export interface Conversation {
+  id: string;
+  participantA: string;
+  participantB: string;
+  participants: string[];
+  participantNames: Record<string, string>;
+  participantAvatars: Record<string, string>;
+  lastMessage: ConversationLastMessage;
+  unreadCount: Record<string, number>;
+  typingBy: Record<string, number>;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface StatusReplyRef {
+  statusId: string;
+  statusType: 'image' | 'video' | 'text';
+  previewText: string;
+}
+
+export interface ConversationMessage {
+  id: string;
+  conversationId: string;
+  participantA: string;
+  participantB: string;
+  participants: string[];
+  senderId: string;
+  senderName: string;
+  type: ConversationMessageType;
+  content: string;
+  mediaUrl?: string;
+  attachmentName?: string;
+  sharedMovie?: SharedMovieCard;
+  sharedReel?: SharedReelCard;
+  statusReplyRef?: StatusReplyRef;
+  timestampMs: number;
+  seen: boolean;
+  reactions: Record<string, string>;
+  updatedAtMs: number;
+  optimistic?: boolean;
+}
+
+export type StatusType = 'image' | 'video' | 'text';
+export type StatusReactionEmoji = '❤️' | '😂' | '😮' | '😢' | '👍' | '🔥';
+
+export interface StatusViewerEntry {
+  uid: string;
+  name: string;
+  avatar: string;
+  viewedAtMs: number;
+}
+
+export interface UserStatus {
+  id: string;
+  userId: string;
+  userName: string;
+  userAvatar: string;
+  type: StatusType;
+  mediaUrl: string;
+  storagePath?: string;
+  text: string;
+  bgColor: string;
+  visibleToUids: string[];
+  viewers: Record<string, StatusViewerEntry>;
+  reactions: Record<string, StatusReactionEmoji>;
+  createdAtMs: number;
+  expiresAtMs: number;
+  updatedAtMs: number;
+}
+
+export type PostAudience = 'public' | 'friends' | 'only_me';
+export type PostMediaType = 'none' | 'image' | 'video';
+
+export interface ProfilePostSharedSnapshot {
+  authorId: string;
+  authorName: string;
+  authorAvatar: string;
+  text: string;
+  mediaUrl?: string;
+  mediaType?: PostMediaType;
+  createdAtMs: number;
+}
+
+export interface ProfilePostComment {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  authorAvatar: string;
+  text: string;
+  parentCommentId?: string;
+  createdAtMs: number;
+  isSample?: boolean;
+}
+
+export interface ProfilePost {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorAvatar: string;
+  text: string;
+  mediaUrl: string;
+  mediaType: PostMediaType;
+  storagePath?: string;
+  audience: PostAudience;
+  feeling?: string;
+  taggedFriends?: string[];
+  sharedPostId?: string;
+  sharedSnapshot?: ProfilePostSharedSnapshot;
+  likes: string[];
+  commentsCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+  isSample?: boolean;
+  sampleComments?: ProfilePostComment[];
+}

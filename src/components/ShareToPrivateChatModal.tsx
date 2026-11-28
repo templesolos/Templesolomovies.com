@@ -1,14 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Loader2, Search, Send, X } from 'lucide-react';
+import { Loader2, Search, Send, Users, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import {
-  listMemberProfiles,
-  sendPrivateMessage,
-} from '../services/socialService';
+import { sendConversationMessage } from '../services/messengerService';
 import type {
-  MemberProfile,
+  Conversation,
+  Friendship,
+  MessengerUser,
   Movie,
-  PrivateChatThread,
   ReelPost,
 } from '../types/cinema';
 import { UserAvatar } from './UserAvatar';
@@ -17,10 +15,13 @@ interface ShareToPrivateChatModalProps {
   isOpen: boolean;
   reelToShare?: ReelPost | null;
   movieToShare?: Movie | null;
-  chats: PrivateChatThread[];
+  friendships: Friendship[];
+  conversations: Conversation[];
+  friendPresenceMap: Record<string, MessengerUser>;
   blockedUids: Set<string>;
   onClose: () => void;
-  onSent: (chatId: string, recipientName: string) => void;
+  onSent: (conversationId: string, partner: { uid: string; displayName: string; avatarUrl: string }) => void;
+  onOpenFriends?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -28,63 +29,70 @@ export function ShareToPrivateChatModal({
   isOpen,
   reelToShare = null,
   movieToShare = null,
-  chats,
+  friendships,
+  conversations,
+  friendPresenceMap,
   blockedUids,
   onClose,
   onSent,
+  onOpenFriends,
   onNotify,
 }: ShareToPrivateChatModalProps) {
   const { user, profile } = useAuth();
-  const [members, setMembers] = useState<MemberProfile[]>([]);
-  const [loading, setLoading] = useState(false);
   const [queryText, setQueryText] = useState('');
   const [sendingUid, setSendingUid] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen || !user) return;
-    setLoading(true);
-    void listMemberProfiles(50)
-      .then((list) => setMembers(list))
-      .catch(() => setMembers([]))
-      .finally(() => setLoading(false));
-  }, [isOpen, user]);
+    if (!isOpen) setQueryText('');
+  }, [isOpen]);
 
   const candidates = useMemo(() => {
     if (!user) return [];
     const seen = new Set<string>();
-    const combined: Array<{ uid: string; displayName: string; username: string; avatarUrl: string }> = [];
+    const combined: Array<{ uid: string; displayName: string; avatarUrl: string; isOnline: boolean }> = [];
 
-    for (const c of chats) {
+    const acceptedSet = new Set<string>();
+    for (const f of friendships) {
+      if (f.status !== 'accepted') continue;
+      const partnerUid = f.participants.find((id) => id !== user.uid);
+      if (partnerUid && !blockedUids.has(partnerUid)) {
+        acceptedSet.add(partnerUid);
+      }
+    }
+
+    // Recent conversations first
+    for (const c of conversations) {
       const partnerUid = c.participants.find((id) => id !== user.uid);
-      if (!partnerUid || blockedUids.has(partnerUid) || seen.has(partnerUid)) continue;
+      if (!partnerUid || !acceptedSet.has(partnerUid) || seen.has(partnerUid)) continue;
       seen.add(partnerUid);
+      const presence = friendPresenceMap[partnerUid];
       combined.push({
         uid: partnerUid,
-        displayName: c.participantNames[partnerUid] || 'Member',
-        username: '',
-        avatarUrl: c.participantAvatars[partnerUid] || '',
+        displayName: presence?.name || c.participantNames[partnerUid] || 'Friend',
+        avatarUrl: presence?.avatar || c.participantAvatars[partnerUid] || '',
+        isOnline: Boolean(presence?.showActive && presence?.isOnline),
       });
     }
 
-    for (const m of members) {
-      if (m.uid === user.uid || blockedUids.has(m.uid) || seen.has(m.uid)) continue;
-      seen.add(m.uid);
+    // Remaining accepted friends
+    for (const f of friendships) {
+      if (f.status !== 'accepted') continue;
+      const partnerUid = f.participants.find((id) => id !== user.uid);
+      if (!partnerUid || !acceptedSet.has(partnerUid) || seen.has(partnerUid)) continue;
+      seen.add(partnerUid);
+      const presence = friendPresenceMap[partnerUid];
       combined.push({
-        uid: m.uid,
-        displayName: m.displayName,
-        username: m.username,
-        avatarUrl: m.avatarUrl,
+        uid: partnerUid,
+        displayName: presence?.name || f.userNames[partnerUid] || 'Friend',
+        avatarUrl: presence?.avatar || f.userAvatars[partnerUid] || '',
+        isOnline: Boolean(presence?.showActive && presence?.isOnline),
       });
     }
 
     const q = queryText.trim().toLowerCase();
     if (!q) return combined;
-    return combined.filter(
-      (item) =>
-        item.displayName.toLowerCase().includes(q) ||
-        item.username.toLowerCase().includes(q)
-    );
-  }, [user, chats, members, blockedUids, queryText]);
+    return combined.filter((item) => item.displayName.toLowerCase().includes(q));
+  }, [user, friendships, conversations, friendPresenceMap, blockedUids, queryText]);
 
   if (!isOpen || !user) return null;
 
@@ -96,19 +104,19 @@ export function ShareToPrivateChatModal({
     if (sendingUid) return;
     setSendingUid(recipient.uid);
     try {
-      const chatId = await sendPrivateMessage({
+      const conversationId = await sendConversationMessage({
         sender: {
           uid: user.uid,
           displayName: profile?.displayName || user.displayName || 'Member',
           avatarUrl: profile?.avatarUrl || user.photoURL || '',
         },
         recipient,
-        text: reelToShare
+        content: reelToShare
           ? `Check out this reel by ${reelToShare.authorName}`
           : movieToShare
             ? `Check out "${movieToShare.title}" on Temple Cinema`
             : '',
-        messageType: reelToShare ? 'reel' : 'movie',
+        type: reelToShare ? 'reel' : 'movie',
         sharedReel: reelToShare
           ? {
               reelId: reelToShare.reelId,
@@ -129,7 +137,7 @@ export function ShareToPrivateChatModal({
             }
           : undefined,
       });
-      onSent(chatId, recipient.displayName);
+      onSent(conversationId, recipient);
       onClose();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not send message.');
@@ -142,19 +150,19 @@ export function ShareToPrivateChatModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Send to Private Chat"
+      aria-label="Send to Friend"
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
     >
       <div className="w-full max-w-md rounded-2xl border border-[#27272A] bg-[#111114] p-5 shadow-2xl space-y-4">
         <div className="flex items-center justify-between border-b border-[#27272A] pb-3">
           <div>
-            <h2 className="font-display text-sm font-bold text-[#FAFAFA]">Send to Private Chat</h2>
+            <h2 className="font-display text-sm font-bold text-[#FAFAFA]">Send to Friend</h2>
             <p className="text-[11px] text-[#A1A1AA] truncate max-w-[260px]">
               {reelToShare
                 ? `Reel by ${reelToShare.authorName}`
                 : movieToShare
                   ? movieToShare.title
-                  : 'Select a member'}
+                  : 'Select an accepted friend'}
             </p>
           </div>
           <button
@@ -173,20 +181,31 @@ export function ShareToPrivateChatModal({
             type="search"
             value={queryText}
             onChange={(e) => setQueryText(e.target.value)}
-            placeholder="Search members..."
-            className="w-full rounded-xl border border-[#27272A] bg-[#09090B] py-2 pl-9 pr-3 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
+            placeholder="Search friends..."
+            className="w-full rounded-xl border border-[#27272A] bg-[#09090B] py-2 pl-9 pr-3 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
           />
         </div>
 
         <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
-          {loading && candidates.length === 0 ? (
-            <div className="py-8 flex justify-center">
-              <Loader2 className="h-5 w-5 animate-spin text-[#E5A93B]" />
+          {candidates.length === 0 ? (
+            <div className="py-8 text-center space-y-3">
+              <Users className="mx-auto h-6 w-6 text-[#0084FF]" />
+              <p className="text-xs text-[#A1A1AA]">
+                No accepted friends to send this to yet.
+              </p>
+              {onOpenFriends && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenFriends();
+                  }}
+                  className="min-h-[38px] rounded-xl bg-[#0084FF] px-4 py-1.5 text-xs font-bold text-white cursor-pointer"
+                >
+                  Find Friends
+                </button>
+              )}
             </div>
-          ) : candidates.length === 0 ? (
-            <p className="py-8 text-center text-xs text-[#71717A]">
-              No members available to message yet.
-            </p>
           ) : (
             candidates.map((c) => (
               <div
@@ -194,23 +213,26 @@ export function ShareToPrivateChatModal({
                 className="flex items-center justify-between gap-3 rounded-xl border border-[#27272A] bg-[#09090B] px-3 py-2"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <UserAvatar name={c.displayName} avatarUrl={c.avatarUrl} size="sm" />
+                  <div className="relative shrink-0">
+                    <UserAvatar name={c.displayName} avatarUrl={c.avatarUrl} size="sm" />
+                    {c.isOnline && (
+                      <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[#09090B] bg-emerald-500" />
+                    )}
+                  </div>
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-[#FAFAFA] truncate">
                       {c.displayName}
                     </p>
-                    {c.username && (
-                      <p className="text-[11px] font-mono text-[#71717A] truncate">
-                        @{c.username}
-                      </p>
-                    )}
+                    <p className="text-[10px] text-[#71717A]">
+                      {c.isOnline ? 'Active now' : 'Friend'}
+                    </p>
                   </div>
                 </div>
                 <button
                   type="button"
                   disabled={sendingUid === c.uid}
                   onClick={() => void handleSendToRecipient(c)}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-50 cursor-pointer shrink-0"
+                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#0084FF] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0073E6] disabled:opacity-50 cursor-pointer shrink-0"
                 >
                   {sendingUid === c.uid ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />

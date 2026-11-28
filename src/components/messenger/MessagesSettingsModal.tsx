@@ -1,0 +1,207 @@
+import { useState } from 'react';
+import { Bell, Eye, Loader2, Shield, UserPlus, X } from 'lucide-react';
+import { updateShowActiveSetting } from '../../services/messengerService';
+import { unblockUser } from '../../services/socialService';
+
+interface MessagesSettingsModalProps {
+  isOpen: boolean;
+  uid: string;
+  showActive: boolean;
+  notificationsEnabled: boolean;
+  pendingRequestsCount: number;
+  blockedUids: string[];
+  onToggleNotifications: (enabled: boolean) => void;
+  onOpenFriends: () => void;
+  onClose: () => void;
+  onNotify: (msg: string) => void;
+}
+
+export function MessagesSettingsModal({
+  isOpen,
+  uid,
+  showActive,
+  notificationsEnabled,
+  pendingRequestsCount,
+  blockedUids,
+  onToggleNotifications,
+  onOpenFriends,
+  onClose,
+  onNotify,
+}: MessagesSettingsModalProps) {
+  const [updatingActive, setUpdatingActive] = useState(false);
+  const [unblockingUid, setUnblockingUid] = useState<string | null>(null);
+
+  if (!isOpen) return null;
+
+  const handleToggleShowActive = async () => {
+    if (updatingActive) return;
+    setUpdatingActive(true);
+    try {
+      const next = !showActive;
+      await updateShowActiveSetting(uid, next);
+      onNotify(next ? 'Active status turned on.' : 'Active status hidden.');
+    } catch {
+      onNotify('Could not update active status setting.');
+    } finally {
+      setUpdatingActive(false);
+    }
+  };
+
+  const handleUnblock = async (targetUid: string) => {
+    setUnblockingUid(targetUid);
+    try {
+      await unblockUser(uid, targetUid);
+      onNotify('Account unblocked.');
+    } catch {
+      onNotify('Could not unblock account.');
+    } finally {
+      setUnblockingUid(null);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Messages Settings"
+      className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/80 p-0 sm:p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-[440px] rounded-t-3xl sm:rounded-2xl border border-[#27272A] bg-[#111114] p-5 shadow-2xl space-y-4"
+      >
+        <div className="flex items-center justify-between border-b border-[#27272A] pb-3">
+          <h2 className="font-display text-base font-bold text-[#FAFAFA]">
+            Messaging Settings
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close settings"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA] cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Show when I'm active toggle */}
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#27272A] bg-[#09090B] px-4 py-3">
+          <div className="flex items-start gap-3">
+            <Eye className="h-5 w-5 text-emerald-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs font-bold text-[#FAFAFA]">Show when I&apos;m active</p>
+              <p className="text-[11px] text-[#71717A]">
+                Accepted friends see your green dot and last active time
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showActive}
+            disabled={updatingActive}
+            onClick={() => void handleToggleShowActive()}
+            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+              showActive ? 'bg-[#0084FF]' : 'bg-[#27272A]'
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${
+                showActive ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Chat Notifications Toggle */}
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#27272A] bg-[#09090B] px-4 py-3">
+          <div className="flex items-start gap-3">
+            <Bell className="h-5 w-5 text-[#0084FF] shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs font-bold text-[#FAFAFA]">Chat notifications</p>
+              <p className="text-[11px] text-[#71717A]">
+                Get alerted when friends send new messages
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={notificationsEnabled}
+            onClick={() => onToggleNotifications(!notificationsEnabled)}
+            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+              notificationsEnabled ? 'bg-[#0084FF]' : 'bg-[#27272A]'
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${
+                notificationsEnabled ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Friend Requests Shortcut */}
+        <button
+          type="button"
+          onClick={() => {
+            onClose();
+            onOpenFriends();
+          }}
+          className="min-h-[48px] w-full flex items-center justify-between rounded-2xl border border-[#27272A] bg-[#09090B] px-4 py-3 text-left hover:border-[#0084FF] cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-3">
+            <UserPlus className="h-5 w-5 text-[#0084FF]" />
+            <span className="text-xs font-bold text-[#FAFAFA]">
+              Friend Requests &amp; Friends
+            </span>
+          </span>
+          {pendingRequestsCount > 0 && (
+            <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-500 px-1.5 text-[11px] font-bold text-white">
+              {pendingRequestsCount}
+            </span>
+          )}
+        </button>
+
+        {/* Blocked Accounts */}
+        <div className="rounded-2xl border border-[#27272A] bg-[#09090B] p-4 space-y-2">
+          <div className="flex items-center gap-2">
+            <Shield className="h-4 w-4 text-[#A1A1AA]" />
+            <p className="text-xs font-bold text-[#FAFAFA]">
+              Blocked Users ({blockedUids.length})
+            </p>
+          </div>
+          {blockedUids.length === 0 ? (
+            <p className="text-[11px] text-[#71717A]">No blocked accounts.</p>
+          ) : (
+            <div className="space-y-1.5 max-h-32 overflow-y-auto">
+              {blockedUids.map((bUid) => (
+                <div
+                  key={bUid}
+                  className="flex items-center justify-between rounded-xl bg-[#111114] px-3 py-1.5 text-xs"
+                >
+                  <span className="font-mono text-[11px] text-[#A1A1AA] truncate max-w-[200px]">
+                    {bUid}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={unblockingUid === bUid}
+                    onClick={() => void handleUnblock(bUid)}
+                    className="text-xs font-semibold text-[#0084FF] hover:underline cursor-pointer"
+                  >
+                    {unblockingUid === bUid ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      'Unblock'
+                    )}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

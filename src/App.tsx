@@ -6,6 +6,8 @@ import {
   BatteryLow,
   BatteryMedium,
   Download,
+  ExternalLink,
+  MessageCircle,
   MessageSquare,
   Play,
   Sparkles,
@@ -30,18 +32,22 @@ import {
   type ChessRoomState,
   type ChessRoomSummary,
   type ClientWsEvent,
+  type Conversation,
   type DownloadQualityTier,
+  type Friendship,
   type HomeCategoryChip,
+  type MessengerUser,
   type Movie,
   type MovieChatReference,
   type MovieGenre,
   type MovieQuality,
+  type MusicSubmission,
   type OnlineUser,
-  type PrivateChatThread,
   type ReelPost,
   type ServerWsEvent,
   type UpcomingMovie,
   type UserNotificationItem,
+  type UserStatus,
   type WatchPartyState,
 } from './types/cinema';
 import { enrichMovie } from './utils/movieMetadata';
@@ -81,12 +87,27 @@ import { MusicPlayerBar } from './components/MusicPlayerBar';
 import { TempleLogoIcon } from './components/TempleLogo';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
-  buildPrivateChatId,
   subscribeMyBlocks,
-  subscribeMyChats,
   subscribeNotifications,
 } from './services/socialService';
-import type { ActivePrivateChatPartner } from './components/PrivateChatView';
+import {
+  buildPairId,
+  startMessengerPresence,
+  subscribeAcceptedFriendsPresence,
+  subscribeMessengerUser,
+  subscribeMyConversations,
+  subscribeMyFriendships,
+  subscribeVisibleStatuses,
+} from './services/messengerService';
+import {
+  buildApprovedMovieFromSubmission,
+  deleteMusicSubmission,
+  markMusicSubmissionApproved,
+  markMusicSubmissionRejected,
+  subscribeAdminMusicSubmissions,
+  subscribeMyMusicSubmissions,
+} from './services/musicSubmissionsService';
+import type { ActiveMessengerPartner } from './components/messenger/MessagesShell';
 import type { UserWatchStats } from './components/MyStatsModal';
 
 const ComingSoon = lazy(() =>
@@ -159,8 +180,14 @@ const LegalPage = lazy(() =>
 const ReelsView = lazy(() =>
   import('./components/ReelsView').then((m) => ({ default: m.ReelsView }))
 );
-const PrivateChatView = lazy(() =>
-  import('./components/PrivateChatView').then((m) => ({ default: m.PrivateChatView }))
+const MessagesShell = lazy(() =>
+  import('./components/messenger/MessagesShell').then((m) => ({ default: m.MessagesShell }))
+);
+const MenuView = lazy(() =>
+  import('./components/menu/MenuView').then((m) => ({ default: m.MenuView }))
+);
+const GeminiAIChatView = lazy(() =>
+  import('./components/menu/GeminiAIChatView').then((m) => ({ default: m.GeminiAIChatView }))
 );
 const ProfileViewModal = lazy(() =>
   import('./components/ProfileViewModal').then((m) => ({ default: m.ProfileViewModal }))
@@ -346,6 +373,7 @@ function getOrCreateGuestName(): string {
 function toMobileNavTab(view: AppMainView): MobileNavTab {
   if (view === 'reels') return 'reels';
   if (view === 'chat') return 'chat';
+  if (view === 'menu' || view === 'gemini-ai') return 'menu';
   if (
     view === 'lounge' ||
     view === 'terms' ||
@@ -365,6 +393,8 @@ function getInitialMainView(): AppMainView {
   if (
     viewParam === 'reels' ||
     viewParam === 'chat' ||
+    viewParam === 'menu' ||
+    viewParam === 'gemini-ai' ||
     viewParam === 'search' ||
     viewParam === 'downloads' ||
     viewParam === 'games' ||
@@ -380,6 +410,8 @@ function getInitialMainView(): AppMainView {
   const pathname = window.location.pathname.replace(/\/+$/, '').toLowerCase();
   if (pathname === '/reels') return 'reels';
   if (pathname === '/chat') return 'chat';
+  if (pathname === '/menu') return 'menu';
+  if (pathname === '/gemini-ai') return 'gemini-ai';
   if (pathname === '/search') return 'search';
   if (pathname === '/downloads') return 'downloads';
   if (pathname === '/games') return 'games';
@@ -396,7 +428,17 @@ function syncMainViewInUrl(view: AppMainView) {
   try {
     const url = new URL(window.location.href);
     const legalPaths = new Set(['/terms', '/terms-of-service', '/disclaimer', '/dmca', '/dmca-policy']);
-    const appPaths = new Set(['/reels', '/chat', '/search', '/downloads', '/games', '/enhancer', '/lounge']);
+    const appPaths = new Set([
+      '/reels',
+      '/chat',
+      '/menu',
+      '/gemini-ai',
+      '/search',
+      '/downloads',
+      '/games',
+      '/enhancer',
+      '/lounge',
+    ]);
     if (view === 'home') {
       url.searchParams.delete('view');
       url.searchParams.delete('reel');
@@ -551,12 +593,25 @@ export default function App() {
   const [pendingMovieRef, setPendingMovieRef] = useState<MovieChatReference | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Social state: Profiles, Reels, 1:1 Private Chat, Blocks & In-App Notifications
+  // Social state: Profiles, Reels, Messenger (Friends, 1:1 Chat & 24h Status), Blocks & Notifications
   const [blockedUids, setBlockedUids] = useState<Set<string>>(() => new Set());
-  const [privateChats, setPrivateChats] = useState<PrivateChatThread[]>([]);
+  const [friendships, setFriendships] = useState<Friendship[]>([]);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [statuses, setStatuses] = useState<UserStatus[]>([]);
+  const [myMessengerUser, setMyMessengerUser] = useState<MessengerUser | null>(null);
+  const [friendPresenceMap, setFriendPresenceMap] = useState<Record<string, MessengerUser>>({});
   const [notifications, setNotifications] = useState<UserNotificationItem[]>([]);
   const [viewedProfileUid, setViewedProfileUid] = useState<string | null>(null);
-  const [activePrivateChat, setActivePrivateChat] = useState<ActivePrivateChatPartner | null>(null);
+  const [activeMessengerPartner, setActiveMessengerPartner] = useState<ActiveMessengerPartner | null>(null);
+  const [messengerInitialTab, setMessengerInitialTab] = useState<'inbox' | 'friends'>('inbox');
+  const [chatNotificationsEnabled, setChatNotificationsEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return window.localStorage.getItem('tsm_chat_notifs') !== '0';
+    } catch {
+      return true;
+    }
+  });
   const [focusReelId, setFocusReelId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     return new URLSearchParams(window.location.search).get('reel');
@@ -566,6 +621,9 @@ export default function App() {
     movie?: Movie | null;
   } | null>(null);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  const [myMusicSubmissions, setMyMusicSubmissions] = useState<MusicSubmission[]>([]);
+  const [adminMusicSubmissions, setAdminMusicSubmissions] = useState<MusicSubmission[]>([]);
+  const previousMainViewRef = useRef<AppMainView>('home');
 
   const [isOffline, setIsOffline] = useState(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
@@ -716,39 +774,120 @@ export default function App() {
     if (!authReady) return;
     if (!user) {
       setBlockedUids(new Set());
-      setPrivateChats([]);
+      setFriendships([]);
+      setConversations([]);
+      setStatuses([]);
+      setMyMessengerUser(null);
+      setFriendPresenceMap({});
       setNotifications([]);
-      setActivePrivateChat(null);
+      setMyMusicSubmissions([]);
+      setAdminMusicSubmissions([]);
+      setActiveMessengerPartner(null);
       setIsNotificationsOpen(false);
       return;
     }
     const unsubBlocks = subscribeMyBlocks(user.uid, (next) => setBlockedUids(next));
-    const unsubChats = subscribeMyChats(user.uid, (threads) => setPrivateChats(threads));
+    const unsubFriendships = subscribeMyFriendships(user.uid, (items) => setFriendships(items));
+    const unsubConversations = subscribeMyConversations(user.uid, (items) => setConversations(items));
+    const unsubStatuses = subscribeVisibleStatuses(user.uid, (items) => setStatuses(items));
+    const unsubMyMessenger = subscribeMessengerUser(user.uid, (docUser) =>
+      setMyMessengerUser(docUser)
+    );
     const unsubNotifs = subscribeNotifications(user.uid, (items) => setNotifications(items));
+    const unsubMyMusic = subscribeMyMusicSubmissions(user.uid, (items) =>
+      setMyMusicSubmissions(items)
+    );
+    const unsubAdminMusic = isAdmin
+      ? subscribeAdminMusicSubmissions((items) => setAdminMusicSubmissions(items))
+      : () => {
+          setAdminMusicSubmissions([]);
+        };
     return () => {
       unsubBlocks();
-      unsubChats();
+      unsubFriendships();
+      unsubConversations();
+      unsubStatuses();
+      unsubMyMessenger();
       unsubNotifs();
+      unsubMyMusic();
+      unsubAdminMusic();
     };
-  }, [authReady, user]);
+  }, [authReady, user, isAdmin]);
+
+  useEffect(() => {
+    if (!authReady || !user) return;
+    return startMessengerPresence({
+      uid: user.uid,
+      name: profile?.displayName || user.displayName || 'Member',
+      avatar: profile?.avatarUrl || user.photoURL || '',
+    });
+  }, [authReady, user, profile?.displayName, profile?.avatarUrl]);
+
+  const acceptedFriendUids = useMemo(() => {
+    if (!user) return [];
+    const uids: string[] = [];
+    for (const f of friendships) {
+      if (f.status !== 'accepted') continue;
+      const partnerUid = f.participants.find((id) => id !== user.uid);
+      if (partnerUid && !blockedUids.has(partnerUid)) {
+        uids.push(partnerUid);
+      }
+    }
+    return uids;
+  }, [user, friendships, blockedUids]);
+
+  useEffect(() => {
+    if (!authReady || !user) {
+      setFriendPresenceMap({});
+      return;
+    }
+    return subscribeAcceptedFriendsPresence(acceptedFriendUids, (presenceMap) =>
+      setFriendPresenceMap(presenceMap)
+    );
+  }, [authReady, user, acceptedFriendUids]);
 
   const unreadChatCount = useMemo(() => {
     if (!user) return 0;
-    return privateChats.reduce((sum, thread) => {
-      const partnerUid = thread.participants.find((id) => id !== user.uid);
-      if (partnerUid && blockedUids.has(partnerUid)) return sum;
-      return sum + (thread.unreadCounts[user.uid] || 0);
+    const acceptedSet = new Set(acceptedFriendUids);
+    return conversations.reduce((sum, conv) => {
+      const partnerUid = conv.participants.find((id) => id !== user.uid);
+      if (!partnerUid || !acceptedSet.has(partnerUid) || blockedUids.has(partnerUid)) {
+        return sum;
+      }
+      return sum + (conv.unreadCount[user.uid] || 0);
     }, 0);
-  }, [user, privateChats, blockedUids]);
+  }, [user, conversations, acceptedFriendUids, blockedUids]);
+
+  const pendingFriendRequestsCount = useMemo(() => {
+    if (!user) return 0;
+    return friendships.filter(
+      (f) => f.status === 'pending' && f.friendId === user.uid && !blockedUids.has(f.userId)
+    ).length;
+  }, [user, friendships, blockedUids]);
 
   const unreadNotifCount = useMemo(
     () => notifications.filter((n) => !n.read).length,
     [notifications]
   );
 
+  const menuNotificationCount = unreadNotifCount + pendingFriendRequestsCount;
+
+  const handleToggleChatNotifications = useCallback(
+    (enabled: boolean) => {
+      setChatNotificationsEnabled(enabled);
+      try {
+        window.localStorage.setItem('tsm_chat_notifs', enabled ? '1' : '0');
+      } catch {
+        // Ignore storage error
+      }
+      showNotice(enabled ? 'Chat notifications turned on.' : 'Chat notifications muted.');
+    },
+    [showNotice]
+  );
+
   const handleRequireSocialAuth = useCallback(() => {
     setAuthModalState({ open: true, mode: 'login' });
-    showNotice('Log in or sign up to use Profiles, Reels, and Private Chat.');
+    showNotice('Log in or sign up to use Profiles, Reels, Friends, and Messages.');
   }, [showNotice]);
 
   const tryDailyNotifyRef = useRef(tryDispatchDailyNotification);
@@ -760,10 +899,12 @@ export default function App() {
     if (!isAdmin && collectionView === 'uploads') {
       setCollectionView('all');
     }
-    if (!isAdmin && isUploadOpen) {
+    if (!user && isUploadOpen) {
+      setIsUploadOpen(false);
+    } else if (!isAdmin && uploadInitialMediaKind !== 'music' && isUploadOpen) {
       setIsUploadOpen(false);
     }
-  }, [isAdmin, collectionView, isUploadOpen]);
+  }, [user, isAdmin, collectionView, isUploadOpen, uploadInitialMediaKind]);
 
   const buildCombinedCatalog = useCallback(
     (baseMovies: Movie[], fallbackToStatic = true): Movie[] => {
@@ -1800,16 +1941,12 @@ export default function App() {
   const handleOpenMusicUpload = useCallback(() => {
     if (!user) {
       setAuthModalState({ open: true, mode: 'login' });
-      showNotice('Log in with the administrator account to upload music.');
-      return;
-    }
-    if (!isAdmin) {
-      showNotice('Only the site administrator can upload music.');
+      showNotice('Log in or sign up to upload music (pending admin approval).');
       return;
     }
     setUploadInitialMediaKind('music');
     setIsUploadOpen(true);
-  }, [user, isAdmin, showNotice]);
+  }, [user, showNotice]);
 
   const handleSelectCollection = useCallback(
     (view: CollectionFilter) => {
@@ -2002,6 +2139,41 @@ export default function App() {
     });
   };
 
+  const handleApproveMusicSubmission = async (submission: MusicSubmission) => {
+    if (!isAdmin || !user) return;
+    const newMovie = buildApprovedMovieFromSubmission(submission);
+    try {
+      const token = await getIdToken();
+      if (token) {
+        await fetch(resolveApiUrl('/api/movies/cloudinary'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(newMovie),
+        });
+      }
+    } catch {
+      // Static host or offline — Firestore persists the published track
+    }
+    handleCreateCloudinaryMovie(newMovie);
+    await markMusicSubmissionApproved(submission.submissionId, user.uid, newMovie.id);
+    showNotice(`Approved & published "${newMovie.title}" to Temple Music!`);
+  };
+
+  const handleRejectMusicSubmission = async (submissionId: string, reason: string) => {
+    if (!isAdmin || !user) return;
+    await markMusicSubmissionRejected(submissionId, user.uid, reason);
+    showNotice('Music submission declined.');
+  };
+
+  const handleDeleteMusicSubmission = async (submissionId: string) => {
+    if (!user) return;
+    await deleteMusicSubmission(submissionId);
+    showNotice('Music submission removed.');
+  };
+
   const handleAdminEditMovie = async (movieId: string, updates: AdminMovieUpdatePayload) => {
     if (!isAdmin) return;
     const existingMovie = movies.find((m) => m.id === movieId);
@@ -2120,14 +2292,26 @@ export default function App() {
     } else if (mainView === 'reels') {
       document.title = 'Reels — TEMPLE CINEMA';
     } else if (mainView === 'chat') {
-      document.title = 'Private Chat — TEMPLE CINEMA';
+      document.title = 'Messages — TEMPLE CINEMA';
+    } else if (mainView === 'menu') {
+      document.title = 'Menu — TEMPLE CINEMA';
+    } else if (mainView === 'gemini-ai') {
+      document.title = 'Gemini AI — TEMPLE CINEMA';
     } else {
       document.title = 'TEMPLE CINEMA — templesolosmovies.com';
     }
   }, [mainView]);
 
   const navigateToView = useCallback((view: AppMainView, anchorId?: string) => {
-    setMainView(view);
+    setMainView((prev) => {
+      if (
+        (view === 'reels' || view === 'menu' || view === 'chat') &&
+        prev !== view
+      ) {
+        previousMainViewRef.current = prev;
+      }
+      return view;
+    });
     setMobileNavTab(toMobileNavTab(view));
     syncMainViewInUrl(view);
     if (anchorId === 'ai-transcribe') {
@@ -2150,8 +2334,8 @@ export default function App() {
         handleRequireSocialAuth();
         return;
       }
-      const { chatId } = buildPrivateChatId(user.uid, partner.uid);
-      setActivePrivateChat({ chatId, partner });
+      setMessengerInitialTab('inbox');
+      setActiveMessengerPartner(partner);
       navigateToView('chat');
     },
     [user, handleRequireSocialAuth, navigateToView]
@@ -2181,21 +2365,19 @@ export default function App() {
         handleRequireSocialAuth();
         return;
       }
-      const chatId = item.targetId || buildPrivateChatId(user.uid, item.actorUid).chatId;
-      const existing = privateChats.find((c) => c.chatId === chatId);
+      const pairId = item.targetId || buildPairId(user.uid, item.actorUid).pairId;
+      const existing = conversations.find((c) => c.id === pairId);
       const partnerUid =
         existing?.participants.find((id) => id !== user.uid) || item.actorUid;
-      setActivePrivateChat({
-        chatId,
-        partner: {
-          uid: partnerUid,
-          displayName: existing?.participantNames[partnerUid] || item.actorName || 'Member',
-          avatarUrl: existing?.participantAvatars[partnerUid] || item.actorAvatarUrl || '',
-        },
+      setMessengerInitialTab('inbox');
+      setActiveMessengerPartner({
+        uid: partnerUid,
+        displayName: existing?.participantNames[partnerUid] || item.actorName || 'Member',
+        avatarUrl: existing?.participantAvatars[partnerUid] || item.actorAvatarUrl || '',
       });
       navigateToView('chat');
     },
-    [user, privateChats, handleRequireSocialAuth, navigateToView]
+    [user, conversations, handleRequireSocialAuth, navigateToView]
   );
 
   const handleGlobalSearchChange = useCallback((nextQuery: string) => {
@@ -2504,45 +2686,51 @@ export default function App() {
         </div>
       )}
 
-      <Header
-        activeView={mainView}
-        searchQuery={searchQuery}
-        searchInputRef={searchInputRef}
-        userStats={userWatchStats}
-        unreadChatCount={unreadChatCount}
-        unreadNotificationsCount={unreadNotifCount}
-        onSelectView={navigateToView}
-        onSearchChange={handleGlobalSearchChange}
-        onOpenUpload={handleOpenUpload}
-        onOpenAdminPanel={() => setIsAdminPanelOpen(true)}
-        onOpenAuth={(mode) => setAuthModalState({ open: true, mode })}
-        onOpenStats={() => setIsStatsOpen(true)}
-        onOpenMyProfile={() => {
-          if (!user) {
-            handleRequireSocialAuth();
-            return;
+      {mainView !== 'reels' && (
+        <Header
+          activeView={mainView}
+          searchQuery={searchQuery}
+          searchInputRef={searchInputRef}
+          userStats={userWatchStats}
+          unreadChatCount={unreadChatCount}
+          unreadNotificationsCount={unreadNotifCount}
+          menuNotificationCount={menuNotificationCount}
+          onSelectView={navigateToView}
+          onSearchChange={handleGlobalSearchChange}
+          onOpenUpload={handleOpenUpload}
+          onOpenAdminPanel={() => setIsAdminPanelOpen(true)}
+          pendingMusicApprovalsCount={
+            adminMusicSubmissions.filter((s) => s.status === 'pending').length
           }
-          setViewedProfileUid(user.uid);
-        }}
-        onOpenNotifications={() => {
-          if (!user) {
-            handleRequireSocialAuth();
-            return;
-          }
-          setIsNotificationsOpen(true);
-        }}
-        onOpenSettings={() => setIsSettingsOpen(true)}
-        onOpenWatchParty={() => setIsWatchPartyOpen(true)}
-        onScrollToChat={scrollToChat}
-        onSelectCollection={handleSelectCollection}
-        onSelectLanguage={updateLanguagePreference}
-        activeMovie={selectedMovie}
-        onShareSite={() => handleShareSiteLink(selectedMovie)}
-        onLoggedOut={() => {
-          setCollectionView('all');
-          showNotice('You have logged out.');
-        }}
-      />
+          onOpenAuth={(mode) => setAuthModalState({ open: true, mode })}
+          onOpenStats={() => setIsStatsOpen(true)}
+          onOpenMyProfile={() => {
+            if (!user) {
+              handleRequireSocialAuth();
+              return;
+            }
+            setViewedProfileUid(user.uid);
+          }}
+          onOpenNotifications={() => {
+            if (!user) {
+              handleRequireSocialAuth();
+              return;
+            }
+            setIsNotificationsOpen(true);
+          }}
+          onOpenSettings={() => setIsSettingsOpen(true)}
+          onOpenWatchParty={() => setIsWatchPartyOpen(true)}
+          onScrollToChat={scrollToChat}
+          onSelectCollection={handleSelectCollection}
+          onSelectLanguage={updateLanguagePreference}
+          activeMovie={selectedMovie}
+          onShareSite={() => handleShareSiteLink(selectedMovie)}
+          onLoggedOut={() => {
+            setCollectionView('all');
+            showNotice('You have logged out.');
+          }}
+        />
+      )}
 
       {isOffline && (
         <div
@@ -2617,13 +2805,19 @@ export default function App() {
       {notice && !isMicBusy && (
         <div
           role="status"
-          className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] lg:bottom-5 left-1/2 z-50 -translate-x-1/2 max-w-[calc(100vw-2rem)] break-words text-center rounded-lg border border-[#E5A93B]/40 bg-[#18181B] px-4 py-2.5 text-xs font-medium text-[#FAFAFA] shadow-xl"
+          className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] lg:bottom-5 left-1/2 z-[80] -translate-x-1/2 max-w-[calc(100vw-2rem)] break-words text-center rounded-lg border border-[#E5A93B]/40 bg-[#18181B] px-4 py-2.5 text-xs font-medium text-[#FAFAFA] shadow-xl"
         >
           {notice}
         </div>
       )}
 
-      <main className={`flex-1 w-full max-w-full ${isMicBusy ? 'pb-6' : 'pb-20 lg:pb-6'}`}>
+      <main
+        className={`flex-1 w-full max-w-full ${
+          mainView === 'menu' || mainView === 'gemini-ai' || mainView === 'chat'
+            ? 'bg-[#F0F2F5]'
+            : ''
+        } ${isMicBusy ? 'pb-6' : 'pb-20 lg:pb-6'}`}
+      >
         {mainView === 'home' && (
           <>
             {isLoading && movies.length === 0 ? (
@@ -2662,6 +2856,8 @@ export default function App() {
                       <Suspense fallback={null}>
                         <MusicShowcaseRow
                           movies={movies}
+                          mySubmissions={myMusicSubmissions}
+                          onWithdrawSubmission={(id) => void handleDeleteMusicSubmission(id)}
                           onOpenMovie={handleOpenMovieDirect}
                           onDownloadMovie={handleDownloadMovie}
                           isAdmin={isAdmin}
@@ -2739,6 +2935,8 @@ export default function App() {
                           <Suspense fallback={null}>
                             <MusicShowcaseRow
                               movies={movies}
+                              mySubmissions={myMusicSubmissions}
+                              onWithdrawSubmission={(id) => void handleDeleteMusicSubmission(id)}
                               onOpenMovie={handleOpenMovieDirect}
                               onDownloadMovie={handleDownloadMovie}
                               isAdmin={isAdmin}
@@ -2935,6 +3133,19 @@ export default function App() {
                 blockedUids={blockedUids}
                 focusReelId={focusReelId}
                 onClearFocusReel={() => setFocusReelId(null)}
+                onBack={() =>
+                  navigateToView(
+                    previousMainViewRef.current === 'reels' ? 'home' : previousMainViewRef.current
+                  )
+                }
+                onOpenSearch={() => navigateToView('search', 'search-page')}
+                onOpenMyProfile={() => {
+                  if (!user) {
+                    handleRequireSocialAuth();
+                    return;
+                  }
+                  setViewedProfileUid(user.uid);
+                }}
                 onOpenProfile={(uid) => setViewedProfileUid(uid)}
                 onOpenMovieById={handleOpenById}
                 onShareReelToChat={(reel) => {
@@ -2952,27 +3163,104 @@ export default function App() {
         )}
 
         {mainView === 'chat' && (
-          <ErrorBoundary sectionName="Private Chat">
+          <ErrorBoundary sectionName="Messages">
             <Suspense
               fallback={
-                <div className="mx-auto max-w-[1440px] px-4 py-12 sm:px-6 lg:px-8 text-xs text-[#A1A1AA]">
-                  Loading Private Chat...
+                <div className="mx-auto max-w-[440px] px-4 py-12 text-xs text-[#65676B]">
+                  Loading Messages...
                 </div>
               }
             >
-              <PrivateChatView
+              <MessagesShell
                 movies={movies}
-                chats={privateChats}
+                friendships={friendships}
+                conversations={conversations}
+                statuses={statuses}
+                myMessengerUser={myMessengerUser}
+                friendPresenceMap={friendPresenceMap}
                 blockedUids={blockedUids}
-                selectedChat={activePrivateChat}
-                onSelectChat={setActivePrivateChat}
-                onOpenProfile={(uid) => setViewedProfileUid(uid)}
-                onOpenReelId={handleOpenReelId}
+                notificationsEnabled={chatNotificationsEnabled}
+                selectedPartner={activeMessengerPartner}
+                initialTab={messengerInitialTab}
+                onSelectPartner={setActiveMessengerPartner}
+                onToggleNotifications={handleToggleChatNotifications}
+                onBack={() => navigateToView(previousMainViewRef.current || 'home', 'spotlight')}
+                onOpenReels={() => navigateToView('reels')}
                 onOpenMovieById={handleOpenById}
-                onOpenLounge={() => navigateToView('lounge', 'community-chat')}
+                onOpenReelId={handleOpenReelId}
+                onOpenProfile={(uid) => setViewedProfileUid(uid)}
+                onStartWatchParty={() => setIsWatchPartyOpen(true)}
                 onRequireAuth={handleRequireSocialAuth}
                 onNotify={showNotice}
               />
+            </Suspense>
+          </ErrorBoundary>
+        )}
+
+        {mainView === 'menu' && (
+          <ErrorBoundary sectionName="Menu">
+            <Suspense
+              fallback={
+                <div className="mx-auto max-w-[440px] px-4 py-12 text-xs text-[#65676B]">
+                  Loading Menu...
+                </div>
+              }
+            >
+              <MenuView
+                unreadNotificationsCount={unreadNotifCount}
+                unreadChatCount={unreadChatCount}
+                pendingFriendRequestsCount={pendingFriendRequestsCount}
+                showActive={myMessengerUser?.showActive !== false}
+                onBack={() => navigateToView(previousMainViewRef.current || 'home', 'spotlight')}
+                onOpenProfile={() => {
+                  if (!user) {
+                    handleRequireSocialAuth();
+                    return;
+                  }
+                  setViewedProfileUid(user.uid);
+                }}
+                onOpenAuth={(mode) => setAuthModalState({ open: true, mode })}
+                onOpenMessages={() => {
+                  setMessengerInitialTab('inbox');
+                  setActiveMessengerPartner(null);
+                  navigateToView('chat');
+                }}
+                onOpenFriends={() => {
+                  setMessengerInitialTab('friends');
+                  setActiveMessengerPartner(null);
+                  navigateToView('chat');
+                }}
+                onOpenReels={() => navigateToView('reels')}
+                onOpenGeminiAI={() => navigateToView('gemini-ai')}
+                onOpenNotifications={() => {
+                  if (!user) {
+                    handleRequireSocialAuth();
+                    return;
+                  }
+                  setIsNotificationsOpen(true);
+                }}
+                onOpenAppSettings={() => setIsSettingsOpen(true)}
+                onLogOutToLogin={() => {
+                  setCollectionView('all');
+                  setAuthModalState({ open: true, mode: 'login' });
+                  showNotice('You have logged out.');
+                }}
+                onNotify={showNotice}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        )}
+
+        {mainView === 'gemini-ai' && (
+          <ErrorBoundary sectionName="Gemini AI">
+            <Suspense
+              fallback={
+                <div className="mx-auto max-w-[440px] px-4 py-12 text-xs text-[#65676B]">
+                  Loading Gemini AI...
+                </div>
+              }
+            >
+              <GeminiAIChatView onBack={() => navigateToView('menu')} />
             </Suspense>
           </ErrorBoundary>
         )}
@@ -3218,6 +3506,7 @@ export default function App() {
         )}
       </main>
 
+      {mainView !== 'reels' && mainView !== 'menu' && mainView !== 'gemini-ai' && mainView !== 'chat' && (
       <footer
         className={`border-t border-[#27272A] bg-[#0A0A0C] ${
           currentTrack && !isMiniDismissed
@@ -3320,22 +3609,6 @@ export default function App() {
               >
                 {t('footerChatLounge')}
               </button>
-              <a
-                href={WHATSAPP_CHANNEL_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-emerald-400 hover:text-emerald-300 transition-colors"
-              >
-                {t('joinWhatsappChannel')}
-              </a>
-              <a
-                href={TELEGRAM_CHANNEL_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sky-400 hover:text-sky-300 transition-colors"
-              >
-                Join Telegram Channel
-              </a>
               <button
                 type="button"
                 onClick={() => setIsSettingsOpen(true)}
@@ -3355,6 +3628,54 @@ export default function App() {
               )}
             </div>
           </div>
+
+          <section
+            aria-label="Official Channels"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#27272A] bg-[#111114]/80 px-4 py-3.5"
+          >
+            <div className="space-y-0.5 text-center sm:text-left">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#E6A93C]">
+                Official Community Channels
+              </p>
+              <p className="text-xs text-[#A1A1AA]">
+                Follow instant movie drops, Temple Music releases & watch party alerts.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2.5">
+              <a
+                href={WHATSAPP_CHANNEL_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-950/30 px-3.5 py-2 text-xs font-medium text-emerald-200 transition-colors hover:border-emerald-400/60 hover:bg-emerald-950/50 hover:text-emerald-100"
+              >
+                <MessageCircle className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                <span>{t('joinWhatsappChannel')}</span>
+                <ExternalLink className="h-3 w-3 text-emerald-400/80 shrink-0" aria-hidden="true" />
+              </a>
+
+              <a
+                href={TELEGRAM_CHANNEL_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-sky-500/35 bg-sky-950/30 px-3.5 py-2 text-xs font-medium text-sky-200 transition-colors hover:border-sky-400/60 hover:bg-sky-950/50 hover:text-sky-100"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  className="h-4 w-4 text-sky-400 shrink-0"
+                  aria-hidden="true"
+                >
+                  <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 0 0-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.74-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .38z" />
+                </svg>
+                <span>Join Telegram Channel</span>
+                <span className="hidden sm:inline font-mono text-[11px] text-sky-300/90">
+                  (@templesolosmovies)
+                </span>
+                <ExternalLink className="h-3 w-3 text-sky-400/80 shrink-0" aria-hidden="true" />
+              </a>
+            </div>
+          </section>
 
           <div className="flex flex-wrap items-center justify-center sm:justify-between gap-3 border-t border-[#27272A]/80 pt-4 text-xs text-[#A1A1AA]">
             <nav aria-label="Legal policies" className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
@@ -3416,6 +3737,7 @@ export default function App() {
           </div>
         </div>
       </footer>
+      )}
 
       <ErrorBoundary sectionName="Cinema Dialogs" compact>
         <Suspense fallback={null}>
@@ -3431,13 +3753,17 @@ export default function App() {
           />
         )}
 
-        {isAdmin && isUploadOpen && (
+        {isUploadOpen && (isAdmin || (Boolean(user) && uploadInitialMediaKind === 'music')) && (
           <UploadMovieModal
             isOpen={isUploadOpen}
             defaultUploader={activeUsername}
             initialMediaKind={uploadInitialMediaKind}
+            isAdmin={Boolean(isAdmin)}
             onClose={() => setIsUploadOpen(false)}
             onUploaded={handleUploadedMovie}
+            onSubmittedPendingMusic={(sub) =>
+              showNotice(`"${sub.title}" uploaded! Status: Pending admin approval.`)
+            }
           />
         )}
 
@@ -3445,11 +3771,15 @@ export default function App() {
           <AdminUploadModal
             isOpen={isAdminPanelOpen}
             movies={movies}
+            musicSubmissions={adminMusicSubmissions}
             defaultUploader={activeUsername}
             onClose={() => setIsAdminPanelOpen(false)}
             onCreateMovie={handleCreateCloudinaryMovie}
             onEditMovie={handleAdminEditMovie}
             onDeleteMovie={handleAdminDeleteMovie}
+            onApproveMusicSubmission={handleApproveMusicSubmission}
+            onRejectMusicSubmission={handleRejectMusicSubmission}
+            onDeleteMusicSubmission={handleDeleteMusicSubmission}
             onNotify={showNotice}
           />
         )}
@@ -3619,24 +3949,22 @@ export default function App() {
             isOpen={Boolean(shareToChatTarget)}
             reelToShare={shareToChatTarget.reel || null}
             movieToShare={shareToChatTarget.movie || null}
-            chats={privateChats}
+            friendships={friendships}
+            conversations={conversations}
+            friendPresenceMap={friendPresenceMap}
             blockedUids={blockedUids}
             onClose={() => setShareToChatTarget(null)}
-            onSent={(chatId, recipientName) => {
+            onSent={(_conversationId, partner) => {
               setShareToChatTarget(null);
-              showNotice(`Shared to ${recipientName}`);
-              const existing = privateChats.find((c) => c.chatId === chatId);
-              const partnerUid = existing?.participants.find((id) => id !== user?.uid);
-              if (existing && partnerUid) {
-                setActivePrivateChat({
-                  chatId,
-                  partner: {
-                    uid: partnerUid,
-                    displayName: existing.participantNames[partnerUid] || recipientName,
-                    avatarUrl: existing.participantAvatars[partnerUid] || '',
-                  },
-                });
-              }
+              showNotice(`Shared to ${partner.displayName}`);
+              setMessengerInitialTab('inbox');
+              setActiveMessengerPartner(partner);
+            }}
+            onOpenFriends={() => {
+              setShareToChatTarget(null);
+              setMessengerInitialTab('friends');
+              setActiveMessengerPartner(null);
+              navigateToView('chat');
             }}
             onNotify={showNotice}
           />
@@ -3675,44 +4003,53 @@ export default function App() {
       </Suspense>
       </ErrorBoundary>
 
-      <MusicPlayerBar />
+      {mainView !== 'reels' && (
+        <>
+          <MusicPlayerBar />
 
-      <BottomNavBar
-        activeTab={mobileNavTab}
-        activeDownloadsCount={activeDownloadsCount}
-        unreadChatCount={unreadChatCount}
-        onSelectHome={() => {
-          setCollectionView('all');
-          setSelectedGenre('All');
-          navigateToView('home', 'spotlight');
-        }}
-        onSelectReels={() => {
-          navigateToView('reels');
-        }}
-        onSelectChat={() => {
-          navigateToView('chat');
-        }}
-        onSelectSearch={() => {
-          navigateToView('search', 'search-page');
-        }}
-        onSelectDownloads={() => {
-          setCollectionView('all');
-          setSelectedGenre('All');
-          setCatalogSort('downloads');
-          navigateToView('downloads', 'catalog');
-        }}
-        onSelectGames={() => {
-          navigateToView('games', 'games-section');
-        }}
-        onSelectProfile={() => {
-          setMobileNavTab('profile');
-          if (user) {
-            setViewedProfileUid(user.uid);
-          } else {
-            setIsStatsOpen(true);
-          }
-        }}
-      />
+          <BottomNavBar
+            activeTab={mobileNavTab}
+            activeDownloadsCount={activeDownloadsCount}
+            unreadChatCount={unreadChatCount}
+            menuNotificationCount={menuNotificationCount}
+            onSelectHome={() => {
+              setCollectionView('all');
+              setSelectedGenre('All');
+              navigateToView('home', 'spotlight');
+            }}
+            onSelectReels={() => {
+              navigateToView('reels');
+            }}
+            onSelectChat={() => {
+              setMessengerInitialTab('inbox');
+              navigateToView('chat');
+            }}
+            onSelectSearch={() => {
+              navigateToView('search', 'search-page');
+            }}
+            onSelectDownloads={() => {
+              setCollectionView('all');
+              setSelectedGenre('All');
+              setCatalogSort('downloads');
+              navigateToView('downloads', 'catalog');
+            }}
+            onSelectGames={() => {
+              navigateToView('games', 'games-section');
+            }}
+            onSelectProfile={() => {
+              setMobileNavTab('profile');
+              if (user) {
+                setViewedProfileUid(user.uid);
+              } else {
+                setIsStatsOpen(true);
+              }
+            }}
+            onSelectMenu={() => {
+              navigateToView('menu');
+            }}
+          />
+        </>
+      )}
     </div>
   );
 }
