@@ -48,6 +48,7 @@ export interface UserProfile {
   followersCount?: number;
   followingCount?: number;
   reelsCount?: number;
+  role?: 'user' | 'admin';
 }
 
 export interface SavedMovieEntry {
@@ -163,8 +164,13 @@ function ensureUserDocuments(user: User, preferredName?: string): Promise<void> 
       handleFirestoreError(err, OperationType.WRITE, publicPath);
     }
 
+    const isBootstrapAdmin = Boolean(
+      user.emailVerified && user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL
+    );
+
     const memberProfilePath = `profiles/${user.uid}`;
     const memberProfileRef = doc(db, 'profiles', user.uid);
+    let resolvedRole: 'user' | 'admin' = isBootstrapAdmin ? 'admin' : 'user';
     try {
       const memberSnap = await getDocFromServer(memberProfileRef);
       if (!memberSnap.exists()) {
@@ -174,6 +180,7 @@ function ensureUserDocuments(user: User, preferredName?: string): Promise<void> 
           username: sanitizeUsername(existingUsername, user.uid, displayName),
           bio: existingBio,
           avatarUrl: existingAvatarUrl,
+          role: resolvedRole,
           followersCount: 0,
           followingCount: 0,
           reelsCount: 0,
@@ -184,9 +191,56 @@ function ensureUserDocuments(user: User, preferredName?: string): Promise<void> 
           payload.favoriteGenre = existingFavoriteGenre;
         }
         await setDoc(memberProfileRef, payload);
+      } else {
+        const memberData = memberSnap.data() as { role?: unknown };
+        if (memberData.role === 'admin') {
+          resolvedRole = 'admin';
+        } else if (isBootstrapAdmin) {
+          resolvedRole = 'admin';
+          await updateDoc(memberProfileRef, {
+            role: 'admin',
+            updatedAt: serverTimestamp(),
+          });
+        } else if (memberData.role !== 'user') {
+          await updateDoc(memberProfileRef, {
+            role: 'user',
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, memberProfilePath);
+    }
+
+    if (isBootstrapAdmin && user.email) {
+      const adminDocRef = doc(db, 'admins', user.uid);
+      try {
+        const adminSnap = await getDocFromServer(adminDocRef);
+        if (!adminSnap.exists()) {
+          await setDoc(adminDocRef, {
+            uid: user.uid,
+            email: user.email.slice(0, 160),
+            grantedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `admins/${user.uid}`);
+      }
+    }
+
+    if (resolvedRole === 'admin') {
+      const recipientRef = doc(db, 'adminRecipients', user.uid);
+      try {
+        const recipientSnap = await getDocFromServer(recipientRef);
+        if (!recipientSnap.exists()) {
+          await setDoc(recipientRef, {
+            uid: user.uid,
+            grantedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `adminRecipients/${user.uid}`);
+      }
     }
 
     const messengerUserPath = `users/${user.uid}`;
@@ -326,10 +380,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       if (!isBootstrapAdmin) {
         const adminPath = `admins/${nextUser.uid}`;
+        let resolvedAdmin = false;
         try {
-          const adminSnap = await getDocFromServer(doc(db, 'admins', nextUser.uid));
-          const resolvedAdmin = adminSnap.exists();
+          const [adminSnap, memberSnap] = await Promise.all([
+            getDocFromServer(doc(db, 'admins', nextUser.uid)).catch(() => null),
+            getDocFromServer(doc(db, 'profiles', nextUser.uid)).catch(() => null),
+          ]);
+          const hasAdminDoc = Boolean(adminSnap?.exists());
+          const profileRole =
+            memberSnap && memberSnap.exists()
+              ? (memberSnap.data() as { role?: unknown }).role
+              : undefined;
+          resolvedAdmin = hasAdminDoc || profileRole === 'admin';
           setIsAdmin(resolvedAdmin);
+          console.log('[Auth] Admin role check:', {
+            uid: nextUser.uid,
+            role: resolvedAdmin ? 'admin' : 'user',
+          });
           try {
             localStorage.setItem(
               `tsm_auth_hint_${nextUser.uid}`,
@@ -348,6 +415,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             }
           }
         }
+      } else {
+        console.log('[Auth] Admin role check:', {
+          uid: nextUser.uid,
+          role: 'admin',
+          bootstrap: true,
+        });
       }
     });
     return unsub;
@@ -403,7 +476,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             followersCount?: number;
             followingCount?: number;
             reelsCount?: number;
+            role?: 'user' | 'admin';
           };
+          const isBootstrap = Boolean(
+            user.emailVerified && user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL
+          );
+          const role = data.role === 'admin' || isBootstrap ? 'admin' : 'user';
+          if (role === 'admin') {
+            setIsAdmin(true);
+            void setDoc(
+              doc(db, 'adminRecipients', user.uid),
+              { uid: user.uid, grantedAt: serverTimestamp() },
+              { merge: true }
+            ).catch(() => {});
+          }
           setProfile((prev) => ({
             uid: data.uid || user.uid,
             displayName: data.displayName || prev?.displayName || user.displayName || 'Member',
@@ -414,6 +500,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             followersCount: Number(data.followersCount) || 0,
             followingCount: Number(data.followingCount) || 0,
             reelsCount: Number(data.reelsCount) || 0,
+            role,
           }));
         }
       },

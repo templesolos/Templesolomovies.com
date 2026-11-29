@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'crypto';
 import zlib from 'zlib';
 import multer from 'multer';
 import { WebSocketServer, WebSocket } from 'ws';
+import webPush from 'web-push';
 import { attachFootballServer } from './server/footballSocket.ts';
 import { attachMusicRoutes } from './server/musicRoutes.ts';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
@@ -200,7 +201,21 @@ async function isAdminUser(verifiedUser: VerifiedFirebaseUser | null): Promise<b
     const resp = await fetch(url, {
       headers: { Authorization: `Bearer ${verifiedUser.idToken}` },
     });
-    const allowed = resp.ok;
+    let allowed = resp.ok;
+    if (!allowed) {
+      const profileUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/profiles/${encodeURIComponent(verifiedUser.uid)}`;
+      const profileResp = await fetch(profileUrl, {
+        headers: { Authorization: `Bearer ${verifiedUser.idToken}` },
+      });
+      if (profileResp.ok) {
+        const docJson = (await profileResp.json()) as {
+          fields?: Record<string, { stringValue?: string }>;
+        };
+        if (docJson.fields?.role?.stringValue === 'admin') {
+          allowed = true;
+        }
+      }
+    }
     if (adminRoleCache.size >= 200) {
       adminRoleCache.clear();
     }
@@ -1765,6 +1780,7 @@ async function startServer() {
   interface ConnectedClient {
     ws: WebSocket;
     userId: string;
+    authenticatedUid?: string;
     username: string;
     room: ChatRoomId;
     partyCode?: string;
@@ -1781,6 +1797,57 @@ async function startServer() {
   const watchParties = new Map<string, WatchPartyState>();
   const chessRooms = new Map<string, ChessRoomState>();
   const arcadeRooms = new Map<string, ArcadeRoomState>();
+
+  interface ServerCallSession {
+    callId: string;
+    initiatorUid: string;
+    isGroup: boolean;
+    participantUids: string[];
+    acceptedUids: Set<string>;
+    ringTimer?: ReturnType<typeof setTimeout>;
+  }
+
+  const activeCalls = new Map<string, ServerCallSession>();
+  const activeCallByUser = new Map<string, string>();
+
+  function sendDirectToUser(targetUid: string, event: ServerWsEvent): boolean {
+    const payload = JSON.stringify(event);
+    let delivered = false;
+    for (const [socket, c] of clients.entries()) {
+      const uid = c.authenticatedUid || c.userId;
+      if (uid === targetUid && socket.readyState === WebSocket.OPEN) {
+        socket.send(payload);
+        delivered = true;
+      }
+    }
+    return delivered;
+  }
+
+  function hasOtherOpenSocketForUser(targetUid: string, excludingWs: WebSocket): boolean {
+    for (const [socket, c] of clients.entries()) {
+      if (socket === excludingWs) continue;
+      const uid = c.authenticatedUid || c.userId;
+      if (uid === targetUid && socket.readyState === WebSocket.OPEN) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function cleanupCallSession(callId: string) {
+    const session = activeCalls.get(callId);
+    if (!session) return;
+    if (session.ringTimer) {
+      clearTimeout(session.ringTimer);
+      session.ringTimer = undefined;
+    }
+    for (const uid of session.participantUids) {
+      if (activeCallByUser.get(uid) === callId) {
+        activeCallByUser.delete(uid);
+      }
+    }
+    activeCalls.delete(callId);
+  }
 
   function sendToArcadeRoom(roomCode: string, event: ServerWsEvent, excludeUserId?: string) {
     const payload = JSON.stringify(event);
@@ -2532,6 +2599,204 @@ async function startServer() {
           if (!client.lowPower || !client.inBackground || client.refreshIntervalMs === 0) {
             flushQueuedEventsForClient(client);
           }
+        } else if (data.type === 'call:register') {
+          const requestedUid = String(data.userId || '').trim().slice(0, 64);
+          const nextName = String(data.username || client.username || 'Member').trim().slice(0, 40) || 'Member';
+          if (requestedUid) {
+            client.userId = requestedUid;
+          }
+          client.username = nextName;
+          if (typeof data.idToken === 'string' && data.idToken.trim()) {
+            void verifyFirebaseIdToken(`Bearer ${data.idToken.trim()}`)
+              .then((verified) => {
+                if (verified?.uid) {
+                  client.authenticatedUid = verified.uid;
+                  client.userId = verified.uid;
+                }
+              })
+              .catch(() => {});
+          }
+        } else if (data.type === 'call-offer') {
+          const callId = String(data.callId || '').trim().slice(0, 128);
+          const fromUid = client.authenticatedUid || client.userId || String(data.fromUid || '').trim().slice(0, 64);
+          const toUid = String(data.toUid || '').trim().slice(0, 64);
+          const participantUids = Array.isArray(data.participantUids)
+            ? Array.from(new Set(data.participantUids.map((u) => String(u).trim()).filter(Boolean))).slice(0, 8)
+            : [fromUid, toUid].filter(Boolean);
+          if (!callId || !fromUid || !toUid || !data.sdp) return;
+          if (participantUids.length < 2 || participantUids.length > 8) {
+            safeSendWs(ws, { type: 'call-error', callId, message: 'Calls support up to 8 participants.' });
+            return;
+          }
+
+          const existingTargetCallId = activeCallByUser.get(toUid);
+          if (!data.isGroup && existingTargetCallId && existingTargetCallId !== callId) {
+            safeSendWs(ws, {
+              type: 'call-busy',
+              callId,
+              fromUid: toUid,
+              toUid: fromUid,
+            });
+            return;
+          }
+
+          let session = activeCalls.get(callId);
+          if (!session) {
+            session = {
+              callId,
+              initiatorUid: fromUid,
+              isGroup: Boolean(data.isGroup),
+              participantUids,
+              acceptedUids: new Set([fromUid]),
+            };
+            session.ringTimer = setTimeout(() => {
+              const current = activeCalls.get(callId);
+              if (!current) return;
+              // If nobody outside initiator has answered within 30s, time out cleanly
+              const hasOtherAnswered = Array.from(current.acceptedUids).some((u) => u !== current.initiatorUid);
+              if (!hasOtherAnswered) {
+                sendDirectToUser(current.initiatorUid, {
+                  type: 'call-timeout',
+                  callId,
+                  toUid: current.initiatorUid,
+                });
+                for (const pUid of current.participantUids) {
+                  if (pUid !== current.initiatorUid) {
+                    sendDirectToUser(pUid, {
+                      type: 'call-cancel',
+                      callId,
+                      fromUid: current.initiatorUid,
+                      toUid: pUid,
+                    });
+                  }
+                }
+                cleanupCallSession(callId);
+              }
+            }, 30_000);
+            activeCalls.set(callId, session);
+            activeCallByUser.set(fromUid, callId);
+          }
+          if (!activeCallByUser.has(toUid)) {
+            activeCallByUser.set(toUid, callId);
+          }
+
+          sendDirectToUser(toUid, {
+            type: 'call-offer',
+            callId,
+            fromUid,
+            fromName: String(data.fromName || client.username || 'Member').slice(0, 40),
+            fromAvatar: String(data.fromAvatar || '').slice(0, 1000),
+            toUid,
+            mode: data.mode === 'video' ? 'video' : 'audio',
+            isGroup: Boolean(data.isGroup),
+            ...(data.groupId ? { groupId: String(data.groupId).slice(0, 128) } : {}),
+            ...(data.groupName ? { groupName: String(data.groupName).slice(0, 80) } : {}),
+            participantUids,
+            sdp: data.sdp,
+          });
+        } else if (data.type === 'call-ringing') {
+          const callId = String(data.callId || '').trim().slice(0, 128);
+          const fromUid = client.authenticatedUid || client.userId || String(data.fromUid || '').trim().slice(0, 64);
+          const toUid = String(data.toUid || '').trim().slice(0, 64);
+          if (!callId || !fromUid || !toUid) return;
+          sendDirectToUser(toUid, { type: 'call-ringing', callId, fromUid, toUid });
+        } else if (data.type === 'call-answer') {
+          const callId = String(data.callId || '').trim().slice(0, 128);
+          const fromUid = client.authenticatedUid || client.userId || String(data.fromUid || '').trim().slice(0, 64);
+          const toUid = String(data.toUid || '').trim().slice(0, 64);
+          if (!callId || !fromUid || !toUid || !data.sdp) return;
+          const session = activeCalls.get(callId);
+          if (session) {
+            session.acceptedUids.add(fromUid);
+            if (session.ringTimer) {
+              clearTimeout(session.ringTimer);
+              session.ringTimer = undefined;
+            }
+          }
+          activeCallByUser.set(fromUid, callId);
+          sendDirectToUser(toUid, {
+            type: 'call-answer',
+            callId,
+            fromUid,
+            toUid,
+            sdp: data.sdp,
+          });
+        } else if (data.type === 'ice-candidate') {
+          const callId = String(data.callId || '').trim().slice(0, 128);
+          const fromUid = client.authenticatedUid || client.userId || String(data.fromUid || '').trim().slice(0, 64);
+          const toUid = String(data.toUid || '').trim().slice(0, 64);
+          if (!callId || !fromUid || !toUid || !data.candidate) return;
+          sendDirectToUser(toUid, {
+            type: 'ice-candidate',
+            callId,
+            fromUid,
+            toUid,
+            candidate: data.candidate,
+          });
+        } else if (data.type === 'call-decline') {
+          const callId = String(data.callId || '').trim().slice(0, 128);
+          const fromUid = client.authenticatedUid || client.userId || String(data.fromUid || '').trim().slice(0, 64);
+          const toUid = String(data.toUid || '').trim().slice(0, 64);
+          if (!callId || !fromUid || !toUid) return;
+          sendDirectToUser(toUid, {
+            type: 'call-decline',
+            callId,
+            fromUid,
+            toUid,
+            ...(data.reason ? { reason: data.reason } : {}),
+          });
+          const session = activeCalls.get(callId);
+          if (activeCallByUser.get(fromUid) === callId) {
+            activeCallByUser.delete(fromUid);
+          }
+          if (session && !session.isGroup) {
+            cleanupCallSession(callId);
+          }
+        } else if (data.type === 'call-cancel') {
+          const callId = String(data.callId || '').trim().slice(0, 128);
+          const fromUid = client.authenticatedUid || client.userId || String(data.fromUid || '').trim().slice(0, 64);
+          const toUid = String(data.toUid || '').trim().slice(0, 64);
+          if (!callId || !fromUid || !toUid) return;
+          sendDirectToUser(toUid, { type: 'call-cancel', callId, fromUid, toUid });
+          const session = activeCalls.get(callId);
+          if (session && !session.isGroup) {
+            cleanupCallSession(callId);
+          }
+        } else if (data.type === 'call-end') {
+          const callId = String(data.callId || '').trim().slice(0, 128);
+          const fromUid = client.authenticatedUid || client.userId || String(data.fromUid || '').trim().slice(0, 64);
+          const toUid = String(data.toUid || '').trim().slice(0, 64);
+          if (!callId || !fromUid || !toUid) return;
+          sendDirectToUser(toUid, {
+            type: 'call-end',
+            callId,
+            fromUid,
+            toUid,
+            ...(data.reason ? { reason: String(data.reason).slice(0, 40) } : {}),
+          });
+          if (activeCallByUser.get(fromUid) === callId) {
+            activeCallByUser.delete(fromUid);
+          }
+          const session = activeCalls.get(callId);
+          if (session) {
+            session.acceptedUids.delete(fromUid);
+            if (!session.isGroup || session.acceptedUids.size <= 1) {
+              cleanupCallSession(callId);
+            }
+          }
+        } else if (data.type === 'call-state') {
+          const callId = String(data.callId || '').trim().slice(0, 128);
+          const fromUid = client.authenticatedUid || client.userId || String(data.fromUid || '').trim().slice(0, 64);
+          const toUid = String(data.toUid || '').trim().slice(0, 64);
+          if (!callId || !fromUid || !toUid) return;
+          sendDirectToUser(toUid, {
+            type: 'call-state',
+            callId,
+            fromUid,
+            toUid,
+            muted: Boolean(data.muted),
+            cameraOff: Boolean(data.cameraOff),
+          });
         }
       } catch (err) {
         console.error('WebSocket message error:', err);
@@ -2541,6 +2806,30 @@ async function startServer() {
     ws.on('close', () => {
       const client = clients.get(ws);
       if (client) {
+        const uid = client.authenticatedUid || client.userId;
+        if (uid && !hasOtherOpenSocketForUser(uid, ws)) {
+          const callId = activeCallByUser.get(uid);
+          if (callId) {
+            const session = activeCalls.get(callId);
+            activeCallByUser.delete(uid);
+            if (session) {
+              for (const peerUid of session.participantUids) {
+                if (peerUid !== uid) {
+                  sendDirectToUser(peerUid, {
+                    type: 'call-end',
+                    callId,
+                    fromUid: uid,
+                    toUid: peerUid,
+                    reason: 'disconnect',
+                  });
+                }
+              }
+              if (!session.isGroup) {
+                cleanupCallSession(callId);
+              }
+            }
+          }
+        }
         if (client.flushTimer) {
           clearTimeout(client.flushTimer);
           client.flushTimer = undefined;
@@ -4193,6 +4482,377 @@ async function startServer() {
     item.upvotes += 1;
     saveDatabase(db);
     res.json({ request: item });
+  });
+
+  // Web Push (VAPID) notification endpoints for admin pending alerts & uploader status updates
+  const VAPID_PATH = path.join(STORAGE_DIR, 'vapid.json');
+  const PUSH_SUBS_PATH = path.join(STORAGE_DIR, 'push-subs.json');
+
+  interface StoredPushSubscriptionRecord {
+    tokenId: string;
+    uid: string;
+    role: 'user' | 'admin';
+    subscription: webPush.PushSubscription;
+    updatedAt: string;
+  }
+
+  function loadOrCreateVapidKeys(): { publicKey: string; privateKey: string } {
+    const envPublic = process.env.VAPID_PUBLIC_KEY?.trim();
+    const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
+    if (envPublic && envPrivate) {
+      return { publicKey: envPublic, privateKey: envPrivate };
+    }
+    try {
+      if (fs.existsSync(VAPID_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(VAPID_PATH, 'utf-8')) as {
+          publicKey?: string;
+          privateKey?: string;
+        };
+        if (parsed.publicKey && parsed.privateKey) {
+          return { publicKey: parsed.publicKey, privateKey: parsed.privateKey };
+        }
+      }
+    } catch {
+      // Regenerate below
+    }
+    const generated = webPush.generateVAPIDKeys();
+    try {
+      fs.mkdirSync(STORAGE_DIR, { recursive: true });
+      fs.writeFileSync(VAPID_PATH, JSON.stringify(generated, null, 2), 'utf-8');
+    } catch {
+      // Non-fatal in read-only env
+    }
+    return generated;
+  }
+
+  const vapidKeys = loadOrCreateVapidKeys();
+  webPush.setVapidDetails(
+    `mailto:${ADMIN_EMAIL}`,
+    vapidKeys.publicKey,
+    vapidKeys.privateKey
+  );
+
+  function loadPushSubscriptions(): StoredPushSubscriptionRecord[] {
+    try {
+      if (fs.existsSync(PUSH_SUBS_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(PUSH_SUBS_PATH, 'utf-8')) as unknown;
+        if (Array.isArray(parsed)) return parsed as StoredPushSubscriptionRecord[];
+      }
+    } catch {
+      // Ignore parse errors
+    }
+    return [];
+  }
+
+  function savePushSubscriptions(items: StoredPushSubscriptionRecord[]) {
+    try {
+      fs.mkdirSync(STORAGE_DIR, { recursive: true });
+      fs.writeFileSync(PUSH_SUBS_PATH, JSON.stringify(items.slice(0, 500), null, 2), 'utf-8');
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  let pushSubscriptionsCache: StoredPushSubscriptionRecord[] = loadPushSubscriptions();
+
+  app.get('/api/push/vapid-public-key', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({ publicKey: vapidKeys.publicKey });
+  });
+
+  app.post('/api/push/register', async (req, res) => {
+    const verifiedUser = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!verifiedUser) {
+      res.status(401).json({ error: 'Authentication required to register push notifications.' });
+      return;
+    }
+    const sub = req.body?.subscription as webPush.PushSubscription | undefined;
+    if (!sub || typeof sub.endpoint !== 'string' || !sub.keys?.p256dh || !sub.keys?.auth) {
+      res.status(400).json({ error: 'Invalid push subscription payload.' });
+      return;
+    }
+    const isAdmin = await isAdminUser(verifiedUser);
+    const tokenId = String(req.body?.tokenId || `wp_${verifiedUser.uid.slice(0, 20)}`).slice(0, 128);
+    const record: StoredPushSubscriptionRecord = {
+      tokenId,
+      uid: verifiedUser.uid,
+      role: isAdmin ? 'admin' : 'user',
+      subscription: sub,
+      updatedAt: new Date().toISOString(),
+    };
+    pushSubscriptionsCache = [
+      record,
+      ...pushSubscriptionsCache.filter(
+        (item) => item.tokenId !== tokenId && item.subscription?.endpoint !== sub.endpoint
+      ),
+    ];
+    savePushSubscriptions(pushSubscriptionsCache);
+    res.json({ ok: true, role: record.role });
+  });
+
+  app.post('/api/push/notify', async (req, res) => {
+    const verifiedUser = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!verifiedUser) {
+      res.status(401).json({ error: 'Authentication required to send push notifications.' });
+      return;
+    }
+    const notifyAdmins = Boolean(req.body?.notifyAdmins);
+    const targetUids: string[] = Array.isArray(req.body?.targetUids)
+      ? req.body.targetUids.filter((u: unknown): u is string => typeof u === 'string' && u.length > 0)
+      : [];
+    const title = String(req.body?.title || 'Temple Cinema').slice(0, 100);
+    const body = String(req.body?.body || '').slice(0, 240);
+    const submissionId = String(req.body?.submissionId || '').slice(0, 128);
+    const url = String(req.body?.url || '/').slice(0, 300);
+
+    // Non-admins may only notify admins (on submission create); admins may notify target uploaders too
+    const callerIsAdmin = await isAdminUser(verifiedUser);
+    if (!notifyAdmins && !callerIsAdmin) {
+      res.status(403).json({ error: 'Only admins can push notifications directly to other users.' });
+      return;
+    }
+
+    const targets = pushSubscriptionsCache.filter((rec) => {
+      if (notifyAdmins && rec.role === 'admin') return true;
+      if (targetUids.includes(rec.uid)) return true;
+      return false;
+    });
+
+    const payload = JSON.stringify({
+      title,
+      body,
+      submissionId,
+      url,
+      tag: submissionId ? `temple-sub-${submissionId}` : 'temple-submission-alert',
+    });
+
+    let sent = 0;
+    const staleEndpoints = new Set<string>();
+    await Promise.all(
+      targets.map(async (target) => {
+        try {
+          await webPush.sendNotification(target.subscription, payload);
+          sent += 1;
+        } catch (err: unknown) {
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          if (statusCode === 404 || statusCode === 410) {
+            staleEndpoints.add(target.subscription.endpoint);
+          }
+        }
+      })
+    );
+
+    if (staleEndpoints.size > 0) {
+      pushSubscriptionsCache = pushSubscriptionsCache.filter(
+        (item) => !staleEndpoints.has(item.subscription?.endpoint)
+      );
+      savePushSubscriptions(pushSubscriptionsCache);
+    }
+
+    res.json({ ok: true, matched: targets.length, sent });
+  });
+
+  // WebRTC ICE Server config (public Google STUN + optional env TURN for authenticated users)
+  app.get('/api/calls/ice-servers', async (req, res) => {
+    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+      { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+    ];
+    const verifiedUser = await verifyFirebaseIdToken(req.headers.authorization).catch(() => null);
+    const turnUrl = String(process.env.TURN_URL || '').trim();
+    const turnUser = String(process.env.TURN_USERNAME || '').trim();
+    const turnCred = String(process.env.TURN_CREDENTIAL || '').trim();
+    if (verifiedUser && turnUrl) {
+      iceServers.push({
+        urls: turnUrl.split(',').map((u) => u.trim()).filter(Boolean),
+        ...(turnUser ? { username: turnUser } : {}),
+        ...(turnCred ? { credential: turnCred } : {}),
+      });
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ iceServers });
+  });
+
+  // Incoming Call Web Push Wake-Up Notification
+  app.post('/api/calls/push', async (req, res) => {
+    const verifiedUser = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!verifiedUser) {
+      res.status(401).json({ error: 'Authentication required to notify call recipients.' });
+      return;
+    }
+    const callId = String(req.body?.callId || '').trim().slice(0, 128);
+    const mode = req.body?.mode === 'video' ? 'video' : 'audio';
+    const isGroup = Boolean(req.body?.isGroup);
+    const fallbackCallerName = verifiedUser.email ? verifiedUser.email.split('@')[0] : 'Friend';
+    const callerName = String(req.body?.callerName || fallbackCallerName || 'Friend').trim().slice(0, 50);
+    const groupName = String(req.body?.groupName || '').trim().slice(0, 60);
+    const targetUids: string[] = Array.isArray(req.body?.targetUids)
+      ? req.body.targetUids
+          .filter((u: unknown): u is string => typeof u === 'string' && u.length > 0 && u !== verifiedUser.uid)
+          .slice(0, 8)
+      : [];
+
+    if (!callId || targetUids.length === 0) {
+      res.status(400).json({ error: 'callId and targetUids are required.' });
+      return;
+    }
+
+    const targets = pushSubscriptionsCache.filter((rec) => targetUids.includes(rec.uid));
+    const title = isGroup && groupName
+      ? `${groupName} — Incoming ${mode === 'video' ? 'Video' : 'Voice'} Call`
+      : `Incoming ${mode === 'video' ? 'Video' : 'Voice'} Call`;
+    const body = `${callerName} is calling you on Temple Cinema`;
+    const payload = JSON.stringify({
+      kind: 'incoming_call',
+      callId,
+      mode,
+      isGroup,
+      callerName,
+      title,
+      body,
+      tag: `temple-call-${callId}`,
+      url: `/?view=chat&incomingCall=${encodeURIComponent(callId)}`,
+    });
+
+    let sent = 0;
+    const staleEndpoints = new Set<string>();
+    await Promise.all(
+      targets.map(async (target) => {
+        try {
+          await webPush.sendNotification(target.subscription, payload);
+          sent += 1;
+        } catch (err: unknown) {
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          if (statusCode === 404 || statusCode === 410) {
+            staleEndpoints.add(target.subscription.endpoint);
+          }
+        }
+      })
+    );
+
+    if (staleEndpoints.size > 0) {
+      pushSubscriptionsCache = pushSubscriptionsCache.filter(
+        (item) => !staleEndpoints.has(item.subscription?.endpoint)
+      );
+      savePushSubscriptions(pushSubscriptionsCache);
+    }
+
+    res.json({ ok: true, matched: targets.length, sent });
+  });
+
+  // Voice Note Upload & Range Streaming Endpoints
+  const VOICE_NOTES_DIR = path.join(STORAGE_DIR, 'voice_notes');
+  if (!fs.existsSync(VOICE_NOTES_DIR)) {
+    fs.mkdirSync(VOICE_NOTES_DIR, { recursive: true });
+  }
+  const voiceNoteUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 15 * 1024 * 1024 }, // 15 MB max (~5 min compressed Opus/AAC)
+  });
+
+  app.post('/api/voice-notes/upload', voiceNoteUpload.single('audio'), async (req, res) => {
+    const verifiedUser = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!verifiedUser) {
+      res.status(401).json({ error: 'Authentication required to upload voice notes.' });
+      return;
+    }
+    const file = req.file;
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      res.status(400).json({ error: 'Missing voice note audio payload.' });
+      return;
+    }
+    const cleanMime = String(file.mimetype || 'audio/webm').split(';')[0].trim().toLowerCase();
+    const extByMime: Record<string, string> = {
+      'audio/webm': '.webm',
+      'video/webm': '.webm',
+      'audio/ogg': '.ogg',
+      'audio/opus': '.opus',
+      'audio/mp4': '.m4a',
+      'audio/m4a': '.m4a',
+      'audio/x-m4a': '.m4a',
+      'audio/aac': '.aac',
+      'audio/wav': '.wav',
+      'audio/mpeg': '.mp3',
+      'audio/mp3': '.mp3',
+    };
+    const origExt = path.extname(file.originalname || '').toLowerCase();
+    const allowedExts = new Set(['.webm', '.ogg', '.opus', '.m4a', '.mp4', '.aac', '.wav', '.mp3']);
+    const chosenExt = extByMime[cleanMime] || (allowedExts.has(origExt) ? origExt : '');
+    if (!chosenExt) {
+      res.status(400).json({ error: 'Unsupported voice note audio format.' });
+      return;
+    }
+
+    if (!fs.existsSync(VOICE_NOTES_DIR)) {
+      fs.mkdirSync(VOICE_NOTES_DIR, { recursive: true });
+    }
+    const fileName = `vn-${Date.now()}-${randomUUID().slice(0, 8)}${chosenExt}`;
+    const resolvedBase = path.resolve(VOICE_NOTES_DIR);
+    const targetPath = path.resolve(VOICE_NOTES_DIR, fileName);
+    if (!targetPath.startsWith(resolvedBase + path.sep)) {
+      res.status(400).json({ error: 'Invalid voice note storage path.' });
+      return;
+    }
+
+    try {
+      await fs.promises.writeFile(targetPath, file.buffer);
+      res.status(201).json({
+        url: `/api/voice-notes/${fileName}`,
+        fileName,
+        mimeType: cleanMime.startsWith('audio/') ? cleanMime : 'audio/webm',
+        sizeBytes: file.buffer.length,
+      });
+    } catch (err) {
+      console.error('[Voice Note Upload Error]:', err);
+      res.status(500).json({ error: 'Failed to store voice note on server.' });
+    }
+  });
+
+  app.get('/api/voice-notes/:fileName', (req, res) => {
+    const rawName = String(req.params.fileName || '').trim();
+    if (!/^[a-zA-Z0-9_-]+\.(webm|ogg|opus|m4a|mp4|aac|wav|mp3)$/i.test(rawName)) {
+      res.status(400).json({ error: 'Invalid voice note filename.' });
+      return;
+    }
+    const resolvedBase = path.resolve(VOICE_NOTES_DIR);
+    const targetPath = path.resolve(VOICE_NOTES_DIR, rawName);
+    if (!targetPath.startsWith(resolvedBase + path.sep) || !fs.existsSync(targetPath)) {
+      res.status(404).json({ error: 'Voice note not found.' });
+      return;
+    }
+    const stat = fs.statSync(targetPath);
+    const ext = path.extname(rawName).toLowerCase();
+    const mimeByExt: Record<string, string> = {
+      '.webm': 'audio/webm',
+      '.ogg': 'audio/ogg',
+      '.opus': 'audio/opus',
+      '.m4a': 'audio/mp4',
+      '.mp4': 'audio/mp4',
+      '.aac': 'audio/aac',
+      '.wav': 'audio/wav',
+      '.mp3': 'audio/mpeg',
+    };
+    const contentType = mimeByExt[ext] || 'audio/webm';
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('Content-Type', contentType);
+
+    const range = req.headers.range;
+    if (range) {
+      const match = /^bytes=(\d+)-(\d*)$/.exec(range);
+      if (match) {
+        const start = Number(match[1]);
+        const end = match[2] ? Math.min(stat.size - 1, Number(match[2])) : stat.size - 1;
+        if (start >= 0 && start <= end && end < stat.size) {
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+          res.setHeader('Content-Length', String(end - start + 1));
+          fs.createReadStream(targetPath, { start, end }).pipe(res);
+          return;
+        }
+      }
+    }
+    res.setHeader('Content-Length', String(stat.size));
+    fs.createReadStream(targetPath).pipe(res);
   });
 
   // Report Broken Link endpoints

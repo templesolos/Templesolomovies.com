@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { AuthProvider } from './contexts/AuthContext.tsx';
+import { CallProvider } from './contexts/CallContext.tsx';
 import { LanguageProvider } from './contexts/LanguageContext.tsx';
 import { MusicPlayerProvider } from './contexts/MusicPlayerContext.tsx';
 import { PWAInstallProvider } from './contexts/PWAInstallContext.tsx';
@@ -101,7 +102,9 @@ createRoot(document.getElementById('root')!).render(
       <AuthProvider>
         <PWAInstallProvider>
           <MusicPlayerProvider>
-            <App />
+            <CallProvider>
+              <App />
+            </CallProvider>
           </MusicPlayerProvider>
         </PWAInstallProvider>
       </AuthProvider>

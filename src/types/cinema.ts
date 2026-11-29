@@ -408,6 +408,84 @@ export type ServerWsEvent =
   | {
       type: 'arcade:error';
       message: string;
+    }
+  | {
+      type: 'call-offer';
+      callId: string;
+      fromUid: string;
+      fromName: string;
+      fromAvatar: string;
+      toUid: string;
+      mode: CallMode;
+      isGroup: boolean;
+      groupId?: string;
+      groupName?: string;
+      participantUids: string[];
+      sdp: RTCSessionDescriptionInit;
+    }
+  | {
+      type: 'call-answer';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+      sdp: RTCSessionDescriptionInit;
+    }
+  | {
+      type: 'ice-candidate';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+      candidate: RTCIceCandidateInit;
+    }
+  | {
+      type: 'call-ringing';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+    }
+  | {
+      type: 'call-decline';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+      reason?: 'declined' | 'privacy_blocked';
+    }
+  | {
+      type: 'call-cancel';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+    }
+  | {
+      type: 'call-end';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+      reason?: string;
+    }
+  | {
+      type: 'call-busy';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+    }
+  | {
+      type: 'call-state';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+      muted: boolean;
+      cameraOff: boolean;
+    }
+  | {
+      type: 'call-timeout';
+      callId: string;
+      toUid: string;
+    }
+  | {
+      type: 'call-error';
+      callId?: string;
+      message: string;
     };
 
 export type ClientWsEvent =
@@ -533,6 +611,74 @@ export type ClientWsEvent =
       lowPower: boolean;
       inBackground: boolean;
       refreshIntervalMs: number;
+    }
+  | {
+      type: 'call:register';
+      userId: string;
+      username: string;
+      idToken?: string;
+    }
+  | {
+      type: 'call-offer';
+      callId: string;
+      fromUid: string;
+      fromName: string;
+      fromAvatar: string;
+      toUid: string;
+      mode: CallMode;
+      isGroup: boolean;
+      groupId?: string;
+      groupName?: string;
+      participantUids: string[];
+      sdp: RTCSessionDescriptionInit;
+    }
+  | {
+      type: 'call-answer';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+      sdp: RTCSessionDescriptionInit;
+    }
+  | {
+      type: 'ice-candidate';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+      candidate: RTCIceCandidateInit;
+    }
+  | {
+      type: 'call-ringing';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+    }
+  | {
+      type: 'call-decline';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+      reason?: 'declined' | 'privacy_blocked';
+    }
+  | {
+      type: 'call-cancel';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+    }
+  | {
+      type: 'call-end';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+      reason?: string;
+    }
+  | {
+      type: 'call-state';
+      callId: string;
+      fromUid: string;
+      toUid: string;
+      muted: boolean;
+      cameraOff: boolean;
     };
 
 export interface MemberProfile {
@@ -550,6 +696,7 @@ export interface MemberProfile {
   followersCount: number;
   followingCount: number;
   reelsCount: number;
+  role?: 'user' | 'admin';
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -563,6 +710,8 @@ export interface ReelPost {
   videoUrl: string;
   storagePath: string;
   caption: string;
+  title?: string;
+  thumbnailUrl?: string;
   movieId?: string;
   movieTitle?: string;
   moviePosterUrl?: string;
@@ -572,6 +721,7 @@ export interface ReelPost {
   commentsCount: number;
   viewsCount: number;
   sharesCount: number;
+  isAd?: boolean;
   isSponsored?: boolean;
   isVerified?: boolean;
   isCatalogReel?: boolean;
@@ -655,7 +805,14 @@ export interface PrivateChatMessage {
   updatedAtMs: number;
 }
 
-export type NotificationType = 'follow' | 'like' | 'comment' | 'message';
+export type NotificationType =
+  | 'follow'
+  | 'like'
+  | 'comment'
+  | 'message'
+  | 'submission_new'
+  | 'submission_approved'
+  | 'submission_rejected';
 
 export interface UserNotificationItem {
   notificationId: string;
@@ -668,6 +825,39 @@ export interface UserNotificationItem {
   previewText: string;
   read: boolean;
   createdAtMs: number;
+}
+
+export type SubmissionType = 'music' | 'movie_request';
+export type SubmissionStatus = 'pending' | 'approved' | 'rejected';
+
+export interface SubmissionRecord {
+  id: string;
+  type: SubmissionType;
+  user_id: string;
+  user_name: string;
+  user_avatar: string;
+  title: string;
+  artist_or_year: string;
+  description: string;
+  file_url: string;
+  cover_url: string;
+  status: SubmissionStatus;
+  reviewed_by?: string;
+  reviewed_at_ms?: number;
+  reject_reason?: string;
+  music_genre?: string;
+  duration?: string;
+  quality?: MovieQuality;
+  country?: string;
+  file_name?: string;
+  file_size_bytes?: number;
+  mime_type?: string;
+  cloudinary_public_id?: string;
+  poster_public_id?: string;
+  approved_movie_id?: string;
+  upvotes?: number;
+  created_at_ms: number;
+  updated_at_ms: number;
 }
 
 export type MusicSubmissionStatus = 'pending' | 'approved' | 'rejected';
@@ -701,6 +891,8 @@ export interface MusicSubmission {
   updatedAtMs: number;
 }
 
+export type CallPrivacySetting = 'everyone' | 'friends' | 'nobody';
+
 export interface MessengerUser {
   id: string;
   name: string;
@@ -708,6 +900,7 @@ export interface MessengerUser {
   isOnline: boolean;
   lastSeenMs: number;
   showActive: boolean;
+  whoCanCallMe?: CallPrivacySetting;
   note?: string;
   noteUpdatedAtMs?: number;
   updatedAtMs: number;
@@ -736,7 +929,17 @@ export type ConversationMessageType =
   | 'emoji'
   | 'movie'
   | 'reel'
-  | 'status_reply';
+  | 'status_reply'
+  | 'voice_note'
+  | 'call_log';
+
+export interface CallHistoryLog {
+  mode: 'audio' | 'video';
+  status: 'completed' | 'missed' | 'declined' | 'cancelled' | 'busy';
+  durationSec: number;
+  isGroup?: boolean;
+  callId?: string;
+}
 
 export interface ConversationLastMessage {
   text: string;
@@ -760,6 +963,78 @@ export interface Conversation {
   updatedAtMs: number;
 }
 
+export interface GroupConversation {
+  id: string;
+  name: string;
+  avatar: string;
+  creatorUid: string;
+  participantUids: string[];
+  participantNames: Record<string, string>;
+  participantAvatars: Record<string, string>;
+  lastMessage: ConversationLastMessage;
+  unreadCount: Record<string, number>;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface GroupMessage {
+  id: string;
+  groupId: string;
+  participantUids: string[];
+  senderId: string;
+  senderName: string;
+  senderAvatar: string;
+  type: ConversationMessageType;
+  content: string;
+  mediaUrl?: string;
+  attachmentName?: string;
+  voiceDurationSec?: number;
+  voiceWaveform?: number[];
+  callHistory?: CallHistoryLog;
+  sharedMovie?: SharedMovieCard;
+  sharedReel?: SharedReelCard;
+  reactions: Record<string, string>;
+  timestampMs: number;
+  updatedAtMs: number;
+  optimistic?: boolean;
+  uploadProgressPct?: number;
+  uploadFailed?: boolean;
+}
+
+export type CallMode = 'audio' | 'video';
+
+export type CallSessionStatus =
+  | 'ringing_outgoing'
+  | 'ringing_incoming'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'ended';
+
+export interface CallParticipantInfo {
+  uid: string;
+  displayName: string;
+  avatarUrl: string;
+  muted?: boolean;
+  cameraOff?: boolean;
+  connected?: boolean;
+}
+
+export interface CallSession {
+  callId: string;
+  mode: CallMode;
+  isGroup: boolean;
+  groupId?: string;
+  groupName?: string;
+  initiatorUid: string;
+  participantUids: string[];
+  participants: CallParticipantInfo[];
+  status: CallSessionStatus;
+  startedAtMs?: number;
+  endedAtMs?: number;
+  endReason?: 'completed' | 'missed' | 'declined' | 'cancelled' | 'busy' | 'failed';
+}
+
 export interface StatusReplyRef {
   statusId: string;
   statusType: 'image' | 'video' | 'text';
@@ -778,6 +1053,9 @@ export interface ConversationMessage {
   content: string;
   mediaUrl?: string;
   attachmentName?: string;
+  voiceDurationSec?: number;
+  voiceWaveform?: number[];
+  callHistory?: CallHistoryLog;
   sharedMovie?: SharedMovieCard;
   sharedReel?: SharedReelCard;
   statusReplyRef?: StatusReplyRef;
@@ -786,6 +1064,8 @@ export interface ConversationMessage {
   reactions: Record<string, string>;
   updatedAtMs: number;
   optimistic?: boolean;
+  uploadProgressPct?: number;
+  uploadFailed?: boolean;
 }
 
 export type StatusType = 'image' | 'video' | 'text';

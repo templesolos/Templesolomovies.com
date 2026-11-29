@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { Film, Send, ThumbsUp, X } from 'lucide-react';
+import { CheckCircle2, Clock, Film, Send, ThumbsUp, X, XCircle } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import { resolveApiUrl } from '../services/cloudinary';
-import type { MovieRequestItem } from '../types/cinema';
-import { extractApiErrorMessage, safeReadJson } from '../utils/safeJson';
+import { createSubmission, subscribeMySubmissions } from '../services/submissionsService';
+import type { MovieRequestItem, SubmissionRecord } from '../types/cinema';
+import { safeReadJson } from '../utils/safeJson';
 
 interface RequestMovieModalProps {
   isOpen: boolean;
   requesterName: string;
   onSubmitted: (title: string) => void;
+  onRequireAuth?: () => void;
+  onOpenMySubmissions?: () => void;
   onClose: () => void;
 }
 
@@ -15,20 +19,26 @@ export function RequestMovieModal({
   isOpen,
   requesterName,
   onSubmitted,
+  onRequireAuth,
+  onOpenMySubmissions,
   onClose,
 }: RequestMovieModalProps) {
+  const { user, profile, getIdToken } = useAuth();
   const [title, setTitle] = useState('');
   const [year, setYear] = useState('');
   const [country, setCountry] = useState('');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [submittedNotice, setSubmittedNotice] = useState('');
   const [requests, setRequests] = useState<MovieRequestItem[]>([]);
+  const [myRequests, setMyRequests] = useState<SubmissionRecord[]>([]);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!isOpen) return;
+    setSubmittedNotice('');
     let active = true;
     void fetch(resolveApiUrl('/api/requests'))
       .then((res) => (res.ok ? safeReadJson<{ requests?: MovieRequestItem[] }>(res) : null))
@@ -39,15 +49,29 @@ export function RequestMovieModal({
       })
       .catch(() => {});
 
+    let unsubMy: (() => void) | undefined;
+    if (user?.uid) {
+      unsubMy = subscribeMySubmissions(
+        user.uid,
+        (items) => {
+          if (active) setMyRequests(items);
+        },
+        'movie_request'
+      );
+    } else {
+      setMyRequests([]);
+    }
+
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => {
       active = false;
+      unsubMy?.();
       window.removeEventListener('keydown', onKey);
     };
-  }, [isOpen]);
+  }, [isOpen, user?.uid]);
 
   if (!isOpen) return null;
 
@@ -57,26 +81,60 @@ export function RequestMovieModal({
       setError('Please enter a movie or series title.');
       return;
     }
+    if (!user) {
+      setError('Please log in to submit a movie request so an admin can review it.');
+      onRequireAuth?.();
+      return;
+    }
+
     setError('');
+    setSubmittedNotice('');
     setSubmitting(true);
     try {
-      const res = await fetch(resolveApiUrl('/api/requests'), {
+      const cleanTitle = title.trim();
+      const cleanYear = year.trim();
+      const cleanCountry = country.trim();
+      const cleanNotes = notes.trim();
+      const cleanRequester =
+        profile?.displayName || user.displayName || requesterName || 'Member';
+
+      const created = await createSubmission(
+        {
+          type: 'movie_request',
+          user_id: user.uid,
+          user_name: cleanRequester,
+          user_avatar: profile?.avatarUrl || user.photoURL || '',
+          title: cleanTitle,
+          artist_or_year: cleanYear || String(new Date().getFullYear()),
+          description: cleanNotes || `Requested ${cleanTitle}${cleanYear ? ` (${cleanYear})` : ''}`,
+          country: cleanCountry || undefined,
+        },
+        () => getIdToken()
+      );
+
+      // Sync non-blockingly to Express community list when backend is available
+      void fetch(resolveApiUrl('/api/requests'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: title.trim(),
-          year: year ? Number(year) : undefined,
-          country: country.trim() || undefined,
-          notes: notes.trim() || undefined,
-          requestedBy: requesterName,
+          title: cleanTitle,
+          year: cleanYear ? Number(cleanYear) : undefined,
+          country: cleanCountry || undefined,
+          notes: cleanNotes || undefined,
+          requestedBy: cleanRequester,
         }),
-      });
-      const data = await safeReadJson<{ request?: MovieRequestItem; error?: string }>(res);
-      if (!res.ok || !data?.request) {
-        throw new Error(extractApiErrorMessage(res, data, 'Failed to send request.'));
-      }
-      setRequests((prev) => [data.request!, ...prev]);
-      onSubmitted(data.request.title);
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = await safeReadJson<{ request?: MovieRequestItem }>(res);
+          if (data?.request) {
+            setRequests((prev) => [data.request!, ...prev]);
+          }
+        })
+        .catch(() => {});
+
+      setSubmittedNotice('Submitted, waiting for admin approval');
+      onSubmitted(created.title);
       setTitle('');
       setYear('');
       setCountry('');
@@ -195,6 +253,23 @@ export function RequestMovieModal({
           </div>
 
           {error && <p className="text-xs text-red-400">{error}</p>}
+          {submittedNotice && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-300">
+              <span>{submittedNotice}</span>
+              {onOpenMySubmissions && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenMySubmissions();
+                  }}
+                  className="font-bold underline text-emerald-200 hover:text-white cursor-pointer"
+                >
+                  View in My submissions
+                </button>
+              )}
+            </div>
+          )}
 
           <button
             type="submit"
@@ -205,6 +280,70 @@ export function RequestMovieModal({
             <span>{submitting ? 'Sending...' : 'Submit Request'}</span>
           </button>
         </form>
+
+        {myRequests.length > 0 && (
+          <div className="border-t border-[#27272A] pt-4 mb-4">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <p className="text-xs font-semibold text-[#FAFAFA]">
+                My submissions ({myRequests.length})
+              </p>
+              {onOpenMySubmissions && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenMySubmissions();
+                  }}
+                  className="text-[11px] font-semibold text-[#E6A93C] hover:underline cursor-pointer"
+                >
+                  Open all submissions
+                </button>
+              )}
+            </div>
+            <div className="max-h-40 overflow-y-auto space-y-2 pr-1">
+              {myRequests.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-[#27272A] bg-[#0A0A0C] px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[#FAFAFA] truncate">
+                      {item.title}
+                      {item.artist_or_year ? (
+                        <span className="ml-1.5 font-mono text-[11px] text-[#71717A]">
+                          ({item.artist_or_year})
+                        </span>
+                      ) : null}
+                    </p>
+                    {item.status === 'rejected' && item.reject_reason && (
+                      <p className="text-[11px] text-red-300 truncate mt-0.5">
+                        Reason: {item.reject_reason}
+                      </p>
+                    )}
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0 ${
+                      item.status === 'approved'
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : item.status === 'rejected'
+                          ? 'bg-red-500/15 text-red-300'
+                          : 'bg-[#E6A93C]/15 text-[#E6A93C]'
+                    }`}
+                  >
+                    {item.status === 'approved' ? (
+                      <CheckCircle2 className="h-3 w-3" />
+                    ) : item.status === 'rejected' ? (
+                      <XCircle className="h-3 w-3" />
+                    ) : (
+                      <Clock className="h-3 w-3" />
+                    )}
+                    <span className="capitalize">{item.status}</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {requests.length > 0 && (
           <div className="border-t border-[#27272A] pt-4">

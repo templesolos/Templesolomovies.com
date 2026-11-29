@@ -1,12 +1,17 @@
 import { useState } from 'react';
-import { Bell, Eye, Loader2, Shield, UserPlus, X } from 'lucide-react';
-import { updateShowActiveSetting } from '../../services/messengerService';
+import { Bell, Eye, Loader2, Phone, Shield, UserPlus, X } from 'lucide-react';
+import {
+  updateShowActiveSetting,
+  updateWhoCanCallMe,
+} from '../../services/messengerService';
 import { unblockUser } from '../../services/socialService';
+import type { CallPrivacySetting } from '../../types/cinema';
 
 interface MessagesSettingsModalProps {
   isOpen: boolean;
   uid: string;
   showActive: boolean;
+  whoCanCallMe?: CallPrivacySetting;
   notificationsEnabled: boolean;
   pendingRequestsCount: number;
   blockedUids: string[];
@@ -20,6 +25,7 @@ export function MessagesSettingsModal({
   isOpen,
   uid,
   showActive,
+  whoCanCallMe = 'friends',
   notificationsEnabled,
   pendingRequestsCount,
   blockedUids,
@@ -29,6 +35,7 @@ export function MessagesSettingsModal({
   onNotify,
 }: MessagesSettingsModalProps) {
   const [updatingActive, setUpdatingActive] = useState(false);
+  const [updatingCallPrivacy, setUpdatingCallPrivacy] = useState(false);
   const [unblockingUid, setUnblockingUid] = useState<string | null>(null);
 
   if (!isOpen) return null;
@@ -56,6 +63,25 @@ export function MessagesSettingsModal({
       onNotify('Could not unblock account.');
     } finally {
       setUnblockingUid(null);
+    }
+  };
+
+  const handleChangeCallPrivacy = async (next: CallPrivacySetting) => {
+    if (updatingCallPrivacy || next === whoCanCallMe) return;
+    setUpdatingCallPrivacy(true);
+    try {
+      await updateWhoCanCallMe(uid, next);
+      onNotify(
+        next === 'everyone'
+          ? 'Everyone can call you.'
+          : next === 'friends'
+            ? 'Only friends can call you.'
+            : 'Incoming calls turned off.'
+      );
+    } catch {
+      onNotify('Could not update call privacy setting.');
+    } finally {
+      setUpdatingCallPrivacy(false);
     }
   };
 
@@ -163,6 +189,45 @@ export function MessagesSettingsModal({
             </span>
           )}
         </button>
+
+        {/* Who Can Call Me Privacy */}
+        <div className="rounded-2xl border border-[#27272A] bg-[#09090B] px-4 py-3 space-y-2.5">
+          <div className="flex items-start gap-3">
+            <Phone className="h-5 w-5 text-[#0084FF] shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs font-bold text-[#FAFAFA]">Who can call me</p>
+              <p className="text-[11px] text-[#71717A]">
+                Control who can start voice and video calls with you
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { value: 'everyone', label: 'Everyone' },
+                { value: 'friends', label: 'Friends' },
+                { value: 'nobody', label: 'Nobody' },
+              ] as const
+            ).map((opt) => {
+              const selected = whoCanCallMe === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  disabled={updatingCallPrivacy}
+                  onClick={() => void handleChangeCallPrivacy(opt.value)}
+                  className={`min-h-[38px] rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                    selected
+                      ? 'border-[#0084FF] bg-[#0084FF]/15 text-[#0084FF]'
+                      : 'border-[#27272A] bg-[#111114] text-[#A1A1AA] hover:text-[#FAFAFA]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         {/* Blocked Accounts */}
         <div className="rounded-2xl border border-[#27272A] bg-[#09090B] p-4 space-y-2">

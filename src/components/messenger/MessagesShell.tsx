@@ -7,47 +7,59 @@ import {
   ImagePlus,
   Loader2,
   MessageCircle,
-  MoreHorizontal,
   Phone,
+  PhoneMissed,
   Plus,
   Search,
   Send,
   Settings,
   Smile,
   Sparkles,
-  ThumbsUp,
-  Tv,
   Users,
   Video,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useCall } from '../../contexts/CallContext';
 import {
   buildPairId,
   CHAT_REACTION_EMOJIS,
+  createGroupConversation,
   formatActiveAgo,
   markConversationSeen,
+  markGroupConversationRead,
   sendConversationMessage,
+  sendGroupMessage,
   setConversationTyping,
   subscribeConversationMessages,
+  subscribeGroupMessages,
+  subscribeMyGroupConversations,
   toggleConversationReaction,
+  toggleGroupMessageReaction,
   updateMyNote,
   uploadMessengerMedia,
 } from '../../services/messengerService';
 import type {
+  CallMode,
   Conversation,
   ConversationMessage,
   Friendship,
+  GroupConversation,
+  GroupMessage,
   MessengerUser,
   Movie,
   UserStatus,
 } from '../../types/cinema';
 import { formatTime } from '../../utils/format';
+import { uploadVoiceNoteBlob } from '../../utils/voiceNoteAudio';
+import { MediaPermissionModal } from '../calls/MediaPermissionModal';
 import { UserAvatar } from '../UserAvatar';
 import { FriendsPanel } from './FriendsPanel';
 import { MessagesSettingsModal } from './MessagesSettingsModal';
 import { StatusCreatorModal } from './StatusCreatorModal';
 import { StatusViewerModal, type StatusGroup } from './StatusViewerModal';
+import { VoiceNoteBubble } from './VoiceNoteBubble';
+import { VoiceNoteRecorderBar, type RecordedVoiceNote } from './VoiceNoteRecorderBar';
 
 export interface ActiveMessengerPartner {
   uid: string;
@@ -59,6 +71,7 @@ interface MessagesShellProps {
   movies: Movie[];
   friendships: Friendship[];
   conversations: Conversation[];
+  groupConversations?: GroupConversation[];
   statuses: UserStatus[];
   myMessengerUser: MessengerUser | null;
   friendPresenceMap: Record<string, MessengerUser>;
@@ -100,6 +113,7 @@ export function MessagesShell({
   movies,
   friendships,
   conversations,
+  groupConversations: propGroupConversations,
   statuses,
   myMessengerUser,
   friendPresenceMap,
@@ -114,11 +128,12 @@ export function MessagesShell({
   onOpenMovieById,
   onOpenReelId,
   onOpenProfile,
-  onStartWatchParty,
+  onStartWatchParty: _onStartWatchParty,
   onRequireAuth,
   onNotify,
 }: MessagesShellProps) {
-  const { user, profile } = useAuth();
+  const { user, profile, getIdToken } = useAuth();
+  const { startOneToOneCall, startGroupCall } = useCall();
 
   const [tab, setTab] = useState<'inbox' | 'friends'>(initialTab);
   useEffect(() => {
@@ -137,14 +152,27 @@ export function MessagesShell({
   const [statusViewerGroupIdx, setStatusViewerGroupIdx] = useState<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newChatPickerOpen, setNewChatPickerOpen] = useState(false);
-  const [callModalMode, setCallModalMode] = useState<'audio' | 'video' | null>(null);
+  const [newGroupMode, setNewGroupMode] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupMemberUids, setNewGroupMemberUids] = useState<string[]>([]);
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [micPermissionDeniedOpen, setMicPermissionDeniedOpen] = useState(false);
 
-  // Active conversation messages + optimistic queue
+  // Group conversations state (fallback subscription if not passed by parent)
+  const [localGroupConversations, setLocalGroupConversations] = useState<GroupConversation[]>([]);
+  const groupConversations = propGroupConversations ?? localGroupConversations;
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [groupMessages, setGroupMessages] = useState<GroupMessage[]>([]);
+  const [optimisticGroupMsgs, setOptimisticGroupMsgs] = useState<GroupMessage[]>([]);
+  const [loadingGroupMessages, setLoadingGroupMessages] = useState(false);
+
+  // Active 1:1 conversation messages + optimistic queue
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [optimisticMsgs, setOptimisticMsgs] = useState<ConversationMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [composerText, setComposerText] = useState('');
   const [sending, setSending] = useState(false);
+  const [voiceRecordingActive, setVoiceRecordingActive] = useState(false);
   const [uploadingMediaPct, setUploadingMediaPct] = useState<number | null>(null);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
@@ -158,6 +186,7 @@ export function MessagesShell({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
+  const pendingVoiceNotesRef = useRef<Map<string, RecordedVoiceNote>>(new Map());
 
   const currentUserInfo = useMemo(
     () => ({
@@ -271,7 +300,63 @@ export function MessagesShell({
     return Date.now() - ts < 6500;
   }, [activeConversation, selectedPartner]);
 
-  // Subscribe to active chat messages
+  const selectedGroup = useMemo(
+    () => (selectedGroupId ? groupConversations.find((g) => g.id === selectedGroupId) || null : null),
+    [selectedGroupId, groupConversations]
+  );
+
+  // Fallback subscription for groups if parent doesn't supply them
+  useEffect(() => {
+    if (!user || propGroupConversations !== undefined) return;
+    return subscribeMyGroupConversations(user.uid, setLocalGroupConversations);
+  }, [user, propGroupConversations]);
+
+  // Clear selectedGroupId when selecting a 1:1 partner
+  useEffect(() => {
+    if (selectedPartner) {
+      setSelectedGroupId(null);
+    }
+  }, [selectedPartner]);
+
+  // Subscribe to active group messages
+  useEffect(() => {
+    if (!user || !selectedGroupId) {
+      setGroupMessages([]);
+      setOptimisticGroupMsgs([]);
+      setLoadingGroupMessages(false);
+      return;
+    }
+    setLoadingGroupMessages(true);
+    const unsub = subscribeGroupMessages(selectedGroupId, user.uid, (list) => {
+      setGroupMessages(list);
+      setLoadingGroupMessages(false);
+      setOptimisticGroupMsgs((prev) =>
+        prev.filter(
+          (opt) =>
+            !list.some(
+              (real) =>
+                real.senderId === opt.senderId &&
+                ((real.mediaUrl && real.mediaUrl === opt.mediaUrl) ||
+                  (real.content === opt.content &&
+                    Math.abs(real.timestampMs - opt.timestampMs) < 15_000))
+            )
+        )
+      );
+    });
+    return () => unsub();
+  }, [user, selectedGroupId]);
+
+  useEffect(() => {
+    if (!user || !selectedGroup) return;
+    void markGroupConversationRead(selectedGroup, user.uid);
+  }, [user, selectedGroup, groupMessages.length]);
+
+  const renderedGroupMessages = useMemo(
+    () => [...groupMessages, ...optimisticGroupMsgs].sort((a, b) => a.timestampMs - b.timestampMs),
+    [groupMessages, optimisticGroupMsgs]
+  );
+
+  // Subscribe to active 1:1 chat messages
   useEffect(() => {
     if (!user || !activeConversationId || !partnerIsAcceptedFriend) {
       setMessages([]);
@@ -283,15 +368,16 @@ export function MessagesShell({
     const unsub = subscribeConversationMessages(activeConversationId, user.uid, (list) => {
       setMessages(list);
       setLoadingMessages(false);
-      // Remove optimistic messages that match confirmed content
+      // Remove optimistic messages that match confirmed content or uploaded mediaUrl
       setOptimisticMsgs((prev) =>
         prev.filter(
           (opt) =>
             !list.some(
               (real) =>
                 real.senderId === opt.senderId &&
-                real.content === opt.content &&
-                Math.abs(real.timestampMs - opt.timestampMs) < 15_000
+                ((real.mediaUrl && real.mediaUrl === opt.mediaUrl) ||
+                  (real.content === opt.content &&
+                    Math.abs(real.timestampMs - opt.timestampMs) < 15_000))
             )
         )
       );
@@ -312,7 +398,13 @@ export function MessagesShell({
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [renderedMessages.length, partnerTyping, activeConversationId]);
+  }, [
+    renderedMessages.length,
+    renderedGroupMessages.length,
+    partnerTyping,
+    activeConversationId,
+    selectedGroupId,
+  ]);
 
   // Inbox filtered conversations & friends
   const visibleConversations = useMemo(() => {
@@ -361,6 +453,29 @@ export function MessagesShell({
         };
       });
   }, [user, conversations, searchQuery, blockedUids, acceptedFriendSet, friendPresenceMap]);
+
+  const visibleGroups = useMemo(() => {
+    if (!user) return [];
+    const q = searchQuery.trim().toLowerCase();
+    return groupConversations
+      .filter((g) => !q || g.name.toLowerCase().includes(q))
+      .map((g) => {
+        const unread = g.unreadCount[user.uid] || 0;
+        const isMine = g.lastMessage.senderId === user.uid;
+        const senderFirst = (g.participantNames[g.lastMessage.senderId] || 'Member').split(' ')[0];
+        const preview =
+          g.lastMessage.type === 'image' || g.lastMessage.type === 'video'
+            ? isMine
+              ? 'You sent an attachment.'
+              : `${senderFirst} sent an attachment.`
+            : isMine
+              ? `You: ${g.lastMessage.text}`
+              : g.lastMessage.senderId
+                ? `${senderFirst}: ${g.lastMessage.text}`
+                : g.lastMessage.text;
+        return { group: g, unread, isMine, preview };
+      });
+  }, [user, groupConversations, searchQuery]);
 
   const matchingFriendsNotInList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -514,6 +629,62 @@ export function MessagesShell({
     }
   };
 
+  const sendGroupMessageWithOptimism = async (params: {
+    type: GroupMessage['type'];
+    content: string;
+    mediaUrl?: string;
+    attachmentName?: string;
+    sharedMovie?: Movie;
+  }) => {
+    if (!selectedGroup) return;
+    const optId = `gopt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const optimistic: GroupMessage = {
+      id: optId,
+      groupId: selectedGroup.id,
+      participantUids: selectedGroup.participantUids,
+      senderId: user.uid,
+      senderName: currentUserInfo.displayName,
+      senderAvatar: currentUserInfo.avatarUrl,
+      type: params.type,
+      content: params.content,
+      mediaUrl: params.mediaUrl,
+      attachmentName: params.attachmentName,
+      sharedMovie: params.sharedMovie
+        ? {
+            movieId: params.sharedMovie.id,
+            title: params.sharedMovie.title,
+            genre: params.sharedMovie.genre,
+            year: params.sharedMovie.year,
+            quality: params.sharedMovie.quality,
+            posterUrl: params.sharedMovie.posterUrl,
+          }
+        : undefined,
+      timestampMs: Date.now(),
+      reactions: {},
+      updatedAtMs: Date.now(),
+      optimistic: true,
+    };
+
+    setOptimisticGroupMsgs((prev) => [...prev, optimistic]);
+    setSending(true);
+    try {
+      await sendGroupMessage({
+        group: selectedGroup,
+        sender: currentUserInfo,
+        type: params.type,
+        content: params.content,
+        mediaUrl: params.mediaUrl,
+        attachmentName: params.attachmentName,
+        sharedMovie: optimistic.sharedMovie,
+      });
+    } catch (err) {
+      setOptimisticGroupMsgs((prev) => prev.filter((m) => m.id !== optId));
+      onNotify(err instanceof Error ? err.message : 'Message failed to send.');
+    } finally {
+      setSending(false);
+    }
+  };
+
   const handleSubmitChatText = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const clean = composerText.trim();
@@ -521,33 +692,221 @@ export function MessagesShell({
     setComposerText('');
     setEmojiPickerOpen(false);
     const msgType = isEmojiOnly(clean) ? 'emoji' : 'text';
+    if (selectedGroup) {
+      await sendGroupMessageWithOptimism({ type: msgType, content: clean });
+      return;
+    }
     await sendMessageWithOptimism({ type: msgType, content: clean });
   };
 
-  const handleQuickThumbsUp = async () => {
-    await sendMessageWithOptimism({ type: 'emoji', content: '👍' });
+  const uploadAndDeliverVoiceNote = async (
+    optId: string,
+    note: RecordedVoiceNote,
+    target: { kind: 'direct'; partner: ActiveMessengerPartner; convId: string } | { kind: 'group'; group: GroupConversation }
+  ) => {
+    pendingVoiceNotesRef.current.set(optId, note);
+    const updateProgress = (pct: number | undefined, failed: boolean) => {
+      if (target.kind === 'direct') {
+        setOptimisticMsgs((prev) =>
+          prev.map((m) =>
+            m.id === optId ? { ...m, uploadProgressPct: pct, uploadFailed: failed } : m
+          )
+        );
+      } else {
+        setOptimisticGroupMsgs((prev) =>
+          prev.map((m) =>
+            m.id === optId ? { ...m, uploadProgressPct: pct, uploadFailed: failed } : m
+          )
+        );
+      }
+    };
+
+    try {
+      updateProgress(5, false);
+      const idToken = await getIdToken().catch(() => null);
+      const uploadedUrl = await uploadVoiceNoteBlob({
+        blob: note.blob,
+        ext: note.ext,
+        idToken,
+        ownerUid: user.uid,
+        onProgress: (pct) => updateProgress(pct, false),
+      });
+
+      if (target.kind === 'direct') {
+        setOptimisticMsgs((prev) =>
+          prev.map((m) =>
+            m.id === optId ? { ...m, mediaUrl: uploadedUrl, uploadProgressPct: 100 } : m
+          )
+        );
+        await sendConversationMessage({
+          sender: currentUserInfo,
+          recipient: target.partner,
+          type: 'voice_note',
+          content: '',
+          mediaUrl: uploadedUrl,
+          voiceDurationSec: note.durationSec,
+          voiceWaveform: note.waveform,
+        });
+      } else {
+        setOptimisticGroupMsgs((prev) =>
+          prev.map((m) =>
+            m.id === optId ? { ...m, mediaUrl: uploadedUrl, uploadProgressPct: 100 } : m
+          )
+        );
+        await sendGroupMessage({
+          group: target.group,
+          sender: currentUserInfo,
+          type: 'voice_note',
+          content: '',
+          mediaUrl: uploadedUrl,
+          voiceDurationSec: note.durationSec,
+          voiceWaveform: note.waveform,
+        });
+      }
+      pendingVoiceNotesRef.current.delete(optId);
+    } catch {
+      updateProgress(undefined, true);
+      onNotify('Voice note upload failed. Tap retry.');
+    }
+  };
+
+  const handleSendRecordedVoiceNote = (note: RecordedVoiceNote) => {
+    const optId = `vopt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    if (selectedGroup) {
+      const optMsg: GroupMessage = {
+        id: optId,
+        groupId: selectedGroup.id,
+        participantUids: selectedGroup.participantUids,
+        senderId: user.uid,
+        senderName: currentUserInfo.displayName,
+        senderAvatar: currentUserInfo.avatarUrl,
+        type: 'voice_note',
+        content: '',
+        voiceDurationSec: note.durationSec,
+        voiceWaveform: note.waveform,
+        timestampMs: Date.now(),
+        reactions: {},
+        updatedAtMs: Date.now(),
+        optimistic: true,
+        uploadProgressPct: 0,
+        uploadFailed: false,
+      };
+      setOptimisticGroupMsgs((prev) => [...prev, optMsg]);
+      void uploadAndDeliverVoiceNote(optId, note, { kind: 'group', group: selectedGroup });
+      return;
+    }
+
+    if (!selectedPartner || !activeConversationId) return;
+    if (!partnerIsAcceptedFriend) {
+      onNotify('You can only send voice notes to accepted friends.');
+      return;
+    }
+    const [participantA, participantB] = [user.uid, selectedPartner.uid].sort();
+    const optMsg: ConversationMessage = {
+      id: optId,
+      conversationId: activeConversationId,
+      participantA,
+      participantB,
+      participants: [participantA, participantB],
+      senderId: user.uid,
+      senderName: currentUserInfo.displayName,
+      type: 'voice_note',
+      content: '',
+      voiceDurationSec: note.durationSec,
+      voiceWaveform: note.waveform,
+      timestampMs: Date.now(),
+      seen: false,
+      reactions: {},
+      updatedAtMs: Date.now(),
+      optimistic: true,
+      uploadProgressPct: 0,
+      uploadFailed: false,
+    };
+    setOptimisticMsgs((prev) => [...prev, optMsg]);
+    void uploadAndDeliverVoiceNote(optId, note, {
+      kind: 'direct',
+      partner: selectedPartner,
+      convId: activeConversationId,
+    });
+  };
+
+  const handleRetryVoiceNote = (optId: string) => {
+    const cached = pendingVoiceNotesRef.current.get(optId);
+    if (!cached) {
+      onNotify('Recording is no longer available to retry.');
+      return;
+    }
+    if (selectedGroup) {
+      void uploadAndDeliverVoiceNote(optId, cached, { kind: 'group', group: selectedGroup });
+    } else if (selectedPartner && activeConversationId) {
+      void uploadAndDeliverVoiceNote(optId, cached, {
+        kind: 'direct',
+        partner: selectedPartner,
+        convId: activeConversationId,
+      });
+    }
+  };
+
+  const handleCreateGroupSubmit = async () => {
+    if (creatingGroup) return;
+    if (newGroupMemberUids.length < 1 || newGroupMemberUids.length > 7) {
+      onNotify('Select 1 to 7 friends for your group (up to 8 participants total).');
+      return;
+    }
+    setCreatingGroup(true);
+    try {
+      const members = acceptedFriends
+        .filter((f) => newGroupMemberUids.includes(f.uid))
+        .map((f) => ({ uid: f.uid, displayName: f.name, avatarUrl: f.avatar }));
+      const created = await createGroupConversation({
+        name: newGroupName,
+        creator: currentUserInfo,
+        members,
+      });
+      setNewChatPickerOpen(false);
+      setNewGroupMode(false);
+      setNewGroupName('');
+      setNewGroupMemberUids([]);
+      onSelectPartner(null);
+      setSelectedGroupId(created.id);
+      onNotify(`Created "${created.name}"`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not create group chat.');
+    } finally {
+      setCreatingGroup(false);
+    }
   };
 
   const handleMediaFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !activeConversationId || !selectedPartner) return;
+    const targetConvId = selectedGroup ? selectedGroup.id : activeConversationId;
+    if (!file || !targetConvId || (!selectedPartner && !selectedGroup)) return;
     setAttachMenuOpen(false);
     setUploadingMediaPct(0);
     try {
       const uploaded = await uploadMessengerMedia({
         folder: 'chatMedia',
         ownerUid: user.uid,
-        conversationId: activeConversationId,
+        conversationId: targetConvId,
         file,
         onProgress: (pct) => setUploadingMediaPct(pct),
       });
-      await sendMessageWithOptimism({
-        type: uploaded.mediaType,
-        content: '',
-        mediaUrl: uploaded.url,
-        attachmentName: file.name,
-      });
+      if (selectedGroup) {
+        await sendGroupMessageWithOptimism({
+          type: uploaded.mediaType,
+          content: '',
+          mediaUrl: uploaded.url,
+          attachmentName: file.name,
+        });
+      } else {
+        await sendMessageWithOptimism({
+          type: uploaded.mediaType,
+          content: '',
+          mediaUrl: uploaded.url,
+          attachmentName: file.name,
+        });
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not upload attachment.');
     } finally {
@@ -639,19 +998,19 @@ export function MessagesShell({
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                onClick={() => setCallModalMode('audio')}
+                onClick={() => void startOneToOneCall(selectedPartner, 'audio')}
                 aria-label="Audio call"
                 title="Voice Call"
-                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer"
+                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer"
               >
                 <Phone className="h-5 w-5" />
               </button>
               <button
                 type="button"
-                onClick={() => setCallModalMode('video')}
+                onClick={() => void startOneToOneCall(selectedPartner, 'video')}
                 aria-label="Video call"
-                title="Video Call & Watch Party"
-                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer"
+                title="Video Call"
+                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer"
               >
                 <Video className="h-5 w-5" />
               </button>
@@ -875,8 +1234,57 @@ export function MessagesShell({
                             </button>
                           )}
 
+                          {/* Voice Note Bubble */}
+                          {msg.type === 'voice_note' && (
+                            <VoiceNoteBubble
+                              messageId={msg.id}
+                              mediaUrl={msg.mediaUrl}
+                              durationSec={msg.voiceDurationSec}
+                              waveform={msg.voiceWaveform}
+                              isMine={isMine}
+                              seen={msg.seen}
+                              optimistic={msg.optimistic}
+                              uploadProgressPct={msg.uploadProgressPct}
+                              uploadFailed={msg.uploadFailed}
+                              onRetryUpload={() => handleRetryVoiceNote(msg.id)}
+                            />
+                          )}
+
+                          {/* Call History Log Bubble */}
+                          {msg.type === 'call_log' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const callMode: CallMode =
+                                  msg.callHistory?.mode === 'video' ? 'video' : 'audio';
+                                void startOneToOneCall(selectedPartner, callMode);
+                              }}
+                              className="flex items-center gap-2 text-left cursor-pointer"
+                            >
+                              {msg.callHistory?.status === 'missed' ||
+                              msg.callHistory?.status === 'declined' ||
+                              msg.callHistory?.status === 'busy' ||
+                              msg.callHistory?.status === 'cancelled' ? (
+                                <PhoneMissed className="h-4 w-4 text-red-400 shrink-0" />
+                              ) : msg.callHistory?.mode === 'video' ? (
+                                <Video className="h-4 w-4 shrink-0" />
+                              ) : (
+                                <Phone className="h-4 w-4 shrink-0" />
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold leading-snug">{msg.content}</p>
+                                {(msg.callHistory?.status === 'missed' ||
+                                  msg.callHistory?.status === 'declined' ||
+                                  msg.callHistory?.status === 'busy' ||
+                                  msg.callHistory?.status === 'cancelled') && (
+                                  <p className="text-[10px] opacity-80">Tap to call back</p>
+                                )}
+                              </div>
+                            </button>
+                          )}
+
                           {/* Text */}
-                          {msg.content && (
+                          {msg.content && msg.type !== 'call_log' && msg.type !== 'voice_note' && (
                             <p className={bigEmoji ? 'text-4xl' : 'text-[13.5px] leading-snug break-words whitespace-pre-wrap'}>
                               {msg.content}
                             </p>
@@ -1014,41 +1422,45 @@ export function MessagesShell({
               onSubmit={(e) => void handleSubmitChatText(e)}
               className="flex items-center gap-1.5 border-t border-[#27272A] bg-[#09090B] px-2.5 py-2 shrink-0"
             >
-              <button
-                type="button"
-                onClick={() => {
-                  setAttachMenuOpen((v) => !v);
-                  setEmojiPickerOpen(false);
-                }}
-                aria-label="Attachments"
-                className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full bg-[#0084FF] text-white hover:bg-[#0073E6] cursor-pointer shrink-0"
-              >
-                <Plus className={`h-5 w-5 transition-transform ${attachMenuOpen ? 'rotate-45' : ''}`} />
-              </button>
+              {!voiceRecordingActive && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttachMenuOpen((v) => !v);
+                      setEmojiPickerOpen(false);
+                    }}
+                    aria-label="Attachments"
+                    className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full bg-[#0084FF] text-white hover:bg-[#0073E6] cursor-pointer shrink-0"
+                  >
+                    <Plus className={`h-5 w-5 transition-transform ${attachMenuOpen ? 'rotate-45' : ''}`} />
+                  </button>
 
-              <div className="relative flex-1 flex items-center">
-                <input
-                  type="text"
-                  maxLength={2000}
-                  value={composerText}
-                  onChange={(e) => handleTypingChange(e.target.value)}
-                  placeholder="Message"
-                  className="w-full min-h-[42px] rounded-full border border-[#27272A] bg-[#18181B] pl-4 pr-10 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEmojiPickerOpen((v) => !v);
-                    setAttachMenuOpen(false);
-                  }}
-                  aria-label="Emoji"
-                  className="absolute right-1.5 h-8 w-8 inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#27272A]/60 cursor-pointer"
-                >
-                  <Smile className="h-5 w-5" />
-                </button>
-              </div>
+                  <div className="relative flex-1 flex items-center">
+                    <input
+                      type="text"
+                      maxLength={2000}
+                      value={composerText}
+                      onChange={(e) => handleTypingChange(e.target.value)}
+                      placeholder="Message"
+                      className="w-full min-h-[42px] rounded-full border border-[#27272A] bg-[#18181B] pl-4 pr-10 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmojiPickerOpen((v) => !v);
+                        setAttachMenuOpen(false);
+                      }}
+                      aria-label="Emoji"
+                      className="absolute right-1.5 h-8 w-8 inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#27272A]/60 cursor-pointer"
+                    >
+                      <Smile className="h-5 w-5" />
+                    </button>
+                  </div>
+                </>
+              )}
 
-              {composerText.trim().length > 0 ? (
+              {composerText.trim().length > 0 && !voiceRecordingActive ? (
                 <button
                   type="submit"
                   disabled={sending}
@@ -1062,17 +1474,413 @@ export function MessagesShell({
                   )}
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => void handleQuickThumbsUp()}
-                  aria-label="Send thumbs up"
-                  className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer shrink-0"
-                >
-                  <ThumbsUp className="h-5 w-5 fill-current" />
-                </button>
+                <VoiceNoteRecorderBar
+                  onRecordingStateChange={setVoiceRecordingActive}
+                  onSendVoiceNote={handleSendRecordedVoiceNote}
+                  onPermissionDenied={() => setMicPermissionDeniedOpen(true)}
+                  onNotify={onNotify}
+                />
               )}
             </form>
           )}
+        </div>
+      ) : selectedGroup ? (
+        /* ================================================================
+           GROUP CHAT SCREEN (2 TO 8 PARTICIPANTS)
+        ================================================================ */
+        <div className="flex h-full flex-col flex-1 min-h-0">
+          {/* Group Header */}
+          <div className="flex items-center justify-between gap-2 border-b border-[#27272A] bg-[#09090B] px-2.5 py-2.5 shrink-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedGroupId(null);
+                  setReactionTargetId(null);
+                }}
+                aria-label="Back to messages"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <div className="h-10 w-10 rounded-full bg-[#0084FF]/20 text-[#0084FF] flex items-center justify-center shrink-0">
+                  <Users className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-display text-sm font-bold text-[#FAFAFA] truncate">
+                    {selectedGroup.name}
+                  </h2>
+                  <p className="text-[11px] text-[#A1A1AA] truncate">
+                    {selectedGroup.participantUids.length} members
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => void startGroupCall(selectedGroup, 'audio')}
+                aria-label="Group audio call"
+                title="Group Voice Call"
+                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer"
+              >
+                <Phone className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void startGroupCall(selectedGroup, 'video')}
+                aria-label="Group video call"
+                title="Group Video Call"
+                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer"
+              >
+                <Video className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Group Messages List */}
+          <div
+            onClick={() => setReactionTargetId(null)}
+            className="flex-1 overflow-y-auto px-3 py-3 space-y-2 bg-[#09090B]"
+          >
+            {loadingGroupMessages ? (
+              <div className="space-y-3 py-4 animate-pulse">
+                <div className="h-10 w-2/3 rounded-2xl bg-[#18181B]" />
+                <div className="ml-auto h-10 w-1/2 rounded-2xl bg-[#0084FF]/25" />
+              </div>
+            ) : renderedGroupMessages.length === 0 ? (
+              <div className="py-12 text-center space-y-2">
+                <Users className="h-10 w-10 mx-auto text-[#0084FF]" />
+                <p className="font-display text-sm font-bold text-[#FAFAFA]">{selectedGroup.name}</p>
+                <p className="text-xs text-[#71717A] max-w-[240px] mx-auto">
+                  Start chatting, send voice notes, or start a group voice or video call (up to 8 participants).
+                </p>
+              </div>
+            ) : (
+              renderedGroupMessages.map((msg, idx) => {
+                const isMine = msg.senderId === user.uid;
+                const prev = idx > 0 ? renderedGroupMessages[idx - 1] : null;
+                const showDivider = !prev || msg.timestampMs - prev.timestampMs > 15 * 60 * 1000;
+                const reactionValues = Object.values(msg.reactions);
+                const bigEmoji = msg.type === 'emoji' && isEmojiOnly(msg.content);
+
+                return (
+                  <div key={msg.id} className="space-y-1.5">
+                    {showDivider && (
+                      <div className="py-2 text-center">
+                        <span className="text-[11px] font-medium text-[#71717A]">
+                          {formatMessageDivider(msg.timestampMs)}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className={`group flex items-end gap-1.5 ${isMine ? 'justify-end' : 'justify-start'}`}>
+                      {!isMine && (
+                        <UserAvatar
+                          name={msg.senderName}
+                          avatarUrl={msg.senderAvatar}
+                          size="xs"
+                          className="mb-1 shrink-0"
+                        />
+                      )}
+
+                      <div
+                        className={`relative max-w-[78%] ${isMine ? 'items-end' : 'items-start'} flex flex-col`}
+                        onTouchStart={() => handleLongPressStart(msg.id)}
+                        onTouchEnd={handleLongPressCancel}
+                        onTouchMove={handleLongPressCancel}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setReactionTargetId(msg.id);
+                        }}
+                      >
+                        {!isMine && (
+                          <span className="text-[10px] font-semibold text-[#71717A] mb-0.5 ml-1">
+                            {msg.senderName}
+                          </span>
+                        )}
+
+                        {reactionTargetId === msg.id && !msg.optimistic && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className={`absolute -top-11 z-30 flex items-center gap-1 rounded-full border border-[#27272A] bg-[#18181B] px-2 py-1 shadow-xl ${
+                              isMine ? 'right-0' : 'left-0'
+                            }`}
+                          >
+                            {CHAT_REACTION_EMOJIS.map((emoji) => (
+                              <button
+                                key={emoji}
+                                type="button"
+                                onClick={() => {
+                                  setReactionTargetId(null);
+                                  void toggleGroupMessageReaction({
+                                    groupId: selectedGroup.id,
+                                    message: msg,
+                                    myUid: user.uid,
+                                    emoji,
+                                  });
+                                }}
+                                className="h-7 w-7 flex items-center justify-center rounded-full text-base hover:scale-125 hover:bg-[#27272A] transition-transform cursor-pointer"
+                              >
+                                {emoji}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        <div
+                          className={`${
+                            bigEmoji
+                              ? 'px-1 py-0.5 text-4xl leading-none bg-transparent'
+                              : isMine
+                                ? 'rounded-2xl rounded-br-md bg-[#0084FF] text-white px-3.5 py-2'
+                                : 'rounded-2xl rounded-bl-md bg-[#E4E6EB] text-[#09090B] px-3.5 py-2'
+                          } ${msg.optimistic ? 'opacity-75' : ''} space-y-2 shadow-xs`}
+                        >
+                          {msg.type === 'image' && msg.mediaUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxImageUrl(msg.mediaUrl || null)}
+                              className="block overflow-hidden rounded-xl cursor-pointer"
+                            >
+                              <img
+                                src={msg.mediaUrl}
+                                alt={msg.attachmentName || 'Attachment'}
+                                className="max-h-60 w-auto rounded-xl object-cover"
+                              />
+                            </button>
+                          )}
+
+                          {msg.type === 'video' && msg.mediaUrl && (
+                            <video
+                              src={msg.mediaUrl}
+                              controls
+                              playsInline
+                              className="max-h-60 w-full rounded-xl bg-black"
+                            />
+                          )}
+
+                          {msg.type === 'movie' && msg.sharedMovie && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenMovieById(msg.sharedMovie!.movieId)}
+                              className={`flex w-full items-center gap-2.5 rounded-xl p-2 text-left cursor-pointer ${
+                                isMine ? 'bg-black/20' : 'bg-white/75'
+                              }`}
+                            >
+                              <img
+                                src={msg.sharedMovie.posterUrl}
+                                alt={msg.sharedMovie.title}
+                                className="h-12 w-9 rounded object-cover shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold truncate">{msg.sharedMovie.title}</p>
+                                <p className="text-[10px] opacity-80">
+                                  {msg.sharedMovie.genre} · {msg.sharedMovie.year}
+                                </p>
+                              </div>
+                            </button>
+                          )}
+
+                          {msg.type === 'voice_note' && (
+                            <VoiceNoteBubble
+                              messageId={msg.id}
+                              mediaUrl={msg.mediaUrl}
+                              durationSec={msg.voiceDurationSec}
+                              waveform={msg.voiceWaveform}
+                              isMine={isMine}
+                              optimistic={msg.optimistic}
+                              uploadProgressPct={msg.uploadProgressPct}
+                              uploadFailed={msg.uploadFailed}
+                              onRetryUpload={() => handleRetryVoiceNote(msg.id)}
+                            />
+                          )}
+
+                          {msg.type === 'call_log' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void startGroupCall(
+                                  selectedGroup,
+                                  msg.callHistory?.mode === 'video' ? 'video' : 'audio'
+                                )
+                              }
+                              className="flex items-center gap-2 text-left cursor-pointer"
+                            >
+                              {msg.callHistory?.status === 'missed' ||
+                              msg.callHistory?.status === 'declined' ||
+                              msg.callHistory?.status === 'busy' ||
+                              msg.callHistory?.status === 'cancelled' ? (
+                                <PhoneMissed className="h-4 w-4 text-red-400 shrink-0" />
+                              ) : msg.callHistory?.mode === 'video' ? (
+                                <Video className="h-4 w-4 shrink-0" />
+                              ) : (
+                                <Phone className="h-4 w-4 shrink-0" />
+                              )}
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold leading-snug">{msg.content}</p>
+                                {(msg.callHistory?.status === 'missed' ||
+                                  msg.callHistory?.status === 'declined') && (
+                                  <p className="text-[10px] opacity-80">Tap to start call</p>
+                                )}
+                              </div>
+                            </button>
+                          )}
+
+                          {msg.content && msg.type !== 'call_log' && msg.type !== 'voice_note' && (
+                            <p className={bigEmoji ? 'text-4xl' : 'text-[13.5px] leading-snug break-words whitespace-pre-wrap'}>
+                              {msg.content}
+                            </p>
+                          )}
+                        </div>
+
+                        {reactionValues.length > 0 && (
+                          <div
+                            className={`-mt-2 z-10 inline-flex items-center gap-0.5 rounded-full border border-[#27272A] bg-[#18181B] px-1.5 py-0.5 text-xs shadow ${
+                              isMine ? 'self-end mr-1' : 'self-start ml-1'
+                            }`}
+                          >
+                            {reactionValues.map((e, rIdx) => (
+                              <span key={`${msg.id}_gr_${rIdx}`}>{e}</span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+            <div ref={messagesEndRef} />
+          </div>
+
+          {uploadingMediaPct !== null && (
+            <div className="border-t border-[#27272A] bg-[#111114] px-3 py-2 space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-[#A1A1AA]">
+                <span>Uploading attachment...</span>
+                <span className="font-mono">{uploadingMediaPct}%</span>
+              </div>
+              <div className="h-1 w-full rounded-full bg-[#27272A] overflow-hidden">
+                <div className="h-full bg-[#0084FF] transition-all" style={{ width: `${uploadingMediaPct}%` }} />
+              </div>
+            </div>
+          )}
+
+          {emojiPickerOpen && (
+            <div className="border-t border-[#27272A] bg-[#111114] px-3 py-2 flex items-center justify-between gap-1 overflow-x-auto">
+              {COMPOSER_EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => setComposerText((prev) => `${prev}${emoji}`)}
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full text-xl hover:bg-[#18181B] cursor-pointer"
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {attachMenuOpen && (
+            <div className="border-t border-[#27272A] bg-[#111114] px-3 py-2.5 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => mediaInputRef.current?.click()}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#27272A] bg-[#09090B] text-xs font-semibold text-[#FAFAFA] hover:border-[#0084FF] cursor-pointer"
+              >
+                <ImagePlus className="h-4 w-4 text-[#0084FF]" />
+                <span>Photo / Video</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAttachMenuOpen(false);
+                  setMoviePickerOpen(true);
+                }}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#27272A] bg-[#09090B] text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
+              >
+                <Film className="h-4 w-4 text-[#E5A93B]" />
+                <span>Share Movie</span>
+              </button>
+            </div>
+          )}
+
+          <input
+            ref={mediaInputRef}
+            type="file"
+            accept="image/*,video/*"
+            onChange={(e) => void handleMediaFileSelected(e)}
+            className="hidden"
+          />
+
+          {/* Group Composer */}
+          <form
+            onSubmit={(e) => void handleSubmitChatText(e)}
+            className="flex items-center gap-1.5 border-t border-[#27272A] bg-[#09090B] px-2.5 py-2 shrink-0"
+          >
+            {!voiceRecordingActive && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachMenuOpen((v) => !v);
+                    setEmojiPickerOpen(false);
+                  }}
+                  aria-label="Attachments"
+                  className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full bg-[#0084FF] text-white hover:bg-[#0073E6] cursor-pointer shrink-0"
+                >
+                  <Plus className={`h-5 w-5 transition-transform ${attachMenuOpen ? 'rotate-45' : ''}`} />
+                </button>
+
+                <div className="relative flex-1 flex items-center">
+                  <input
+                    type="text"
+                    maxLength={2000}
+                    value={composerText}
+                    onChange={(e) => setComposerText(e.target.value)}
+                    placeholder={`Message ${selectedGroup.name}`}
+                    className="w-full min-h-[42px] rounded-full border border-[#27272A] bg-[#18181B] pl-4 pr-10 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmojiPickerOpen((v) => !v);
+                      setAttachMenuOpen(false);
+                    }}
+                    aria-label="Emoji"
+                    className="absolute right-1.5 h-8 w-8 inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#27272A]/60 cursor-pointer"
+                  >
+                    <Smile className="h-5 w-5" />
+                  </button>
+                </div>
+              </>
+            )}
+
+            {composerText.trim().length > 0 && !voiceRecordingActive ? (
+              <button
+                type="submit"
+                disabled={sending}
+                aria-label="Send message"
+                className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer shrink-0"
+              >
+                {sending ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : (
+                  <Send className="h-5 w-5 fill-current" />
+                )}
+              </button>
+            ) : (
+              <VoiceNoteRecorderBar
+                onRecordingStateChange={setVoiceRecordingActive}
+                onSendVoiceNote={handleSendRecordedVoiceNote}
+                onPermissionDenied={() => setMicPermissionDeniedOpen(true)}
+                onNotify={onNotify}
+              />
+            )}
+          </form>
         </div>
       ) : (
         /* ================================================================
@@ -1343,7 +2151,7 @@ export function MessagesShell({
 
               {/* Conversation Rows */}
               <div className="flex-1 divide-y divide-[#27272A]/40 pb-20">
-                {visibleConversations.length === 0 && matchingFriendsNotInList.length === 0 ? (
+                {visibleConversations.length === 0 && visibleGroups.length === 0 && matchingFriendsNotInList.length === 0 ? (
                   <div className="px-6 py-12 text-center space-y-3">
                     <div className="mx-auto h-12 w-12 rounded-full bg-[#0084FF]/15 flex items-center justify-center text-[#0084FF]">
                       <MessageCircle className="h-6 w-6" />
@@ -1356,7 +2164,7 @@ export function MessagesShell({
                     <p className="text-xs text-[#71717A] max-w-[260px] mx-auto">
                       {acceptedFriends.length === 0
                         ? 'Only accepted friends can message each other and view statuses.'
-                        : 'Tap the blue + button below to message one of your friends.'}
+                        : 'Tap the blue + button below to message a friend or create a group chat.'}
                     </p>
                     <button
                       type="button"
@@ -1372,6 +2180,62 @@ export function MessagesShell({
                   </div>
                 ) : (
                   <>
+                    {/* Group Chat Rows */}
+                    {visibleGroups.map((gRow) => {
+                      const isUnread = gRow.unread > 0;
+                      return (
+                        <button
+                          key={gRow.group.id}
+                          type="button"
+                          onClick={() => {
+                            onSelectPartner(null);
+                            setSelectedGroupId(gRow.group.id);
+                          }}
+                          className="flex w-full items-center gap-3 px-3.5 py-3 text-left hover:bg-[#111114] transition-colors cursor-pointer"
+                        >
+                          <div className="relative h-12 w-12 rounded-full bg-[#0084FF]/15 text-[#0084FF] flex items-center justify-center shrink-0">
+                            <Users className="h-5 w-5" />
+                            <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-[#18181B] border border-[#27272A] px-1 text-[9px] font-bold text-[#FAFAFA]">
+                              {gRow.group.participantUids.length}
+                            </span>
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <p
+                                className={`text-sm truncate ${
+                                  isUnread
+                                    ? 'font-extrabold text-[#FAFAFA]'
+                                    : 'font-semibold text-[#E4E4E7]'
+                                }`}
+                              >
+                                {gRow.group.name}
+                              </p>
+                              <span className="text-[11px] text-[#71717A] shrink-0">
+                                {formatTime(new Date(gRow.group.lastMessage.timestampMs).toISOString())}
+                              </span>
+                            </div>
+                            <p
+                              className={`mt-0.5 text-xs truncate ${
+                                isUnread ? 'font-bold text-[#FAFAFA]' : 'text-[#A1A1AA]'
+                              }`}
+                            >
+                              {gRow.preview}
+                            </p>
+                          </div>
+
+                          {isUnread && (
+                            <div className="shrink-0 flex items-center pl-1">
+                              <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-500 px-1.5 text-[11px] font-bold text-white">
+                                {gRow.unread > 99 ? '99+' : gRow.unread}
+                              </span>
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+
+                    {/* 1:1 Conversation Rows */}
                     {visibleConversations.map((row) => {
                       const isUnread = row.unread > 0;
                       return (
@@ -1562,29 +2426,76 @@ export function MessagesShell({
         </div>
       )}
 
-      {/* New Chat Friend Picker Modal */}
+      {/* New Chat / Group Chat Picker Modal */}
       {newChatPickerOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="New Message"
           className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/80 p-0 sm:p-4 backdrop-blur-sm"
-          onClick={() => setNewChatPickerOpen(false)}
+          onClick={() => {
+            setNewChatPickerOpen(false);
+            setNewGroupMode(false);
+          }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[440px] max-h-[80dvh] rounded-t-3xl sm:rounded-2xl border border-[#27272A] bg-[#111114] p-4 flex flex-col space-y-3"
+            className="w-full max-w-[440px] max-h-[82dvh] rounded-t-3xl sm:rounded-2xl border border-[#27272A] bg-[#111114] p-4 flex flex-col space-y-3"
           >
             <div className="flex items-center justify-between border-b border-[#27272A] pb-2.5">
-              <h2 className="font-display text-sm font-bold text-[#FAFAFA]">New Message</h2>
+              <h2 className="font-display text-sm font-bold text-[#FAFAFA]">
+                {newGroupMode ? 'New Group Chat (up to 8)' : 'New Message'}
+              </h2>
               <button
                 type="button"
-                onClick={() => setNewChatPickerOpen(false)}
+                onClick={() => {
+                  setNewChatPickerOpen(false);
+                  setNewGroupMode(false);
+                }}
                 className="h-9 w-9 inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:bg-[#18181B] cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {acceptedFriends.length > 0 && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewGroupMode(false)}
+                  className={`min-h-[38px] rounded-xl text-xs font-bold cursor-pointer ${
+                    !newGroupMode
+                      ? 'bg-[#0084FF] text-white'
+                      : 'border border-[#27272A] bg-[#09090B] text-[#A1A1AA]'
+                  }`}
+                >
+                  Direct Message
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewGroupMode(true)}
+                  className={`min-h-[38px] rounded-xl text-xs font-bold cursor-pointer ${
+                    newGroupMode
+                      ? 'bg-[#0084FF] text-white'
+                      : 'border border-[#27272A] bg-[#09090B] text-[#A1A1AA]'
+                  }`}
+                >
+                  Group Chat (2–8)
+                </button>
+              </div>
+            )}
+
+            {newGroupMode && (
+              <input
+                type="text"
+                maxLength={50}
+                value={newGroupName}
+                onChange={(e) => setNewGroupName(e.target.value)}
+                placeholder="Group name (optional)..."
+                className="w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+              />
+            )}
+
             <div className="flex-1 overflow-y-auto space-y-1.5">
               {acceptedFriends.length === 0 ? (
                 <div className="py-8 text-center space-y-3">
@@ -1603,40 +2514,82 @@ export function MessagesShell({
                   </button>
                 </div>
               ) : (
-                acceptedFriends.map((friend) => (
-                  <button
-                    key={friend.uid}
-                    type="button"
-                    onClick={() => {
-                      setNewChatPickerOpen(false);
-                      onSelectPartner({
-                        uid: friend.uid,
-                        displayName: friend.name,
-                        avatarUrl: friend.avatar,
-                      });
-                    }}
-                    className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-[#18181B] cursor-pointer"
-                  >
-                    <div className="relative shrink-0">
-                      <UserAvatar name={friend.name} avatarUrl={friend.avatar} size="md" />
-                      {friend.isOnline && (
-                        <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#111114] bg-emerald-500" />
+                acceptedFriends.map((friend) => {
+                  const isPicked = newGroupMemberUids.includes(friend.uid);
+                  return (
+                    <button
+                      key={friend.uid}
+                      type="button"
+                      onClick={() => {
+                        if (newGroupMode) {
+                          setNewGroupMemberUids((prev) => {
+                            if (prev.includes(friend.uid)) {
+                              return prev.filter((id) => id !== friend.uid);
+                            }
+                            if (prev.length >= 7) {
+                              onNotify('Maximum 8 participants per group (you + 7 friends).');
+                              return prev;
+                            }
+                            return [...prev, friend.uid];
+                          });
+                        } else {
+                          setNewChatPickerOpen(false);
+                          onSelectPartner({
+                            uid: friend.uid,
+                            displayName: friend.name,
+                            avatarUrl: friend.avatar,
+                          });
+                        }
+                      }}
+                      className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                        newGroupMode && isPicked ? 'bg-[#0084FF]/15 border border-[#0084FF]/40' : 'hover:bg-[#18181B]'
+                      }`}
+                    >
+                      <div className="relative shrink-0">
+                        <UserAvatar name={friend.name} avatarUrl={friend.avatar} size="md" />
+                        {friend.isOnline && (
+                          <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#111114] bg-emerald-500" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-[#FAFAFA] truncate">{friend.name}</p>
+                        <p className="text-[11px] text-[#71717A]">
+                          {friend.isOnline
+                            ? 'Active now'
+                            : friend.showActive
+                              ? formatActiveAgo(friend.lastSeenMs)
+                              : 'Friend'}
+                        </p>
+                      </div>
+                      {newGroupMode && (
+                        <span
+                          className={`h-5 w-5 rounded-full border flex items-center justify-center text-[10px] font-bold ${
+                            isPicked
+                              ? 'border-[#0084FF] bg-[#0084FF] text-white'
+                              : 'border-[#3F3F46]'
+                          }`}
+                        >
+                          {isPicked ? '✓' : ''}
+                        </span>
                       )}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-[#FAFAFA] truncate">{friend.name}</p>
-                      <p className="text-[11px] text-[#71717A]">
-                        {friend.isOnline
-                          ? 'Active now'
-                          : friend.showActive
-                            ? formatActiveAgo(friend.lastSeenMs)
-                            : 'Friend'}
-                      </p>
-                    </div>
-                  </button>
-                ))
+                    </button>
+                  );
+                })
               )}
             </div>
+
+            {newGroupMode && acceptedFriends.length > 0 && (
+              <button
+                type="button"
+                disabled={creatingGroup || newGroupMemberUids.length === 0}
+                onClick={() => void handleCreateGroupSubmit()}
+                className="min-h-[44px] w-full rounded-xl bg-[#0084FF] text-xs font-bold text-white hover:bg-[#0073E6] disabled:opacity-50 cursor-pointer"
+              >
+                {creatingGroup
+                  ? 'Creating group...'
+                  : `Create Group (${newGroupMemberUids.length + 1}/8)`}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -1678,11 +2631,19 @@ export function MessagesShell({
                   type="button"
                   onClick={() => {
                     setMoviePickerOpen(false);
-                    void sendMessageWithOptimism({
-                      type: 'movie',
-                      content: `Check out "${m.title}"`,
-                      sharedMovie: m,
-                    });
+                    if (selectedGroup) {
+                      void sendGroupMessageWithOptimism({
+                        type: 'movie',
+                        content: `Check out "${m.title}"`,
+                        sharedMovie: m,
+                      });
+                    } else {
+                      void sendMessageWithOptimism({
+                        type: 'movie',
+                        content: `Check out "${m.title}"`,
+                        sharedMovie: m,
+                      });
+                    }
                   }}
                   className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left hover:bg-[#18181B] cursor-pointer"
                 >
@@ -1699,65 +2660,6 @@ export function MessagesShell({
                   </div>
                 </button>
               ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Voice / Video Call Sheet */}
-      {callModalMode && selectedPartner && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Call options"
-          className="fixed inset-0 z-[75] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
-          onClick={() => setCallModalMode(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs rounded-2xl border border-[#27272A] bg-[#111114] p-5 text-center space-y-4 shadow-2xl"
-          >
-            <UserAvatar
-              name={selectedPartner.displayName}
-              avatarUrl={selectedPartner.avatarUrl}
-              size="xl"
-              className="mx-auto"
-            />
-            <div>
-              <h3 className="font-display text-base font-bold text-[#FAFAFA]">
-                {callModalMode === 'video' ? 'Video Watch Together' : 'Voice Check-In'}
-              </h3>
-              <p className="mt-1 text-xs text-[#A1A1AA]">
-                Invite {selectedPartner.displayName} into a live Temple Watch Party or send a ping in chat.
-              </p>
-            </div>
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setCallModalMode(null);
-                  onStartWatchParty();
-                }}
-                className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0084FF] text-xs font-bold text-white hover:bg-[#0073E6] cursor-pointer"
-              >
-                <Tv className="h-4 w-4" />
-                <span>Start Watch Party Room</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const label =
-                    callModalMode === 'video'
-                      ? '📹 Invited you to watch together — tap Watch Party to join!'
-                      : '📞 Pinged you for a quick voice catch-up!';
-                  setCallModalMode(null);
-                  void sendMessageWithOptimism({ type: 'text', content: label });
-                }}
-                className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#27272A] bg-[#09090B] text-xs font-semibold text-[#FAFAFA] hover:border-[#0084FF] cursor-pointer"
-              >
-                <MoreHorizontal className="h-4 w-4" />
-                <span>Send Ping in Chat</span>
-              </button>
             </div>
           </div>
         </div>
@@ -1815,6 +2717,7 @@ export function MessagesShell({
         isOpen={settingsOpen}
         uid={user.uid}
         showActive={myMessengerUser?.showActive !== false}
+        whoCanCallMe={myMessengerUser?.whoCanCallMe || 'friends'}
         notificationsEnabled={notificationsEnabled}
         pendingRequestsCount={pendingRequestsCount}
         blockedUids={Array.from(blockedUids)}
@@ -1822,6 +2725,16 @@ export function MessagesShell({
         onOpenFriends={() => setTab('friends')}
         onClose={() => setSettingsOpen(false)}
         onNotify={onNotify}
+      />
+
+      <MediaPermissionModal
+        isOpen={micPermissionDeniedOpen}
+        mode="audio"
+        denied
+        targetLabel="Voice note"
+        onContinue={() => setMicPermissionDeniedOpen(false)}
+        onRetry={() => setMicPermissionDeniedOpen(false)}
+        onClose={() => setMicPermissionDeniedOpen(false)}
       />
     </section>
   );

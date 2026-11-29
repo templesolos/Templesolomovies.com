@@ -480,6 +480,23 @@ export function ReelsView({
     loadNextPage,
   ]);
 
+  // Pause active reel video whenever voice notes or audio/video calls take audio focus
+  useEffect(() => {
+    const onPauseAll = () => {
+      videoRefs.current.forEach((v) => v.pause());
+      if (activeReelId) {
+        setPausedReelIds((prev) => {
+          if (prev.has(activeReelId)) return prev;
+          const next = new Set(prev);
+          next.add(activeReelId);
+          return next;
+        });
+      }
+    };
+    window.addEventListener('temple:pause-all-media', onPauseAll);
+    return () => window.removeEventListener('temple:pause-all-media', onPauseAll);
+  }, [activeReelId]);
+
   // Count 1 view per session after watching 1.5s
   useEffect(() => {
     if (!activeReelId || !activeReel || activeReel.isCatalogReel || !user) return;

@@ -27,10 +27,14 @@ import {
 } from '../lib/firebase';
 import { uploadToCloudinaryUnsigned } from './cloudinary';
 import type {
+  CallHistoryLog,
+  CallPrivacySetting,
   Conversation,
   ConversationMessage,
   ConversationMessageType,
   Friendship,
+  GroupConversation,
+  GroupMessage,
   MessengerUser,
   SharedMovieCard,
   SharedReelCard,
@@ -100,6 +104,9 @@ export function formatActiveAgo(lastSeenMs: number): string {
 }
 
 function mapMessengerUser(id: string, d: Record<string, unknown>): MessengerUser {
+  const rawPrivacy = d.whoCanCallMe;
+  const whoCanCallMe: CallPrivacySetting =
+    rawPrivacy === 'everyone' || rawPrivacy === 'nobody' ? rawPrivacy : 'friends';
   return {
     id: typeof d.id === 'string' ? d.id : id,
     name: typeof d.name === 'string' && d.name.trim() ? d.name.trim().slice(0, 40) : 'Member',
@@ -107,6 +114,7 @@ function mapMessengerUser(id: string, d: Record<string, unknown>): MessengerUser
     isOnline: Boolean(d.isOnline),
     lastSeenMs: toMs(d.lastSeen),
     showActive: d.showActive !== false,
+    whoCanCallMe,
     note: typeof d.note === 'string' ? d.note.slice(0, 80) : '',
     noteUpdatedAtMs: d.noteUpdatedAt ? toMs(d.noteUpdatedAt) : undefined,
     updatedAtMs: toMs(d.updatedAt),
@@ -167,7 +175,17 @@ function mapConversation(id: string, d: Record<string, unknown>): Conversation {
     }
   }
   const lm = (d.lastMessage && typeof d.lastMessage === 'object' ? d.lastMessage : {}) as Record<string, unknown>;
-  const validTypes: ConversationMessageType[] = ['text', 'image', 'video', 'emoji', 'movie', 'reel', 'status_reply'];
+  const validTypes: ConversationMessageType[] = [
+    'text',
+    'image',
+    'video',
+    'emoji',
+    'movie',
+    'reel',
+    'status_reply',
+    'voice_note',
+    'call_log',
+  ];
   const msgType = validTypes.includes(lm.type as ConversationMessageType)
     ? (lm.type as ConversationMessageType)
     : 'text';
@@ -194,7 +212,17 @@ function mapConversation(id: string, d: Record<string, unknown>): Conversation {
 }
 
 function mapConversationMessage(id: string, d: Record<string, unknown>): ConversationMessage {
-  const validTypes: ConversationMessageType[] = ['text', 'image', 'video', 'emoji', 'movie', 'reel', 'status_reply'];
+  const validTypes: ConversationMessageType[] = [
+    'text',
+    'image',
+    'video',
+    'emoji',
+    'movie',
+    'reel',
+    'status_reply',
+    'voice_note',
+    'call_log',
+  ];
   const msgType = validTypes.includes(d.type as ConversationMessageType)
     ? (d.type as ConversationMessageType)
     : 'text';
@@ -204,6 +232,9 @@ function mapConversationMessage(id: string, d: Record<string, unknown>): Convers
       if (typeof v === 'string' && v.trim()) reactions[k] = v;
     }
   }
+  const voiceWaveform = Array.isArray(d.voiceWaveform)
+    ? d.voiceWaveform.map((n) => Math.max(0.05, Math.min(1, Number(n) || 0.2))).slice(0, 64)
+    : undefined;
   return {
     id: typeof d.id === 'string' ? d.id : id,
     conversationId: String(d.conversationId || ''),
@@ -216,6 +247,9 @@ function mapConversationMessage(id: string, d: Record<string, unknown>): Convers
     content: typeof d.content === 'string' ? d.content : '',
     mediaUrl: typeof d.mediaUrl === 'string' && d.mediaUrl ? d.mediaUrl : undefined,
     attachmentName: typeof d.attachmentName === 'string' && d.attachmentName ? d.attachmentName : undefined,
+    voiceDurationSec: typeof d.voiceDurationSec === 'number' ? d.voiceDurationSec : undefined,
+    voiceWaveform,
+    callHistory: d.callHistory && typeof d.callHistory === 'object' ? (d.callHistory as CallHistoryLog) : undefined,
     sharedMovie: d.sharedMovie && typeof d.sharedMovie === 'object' ? (d.sharedMovie as SharedMovieCard) : undefined,
     sharedReel: d.sharedReel && typeof d.sharedReel === 'object' ? (d.sharedReel as SharedReelCard) : undefined,
     statusReplyRef: d.statusReplyRef && typeof d.statusReplyRef === 'object' ? (d.statusReplyRef as StatusReplyRef) : undefined,
@@ -435,6 +469,50 @@ export async function updateShowActiveSetting(uid: string, showActive: boolean):
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateWhoCanCallMe(
+  uid: string,
+  whoCanCallMe: CallPrivacySetting,
+  fallbackIdentity?: { name?: string; avatar?: string }
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    const userRef = doc(db, 'users', uid);
+    const snap = await getDoc(userRef).catch(() => null);
+    if (!snap || !snap.exists()) {
+      await setDoc(userRef, {
+        id: uid,
+        name: (fallbackIdentity?.name || 'Member').slice(0, 40),
+        avatar: (fallbackIdentity?.avatar || '').slice(0, 1000),
+        isOnline: true,
+        lastSeen: serverTimestamp(),
+        showActive: true,
+        whoCanCallMe,
+        note: '',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(userRef, {
+        whoCanCallMe,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchUserCallPrivacy(uid: string): Promise<CallPrivacySetting | 'blocked_lookup'> {
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return 'friends';
+    const val = snap.data()?.whoCanCallMe;
+    return val === 'everyone' || val === 'nobody' ? val : 'friends';
+  } catch {
+    // Firestore rule blocks read when caller is not an accepted friend and target != 'everyone'
+    return 'blocked_lookup';
   }
 }
 
@@ -765,6 +843,9 @@ export async function sendConversationMessage(params: {
   content: string;
   mediaUrl?: string;
   attachmentName?: string;
+  voiceDurationSec?: number;
+  voiceWaveform?: number[];
+  callHistory?: CallHistoryLog;
   sharedMovie?: SharedMovieCard;
   sharedReel?: SharedReelCard;
   statusReplyRef?: StatusReplyRef;
@@ -776,6 +857,9 @@ export async function sendConversationMessage(params: {
     content,
     mediaUrl,
     attachmentName,
+    voiceDurationSec,
+    voiceWaveform,
+    callHistory,
     sharedMovie,
     sharedReel,
     statusReplyRef,
@@ -784,6 +868,13 @@ export async function sendConversationMessage(params: {
   const cleanContent = content.trim().slice(0, 2000);
 
   const previewText = (() => {
+    if (type === 'voice_note') {
+      const dur = Math.max(0, Math.round(Number(voiceDurationSec) || 0));
+      const mins = Math.floor(dur / 60);
+      const secs = dur % 60;
+      return `🎤 Voice note (${mins}:${String(secs).padStart(2, '0')})`;
+    }
+    if (type === 'call_log') return cleanContent || 'Call';
     if (type === 'image' || type === 'video') return 'Sent an attachment.';
     if (type === 'reel') return sharedReel?.caption ? `Shared a reel: ${sharedReel.caption}` : 'Shared a reel.';
     if (type === 'movie') return sharedMovie?.title ? `Shared movie: ${sharedMovie.title}` : 'Shared a movie.';
@@ -870,13 +961,24 @@ export async function sendConversationMessage(params: {
     };
     if (mediaUrl) msgPayload.mediaUrl = mediaUrl.slice(0, 1200);
     if (attachmentName) msgPayload.attachmentName = attachmentName.slice(0, 200);
+    if (typeof voiceDurationSec === 'number') {
+      msgPayload.voiceDurationSec = Math.max(0, Math.min(300, Math.round(voiceDurationSec)));
+    }
+    if (Array.isArray(voiceWaveform) && voiceWaveform.length > 0) {
+      msgPayload.voiceWaveform = voiceWaveform
+        .slice(0, 48)
+        .map((n) => Math.round(Math.max(0.05, Math.min(1, Number(n) || 0.2)) * 100) / 100);
+    }
+    if (callHistory) {
+      msgPayload.callHistory = callHistory;
+    }
     if (sharedMovie) msgPayload.sharedMovie = sharedMovie;
     if (sharedReel) msgPayload.sharedReel = sharedReel;
     if (statusReplyRef) msgPayload.statusReplyRef = statusReplyRef;
 
     batch.set(msgRef, msgPayload);
 
-    if (recipient.uid !== sender.uid) {
+    if (recipient.uid !== sender.uid && type !== 'call_log') {
       const notifId = makeId('notif');
       batch.set(doc(db, 'users', recipient.uid, 'notifications', notifId), {
         notificationId: notifId,
@@ -897,6 +999,24 @@ export async function sendConversationMessage(params: {
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `conversations/${conversationId}/messages/${messageId}`);
   }
+}
+
+export function formatCallHistoryText(log: CallHistoryLog): string {
+  const modeLabel = log.mode === 'video' ? 'Video call' : 'Voice call';
+  const modeLower = log.mode === 'video' ? 'video call' : 'voice call';
+  if (log.status === 'missed' || log.status === 'cancelled') {
+    return `Missed ${modeLower}`;
+  }
+  if (log.status === 'declined') {
+    return 'Declined call';
+  }
+  if (log.status === 'busy') {
+    return `Missed ${modeLower}`;
+  }
+  const totalSec = Math.max(0, Math.round(log.durationSec));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${modeLabel} ${mins}:${String(secs).padStart(2, '0')}`;
 }
 
 export async function toggleConversationReaction(params: {
@@ -1079,3 +1199,354 @@ export async function deleteUserStatus(status: UserStatus): Promise<void> {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
+
+// ============================================================================
+// GROUP CONVERSATIONS (2 TO 8 ACCEPTED FRIENDS)
+// ============================================================================
+
+function mapGroupConversation(id: string, d: Record<string, unknown>): GroupConversation {
+  const participantNames: Record<string, string> = {};
+  if (d.participantNames && typeof d.participantNames === 'object') {
+    for (const [k, v] of Object.entries(d.participantNames as Record<string, unknown>)) {
+      if (typeof v === 'string') participantNames[k] = v;
+    }
+  }
+  const participantAvatars: Record<string, string> = {};
+  if (d.participantAvatars && typeof d.participantAvatars === 'object') {
+    for (const [k, v] of Object.entries(d.participantAvatars as Record<string, unknown>)) {
+      if (typeof v === 'string') participantAvatars[k] = v;
+    }
+  }
+  const unreadCount: Record<string, number> = {};
+  if (d.unreadCount && typeof d.unreadCount === 'object') {
+    for (const [k, v] of Object.entries(d.unreadCount as Record<string, unknown>)) {
+      unreadCount[k] = Math.max(0, Number(v) || 0);
+    }
+  }
+  const lm = (d.lastMessage && typeof d.lastMessage === 'object' ? d.lastMessage : {}) as Record<string, unknown>;
+  const validTypes: ConversationMessageType[] = [
+    'text',
+    'image',
+    'video',
+    'emoji',
+    'movie',
+    'reel',
+    'status_reply',
+    'voice_note',
+    'call_log',
+  ];
+  const msgType = validTypes.includes(lm.type as ConversationMessageType)
+    ? (lm.type as ConversationMessageType)
+    : 'text';
+
+  return {
+    id: typeof d.id === 'string' ? d.id : id,
+    name: typeof d.name === 'string' && d.name.trim() ? d.name : 'Group Chat',
+    avatar: typeof d.avatar === 'string' ? d.avatar : '',
+    creatorUid: String(d.creatorUid || ''),
+    participantUids: Array.isArray(d.participantUids) ? d.participantUids.map(String) : [],
+    participantNames,
+    participantAvatars,
+    lastMessage: {
+      text: typeof lm.text === 'string' ? lm.text : '',
+      senderId: typeof lm.senderId === 'string' ? lm.senderId : '',
+      type: msgType,
+      seen: Boolean(lm.seen),
+      timestampMs: toMs(lm.timestamp),
+    },
+    unreadCount,
+    createdAtMs: toMs(d.createdAt),
+    updatedAtMs: toMs(d.updatedAt),
+  };
+}
+
+function mapGroupMessage(id: string, d: Record<string, unknown>): GroupMessage {
+  const validTypes: ConversationMessageType[] = [
+    'text',
+    'image',
+    'video',
+    'emoji',
+    'movie',
+    'reel',
+    'status_reply',
+    'voice_note',
+    'call_log',
+  ];
+  const msgType = validTypes.includes(d.type as ConversationMessageType)
+    ? (d.type as ConversationMessageType)
+    : 'text';
+  const reactions: Record<string, string> = {};
+  if (d.reactions && typeof d.reactions === 'object') {
+    for (const [k, v] of Object.entries(d.reactions as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim()) reactions[k] = v;
+    }
+  }
+  const voiceWaveform = Array.isArray(d.voiceWaveform)
+    ? d.voiceWaveform.map((n) => Math.max(0.05, Math.min(1, Number(n) || 0.2))).slice(0, 64)
+    : undefined;
+
+  return {
+    id: typeof d.id === 'string' ? d.id : id,
+    groupId: String(d.groupId || ''),
+    participantUids: Array.isArray(d.participantUids) ? d.participantUids.map(String) : [],
+    senderId: String(d.senderId || ''),
+    senderName: String(d.senderName || 'Member'),
+    senderAvatar: typeof d.senderAvatar === 'string' ? d.senderAvatar : '',
+    type: msgType,
+    content: typeof d.content === 'string' ? d.content : '',
+    mediaUrl: typeof d.mediaUrl === 'string' && d.mediaUrl ? d.mediaUrl : undefined,
+    attachmentName: typeof d.attachmentName === 'string' && d.attachmentName ? d.attachmentName : undefined,
+    voiceDurationSec: typeof d.voiceDurationSec === 'number' ? d.voiceDurationSec : undefined,
+    voiceWaveform,
+    callHistory: d.callHistory && typeof d.callHistory === 'object' ? (d.callHistory as CallHistoryLog) : undefined,
+    sharedMovie: d.sharedMovie && typeof d.sharedMovie === 'object' ? (d.sharedMovie as SharedMovieCard) : undefined,
+    sharedReel: d.sharedReel && typeof d.sharedReel === 'object' ? (d.sharedReel as SharedReelCard) : undefined,
+    reactions,
+    timestampMs: toMs(d.timestamp),
+    updatedAtMs: toMs(d.updatedAt),
+  };
+}
+
+export function subscribeMyGroupConversations(
+  myUid: string,
+  onChange: (groups: GroupConversation[]) => void
+): () => void {
+  const path = 'groupConversations';
+  const q = query(collection(db, 'groupConversations'), where('participantUids', 'array-contains', myUid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => mapGroupConversation(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => b.lastMessage.timestampMs - a.lastMessage.timestampMs);
+      onChange(items);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeGroupMessages(
+  groupId: string,
+  myUid: string,
+  onChange: (messages: GroupMessage[]) => void
+): () => void {
+  const path = `groupConversations/${groupId}/messages`;
+  const q = query(
+    collection(db, 'groupConversations', groupId, 'messages'),
+    where('participantUids', 'array-contains', myUid)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => mapGroupMessage(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => a.timestampMs - b.timestampMs);
+      onChange(items);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function createGroupConversation(params: {
+  name: string;
+  creator: { uid: string; displayName: string; avatarUrl?: string };
+  members: Array<{ uid: string; displayName: string; avatarUrl?: string }>;
+}): Promise<GroupConversation> {
+  const uniqueMembersMap = new Map<string, { uid: string; displayName: string; avatarUrl?: string }>();
+  uniqueMembersMap.set(params.creator.uid, params.creator);
+  for (const m of params.members) {
+    if (uniqueMembersMap.size >= 8) break;
+    uniqueMembersMap.set(m.uid, m);
+  }
+  const allMembers = Array.from(uniqueMembersMap.values());
+  if (allMembers.length < 2 || allMembers.length > 8) {
+    throw new Error('Group chats require between 2 and 8 participants.');
+  }
+
+  const groupId = makeId('grp');
+  const participantUids = allMembers.map((m) => m.uid);
+  const participantNames: Record<string, string> = {};
+  const participantAvatars: Record<string, string> = {};
+  const unreadCount: Record<string, number> = {};
+  for (const m of allMembers) {
+    participantNames[m.uid] = m.displayName.slice(0, 40) || 'Member';
+    participantAvatars[m.uid] = (m.avatarUrl || '').slice(0, 1000);
+    unreadCount[m.uid] = m.uid === params.creator.uid ? 0 : 1;
+  }
+
+  const cleanName = params.name.trim().slice(0, 60) || allMembers.map((m) => m.displayName.split(' ')[0]).slice(0, 3).join(', ');
+  const now = Date.now();
+  const groupRef = doc(db, 'groupConversations', groupId);
+  try {
+    await setDoc(groupRef, {
+      id: groupId,
+      name: cleanName,
+      avatar: '',
+      creatorUid: params.creator.uid,
+      participantUids,
+      participantNames,
+      participantAvatars,
+      lastMessage: {
+        text: `${params.creator.displayName} created "${cleanName}"`,
+        senderId: params.creator.uid,
+        type: 'text',
+        seen: true,
+        timestamp: serverTimestamp(),
+      },
+      unreadCount,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      id: groupId,
+      name: cleanName,
+      avatar: '',
+      creatorUid: params.creator.uid,
+      participantUids,
+      participantNames,
+      participantAvatars,
+      lastMessage: {
+        text: `${params.creator.displayName} created "${cleanName}"`,
+        senderId: params.creator.uid,
+        type: 'text',
+        seen: true,
+        timestampMs: now,
+      },
+      unreadCount,
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `groupConversations/${groupId}`);
+  }
+}
+
+export async function sendGroupMessage(params: {
+  group: GroupConversation;
+  sender: { uid: string; displayName: string; avatarUrl?: string };
+  type: ConversationMessageType;
+  content: string;
+  mediaUrl?: string;
+  attachmentName?: string;
+  voiceDurationSec?: number;
+  voiceWaveform?: number[];
+  callHistory?: CallHistoryLog;
+  sharedMovie?: SharedMovieCard;
+  sharedReel?: SharedReelCard;
+}): Promise<void> {
+  const { group, sender, type, content, mediaUrl, attachmentName, voiceDurationSec, voiceWaveform, callHistory, sharedMovie, sharedReel } = params;
+  const cleanContent = content.trim().slice(0, 2000);
+  const previewText = (() => {
+    if (type === 'voice_note') {
+      const dur = Math.max(0, Math.round(Number(voiceDurationSec) || 0));
+      return `🎤 Voice note (${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, '0')})`;
+    }
+    if (type === 'call_log') return cleanContent || 'Group call';
+    if (type === 'image' || type === 'video') return 'Sent an attachment.';
+    if (type === 'reel') return sharedReel?.caption ? `Shared a reel: ${sharedReel.caption}` : 'Shared a reel.';
+    if (type === 'movie') return sharedMovie?.title ? `Shared movie: ${sharedMovie.title}` : 'Shared a movie.';
+    return cleanContent || '👍';
+  })().slice(0, 300);
+
+  const messageId = makeId('gmsg');
+  const msgRef = doc(db, 'groupConversations', group.id, 'messages', messageId);
+  const groupRef = doc(db, 'groupConversations', group.id);
+  const batch = writeBatch(db);
+
+  const nextUnread: Record<string, number> = {};
+  for (const uid of group.participantUids) {
+    nextUnread[uid] = uid === sender.uid ? 0 : (group.unreadCount[uid] || 0) + 1;
+  }
+
+  batch.update(groupRef, {
+    lastMessage: {
+      text: previewText,
+      senderId: sender.uid,
+      type,
+      seen: false,
+      timestamp: serverTimestamp(),
+    },
+    unreadCount: nextUnread,
+    updatedAt: serverTimestamp(),
+  });
+
+  const payload: Record<string, unknown> = {
+    id: messageId,
+    groupId: group.id,
+    participantUids: group.participantUids.slice(0, 8),
+    senderId: sender.uid,
+    senderName: sender.displayName.slice(0, 40) || 'Member',
+    senderAvatar: (sender.avatarUrl || '').slice(0, 1000),
+    type,
+    content: cleanContent,
+    reactions: {},
+    timestamp: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (mediaUrl) payload.mediaUrl = mediaUrl.slice(0, 1200);
+  if (attachmentName) payload.attachmentName = attachmentName.slice(0, 200);
+  if (typeof voiceDurationSec === 'number') {
+    payload.voiceDurationSec = Math.max(0, Math.min(300, Math.round(voiceDurationSec)));
+  }
+  if (Array.isArray(voiceWaveform) && voiceWaveform.length > 0) {
+    payload.voiceWaveform = voiceWaveform
+      .slice(0, 48)
+      .map((n) => Math.round(Math.max(0.05, Math.min(1, Number(n) || 0.2)) * 100) / 100);
+  }
+  if (callHistory) payload.callHistory = callHistory;
+  if (sharedMovie) payload.sharedMovie = sharedMovie;
+  if (sharedReel) payload.sharedReel = sharedReel;
+
+  batch.set(msgRef, payload);
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `groupConversations/${group.id}/messages/${messageId}`);
+  }
+}
+
+export async function markGroupConversationRead(
+  group: GroupConversation,
+  myUid: string
+): Promise<void> {
+  if ((group.unreadCount[myUid] || 0) <= 0) return;
+  try {
+    await updateDoc(doc(db, 'groupConversations', group.id), {
+      [`unreadCount.${myUid}`]: 0,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking read receipt reset
+  }
+}
+
+export async function toggleGroupMessageReaction(params: {
+  groupId: string;
+  message: GroupMessage;
+  myUid: string;
+  emoji: string;
+}): Promise<void> {
+  const { groupId, message, myUid, emoji } = params;
+  const cleanEmoji = emoji.trim().slice(0, 16);
+  if (!cleanEmoji) return;
+  const nextReactions: Record<string, string> = { ...message.reactions };
+  if (nextReactions[myUid] === cleanEmoji) {
+    delete nextReactions[myUid];
+  } else {
+    nextReactions[myUid] = cleanEmoji;
+  }
+  try {
+    await updateDoc(doc(db, 'groupConversations', groupId, 'messages', message.id), {
+      reactions: nextReactions,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `groupConversations/${groupId}/messages/${message.id}`);
+  }
+}
+

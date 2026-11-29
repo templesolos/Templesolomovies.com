@@ -24,6 +24,9 @@ import { useBatterySaver } from './hooks/useBatterySaver';
 import { useDownloadManager } from './hooks/useDownloadManager';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { useMusicPlayer } from './contexts/MusicPlayerContext';
+import { useCall } from './contexts/CallContext';
+import { CallOverlay } from './components/calls/CallOverlay';
+import { voiceNotePlayer } from './utils/voiceNoteAudio';
 import {
   TELEGRAM_CHANNEL_URL,
   WHATSAPP_CHANNEL_URL,
@@ -35,6 +38,7 @@ import {
   type Conversation,
   type DownloadQualityTier,
   type Friendship,
+  type GroupConversation,
   type HomeCategoryChip,
   type MessengerUser,
   type Movie,
@@ -45,6 +49,7 @@ import {
   type OnlineUser,
   type ReelPost,
   type ServerWsEvent,
+  type SubmissionRecord,
   type UpcomingMovie,
   type UserNotificationItem,
   type UserStatus,
@@ -97,6 +102,7 @@ import {
   subscribeMessengerUser,
   subscribeMyConversations,
   subscribeMyFriendships,
+  subscribeMyGroupConversations,
   subscribeVisibleStatuses,
 } from './services/messengerService';
 import {
@@ -104,9 +110,14 @@ import {
   deleteMusicSubmission,
   markMusicSubmissionApproved,
   markMusicSubmissionRejected,
-  subscribeAdminMusicSubmissions,
-  subscribeMyMusicSubmissions,
 } from './services/musicSubmissionsService';
+import {
+  fetchPendingSubmissionsCountFromServer,
+  submissionToMusicSubmission,
+  subscribeAdminPendingSubmissions,
+  subscribeMySubmissions,
+} from './services/submissionsService';
+import { registerPushSubscriptionForUser } from './services/pushNotificationsService';
 import type { ActiveMessengerPartner } from './components/messenger/MessagesShell';
 import type { UserWatchStats } from './components/MyStatsModal';
 
@@ -133,6 +144,12 @@ const UploadMovieModal = lazy(() =>
 );
 const AdminUploadModal = lazy(() =>
   import('./components/AdminUploadModal').then((m) => ({ default: m.AdminUploadModal }))
+);
+const AdminApprovalsView = lazy(() =>
+  import('./components/AdminApprovalsView').then((m) => ({ default: m.AdminApprovalsView }))
+);
+const MySubmissionsModal = lazy(() =>
+  import('./components/MySubmissionsModal').then((m) => ({ default: m.MySubmissionsModal }))
 );
 import type { AdminMovieUpdatePayload } from './components/AdminUploadModal';
 const MovieDetailModal = lazy(() =>
@@ -565,6 +582,14 @@ export default function App() {
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [uploadInitialMediaKind, setUploadInitialMediaKind] = useState<'video' | 'music'>('video');
   const [isAdminPanelOpen, setIsAdminPanelOpen] = useState(false);
+  const [isAdminApprovalsOpen, setIsAdminApprovalsOpen] = useState(false);
+  const [isMySubmissionsOpen, setIsMySubmissionsOpen] = useState(false);
+  const [focusedSubmissionId, setFocusedSubmissionId] = useState<string | null>(null);
+  const pendingOpenSubmissionRef = useRef<string | null>(
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('openSubmission')
+      : null
+  );
   const [authModalState, setAuthModalState] = useState<{
     open: boolean;
     mode: 'login' | 'signup';
@@ -597,6 +622,7 @@ export default function App() {
   const [blockedUids, setBlockedUids] = useState<Set<string>>(() => new Set());
   const [friendships, setFriendships] = useState<Friendship[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [groupConversations, setGroupConversations] = useState<GroupConversation[]>([]);
   const [statuses, setStatuses] = useState<UserStatus[]>([]);
   const [myMessengerUser, setMyMessengerUser] = useState<MessengerUser | null>(null);
   const [friendPresenceMap, setFriendPresenceMap] = useState<Record<string, MessengerUser>>({});
@@ -621,9 +647,40 @@ export default function App() {
     movie?: Movie | null;
   } | null>(null);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
-  const [myMusicSubmissions, setMyMusicSubmissions] = useState<MusicSubmission[]>([]);
-  const [adminMusicSubmissions, setAdminMusicSubmissions] = useState<MusicSubmission[]>([]);
+  const [mySubmissions, setMySubmissions] = useState<SubmissionRecord[]>([]);
+  const [pendingSubmissions, setPendingSubmissions] = useState<SubmissionRecord[]>([]);
+  const [serverPendingCount, setServerPendingCount] = useState(0);
+  const [pushPermission, setPushPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'unsupported'
+  );
   const previousMainViewRef = useRef<AppMainView>('home');
+
+  const myMusicSubmissions = useMemo(
+    () =>
+      mySubmissions
+        .filter((s) => s.type === 'music')
+        .map(submissionToMusicSubmission),
+    [mySubmissions]
+  );
+
+  const adminMusicSubmissions = useMemo(
+    () =>
+      pendingSubmissions
+        .filter((s) => s.type === 'music')
+        .map(submissionToMusicSubmission),
+    [pendingSubmissions]
+  );
+
+  const adminPendingCount = isAdmin
+    ? Math.max(pendingSubmissions.length, serverPendingCount)
+    : 0;
+
+  const myPendingSubmissionsCount = useMemo(
+    () => mySubmissions.filter((s) => s.status === 'pending').length,
+    [mySubmissions]
+  );
 
   const [isOffline, setIsOffline] = useState(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
@@ -637,6 +694,11 @@ export default function App() {
   const isLowNetwork = isLowDataActive;
   const { setBusyActivity, isMicBusy } = usePWAInstall();
   const { pauseMusic, currentTrack, isMiniDismissed } = useMusicPlayer();
+  const { isFullScreenCall, syncSocialSnapshot } = useCall();
+
+  useEffect(() => {
+    voiceNotePlayer.registerExternalMediaPause(pauseMusic);
+  }, [pauseMusic]);
 
   useEffect(() => {
     const movieActive = Boolean(selectedMovie || isWatchPartyOpen || mainView === 'reels');
@@ -654,8 +716,8 @@ export default function App() {
   }, [isMicBusy, pauseMusic]);
 
   useEffect(() => {
-    setBusyActivity('upload', Boolean(isUploadOpen || isAdminPanelOpen));
-  }, [isUploadOpen, isAdminPanelOpen, setBusyActivity]);
+    setBusyActivity('upload', Boolean(isUploadOpen || isAdminPanelOpen || isAdminApprovalsOpen));
+  }, [isUploadOpen, isAdminPanelOpen, isAdminApprovalsOpen, setBusyActivity]);
 
   const moviesForSearchIndexRef = useRef<Movie[]>(movies);
   moviesForSearchIndexRef.current = movies;
@@ -776,43 +838,79 @@ export default function App() {
       setBlockedUids(new Set());
       setFriendships([]);
       setConversations([]);
+      setGroupConversations([]);
       setStatuses([]);
       setMyMessengerUser(null);
       setFriendPresenceMap({});
       setNotifications([]);
-      setMyMusicSubmissions([]);
-      setAdminMusicSubmissions([]);
+      setMySubmissions([]);
+      setPendingSubmissions([]);
+      setServerPendingCount(0);
       setActiveMessengerPartner(null);
       setIsNotificationsOpen(false);
+      setIsAdminApprovalsOpen(false);
+      setIsMySubmissionsOpen(false);
       return;
     }
     const unsubBlocks = subscribeMyBlocks(user.uid, (next) => setBlockedUids(next));
     const unsubFriendships = subscribeMyFriendships(user.uid, (items) => setFriendships(items));
     const unsubConversations = subscribeMyConversations(user.uid, (items) => setConversations(items));
+    const unsubGroups = subscribeMyGroupConversations(user.uid, (items) => setGroupConversations(items));
     const unsubStatuses = subscribeVisibleStatuses(user.uid, (items) => setStatuses(items));
     const unsubMyMessenger = subscribeMessengerUser(user.uid, (docUser) =>
       setMyMessengerUser(docUser)
     );
     const unsubNotifs = subscribeNotifications(user.uid, (items) => setNotifications(items));
-    const unsubMyMusic = subscribeMyMusicSubmissions(user.uid, (items) =>
-      setMyMusicSubmissions(items)
+    const unsubMySubmissions = subscribeMySubmissions(user.uid, (items) =>
+      setMySubmissions(items)
     );
-    const unsubAdminMusic = isAdmin
-      ? subscribeAdminMusicSubmissions((items) => setAdminMusicSubmissions(items))
-      : () => {
-          setAdminMusicSubmissions([]);
-        };
+
+    let unsubAdminPending = () => {
+      setPendingSubmissions([]);
+      setServerPendingCount(0);
+    };
+    if (isAdmin) {
+      console.log('[AdminQueue] Launching server fetch & realtime pending listener', {
+        uid: user.uid,
+        filter: "status == 'pending'",
+      });
+      void fetchPendingSubmissionsCountFromServer()
+        .then((count) => setServerPendingCount(count))
+        .catch(() => {});
+      unsubAdminPending = subscribeAdminPendingSubmissions((items) => {
+        setPendingSubmissions(items);
+        setServerPendingCount(items.length);
+      });
+    }
+
     return () => {
       unsubBlocks();
       unsubFriendships();
       unsubConversations();
+      unsubGroups();
       unsubStatuses();
       unsubMyMessenger();
       unsubNotifs();
-      unsubMyMusic();
-      unsubAdminMusic();
+      unsubMySubmissions();
+      unsubAdminPending();
     };
   }, [authReady, user, isAdmin]);
+
+  useEffect(() => {
+    if (!authReady || !user) return;
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setPushPermission('unsupported');
+      return;
+    }
+    setPushPermission(Notification.permission);
+    if (Notification.permission === 'granted') {
+      void registerPushSubscriptionForUser({
+        uid: user.uid,
+        role: isAdmin ? 'admin' : 'user',
+        getIdToken,
+      }).catch(() => {});
+    }
+  }, [authReady, user, isAdmin, getIdToken]);
 
   useEffect(() => {
     if (!authReady || !user) return;
@@ -846,17 +944,43 @@ export default function App() {
     );
   }, [authReady, user, acceptedFriendUids]);
 
+  useEffect(() => {
+    const groupById: Record<string, GroupConversation> = {};
+    for (const g of groupConversations) {
+      groupById[g.id] = g;
+    }
+    syncSocialSnapshot({
+      blockedUids,
+      acceptedFriendUids: new Set(acceptedFriendUids),
+      myWhoCanCallMe: myMessengerUser?.whoCanCallMe || 'friends',
+      groupById,
+      onNotify: showNotice,
+    });
+  }, [
+    blockedUids,
+    acceptedFriendUids,
+    myMessengerUser?.whoCanCallMe,
+    groupConversations,
+    showNotice,
+    syncSocialSnapshot,
+  ]);
+
   const unreadChatCount = useMemo(() => {
     if (!user) return 0;
     const acceptedSet = new Set(acceptedFriendUids);
-    return conversations.reduce((sum, conv) => {
+    const dmUnread = conversations.reduce((sum, conv) => {
       const partnerUid = conv.participants.find((id) => id !== user.uid);
       if (!partnerUid || !acceptedSet.has(partnerUid) || blockedUids.has(partnerUid)) {
         return sum;
       }
       return sum + (conv.unreadCount[user.uid] || 0);
     }, 0);
-  }, [user, conversations, acceptedFriendUids, blockedUids]);
+    const groupUnread = groupConversations.reduce(
+      (sum, grp) => sum + (grp.unreadCount[user.uid] || 0),
+      0
+    );
+    return dmUnread + groupUnread;
+  }, [user, conversations, groupConversations, acceptedFriendUids, blockedUids]);
 
   const pendingFriendRequestsCount = useMemo(() => {
     if (!user) return 0;
@@ -870,7 +994,7 @@ export default function App() {
     [notifications]
   );
 
-  const menuNotificationCount = unreadNotifCount + pendingFriendRequestsCount;
+  const menuNotificationCount = unreadNotifCount + pendingFriendRequestsCount + adminPendingCount;
 
   const handleToggleChatNotifications = useCallback(
     (enabled: boolean) => {
@@ -890,6 +1014,87 @@ export default function App() {
     showNotice('Log in or sign up to use Profiles, Reels, Friends, and Messages.');
   }, [showNotice]);
 
+  const handleEnablePushAlerts = useCallback(async (): Promise<boolean> => {
+    if (!user) {
+      handleRequireSocialAuth();
+      return false;
+    }
+    const ok = await registerPushSubscriptionForUser({
+      uid: user.uid,
+      role: isAdmin ? 'admin' : 'user',
+      getIdToken,
+      requestPermissionIfDefault: true,
+    });
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      setPushPermission(Notification.permission);
+    }
+    showNotice(
+      ok
+        ? 'Push notifications enabled for submissions and approvals.'
+        : 'Could not enable browser push alerts — check notification permissions.'
+    );
+    return ok;
+  }, [user, isAdmin, getIdToken, handleRequireSocialAuth, showNotice]);
+
+  const clearOpenSubmissionParam = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('openSubmission')) {
+        url.searchParams.delete('openSubmission');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // Ignore history API errors
+    }
+  }, []);
+
+  const openSubmissionTarget = useCallback(
+    (
+      submissionId: string,
+      notifType?: 'submission_new' | 'submission_approved' | 'submission_rejected'
+    ) => {
+      if (!submissionId) return;
+      if (!user) {
+        pendingOpenSubmissionRef.current = submissionId;
+        handleRequireSocialAuth();
+        return;
+      }
+      setFocusedSubmissionId(submissionId);
+      if (isAdmin && notifType !== 'submission_approved' && notifType !== 'submission_rejected') {
+        setIsMySubmissionsOpen(false);
+        setIsAdminApprovalsOpen(true);
+      } else {
+        setIsAdminApprovalsOpen(false);
+        setIsMySubmissionsOpen(true);
+      }
+    },
+    [user, isAdmin, handleRequireSocialAuth]
+  );
+
+  useEffect(() => {
+    if (!authReady || !pendingOpenSubmissionRef.current) return;
+    const subId = pendingOpenSubmissionRef.current;
+    if (!user) {
+      handleRequireSocialAuth();
+      return;
+    }
+    pendingOpenSubmissionRef.current = null;
+    openSubmissionTarget(subId);
+  }, [authReady, user, handleRequireSocialAuth, openSubmissionTarget]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; submissionId?: string } | undefined;
+      if (data?.type === 'TEMPLE_OPEN_SUBMISSION' && data.submissionId) {
+        openSubmissionTarget(data.submissionId);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, [openSubmissionTarget]);
+
   const tryDailyNotifyRef = useRef(tryDispatchDailyNotification);
   useEffect(() => {
     tryDailyNotifyRef.current = tryDispatchDailyNotification;
@@ -899,12 +1104,18 @@ export default function App() {
     if (!isAdmin && collectionView === 'uploads') {
       setCollectionView('all');
     }
+    if (!isAdmin && isAdminApprovalsOpen) {
+      setIsAdminApprovalsOpen(false);
+    }
+    if (!isAdmin && isAdminPanelOpen) {
+      setIsAdminPanelOpen(false);
+    }
     if (!user && isUploadOpen) {
       setIsUploadOpen(false);
     } else if (!isAdmin && uploadInitialMediaKind !== 'music' && isUploadOpen) {
       setIsUploadOpen(false);
     }
-  }, [user, isAdmin, collectionView, isUploadOpen, uploadInitialMediaKind]);
+  }, [user, isAdmin, collectionView, isUploadOpen, isAdminApprovalsOpen, isAdminPanelOpen, uploadInitialMediaKind]);
 
   const buildCombinedCatalog = useCallback(
     (baseMovies: Movie[], fallbackToStatic = true): Movie[] => {
@@ -2158,20 +2369,21 @@ export default function App() {
       // Static host or offline — Firestore persists the published track
     }
     handleCreateCloudinaryMovie(newMovie);
-    await markMusicSubmissionApproved(submission.submissionId, user.uid, newMovie.id);
+    await markMusicSubmissionApproved(submission.submissionId, user.uid, newMovie.id, submission);
     showNotice(`Approved & published "${newMovie.title}" to Temple Music!`);
   };
 
   const handleRejectMusicSubmission = async (submissionId: string, reason: string) => {
     if (!isAdmin || !user) return;
-    await markMusicSubmissionRejected(submissionId, user.uid, reason);
+    const match = adminMusicSubmissions.find((s) => s.submissionId === submissionId);
+    await markMusicSubmissionRejected(submissionId, user.uid, reason, match);
     showNotice('Music submission declined.');
   };
 
   const handleDeleteMusicSubmission = async (submissionId: string) => {
     if (!user) return;
     await deleteMusicSubmission(submissionId);
-    showNotice('Music submission removed.');
+    showNotice('Submission removed.');
   };
 
   const handleAdminEditMovie = async (movieId: string, updates: AdminMovieUpdatePayload) => {
@@ -2686,7 +2898,7 @@ export default function App() {
         </div>
       )}
 
-      {mainView !== 'reels' && (
+      {mainView !== 'reels' && !isFullScreenCall && (
         <Header
           activeView={mainView}
           searchQuery={searchQuery}
@@ -2698,10 +2910,11 @@ export default function App() {
           onSelectView={navigateToView}
           onSearchChange={handleGlobalSearchChange}
           onOpenUpload={handleOpenUpload}
-          onOpenAdminPanel={() => setIsAdminPanelOpen(true)}
-          pendingMusicApprovalsCount={
-            adminMusicSubmissions.filter((s) => s.status === 'pending').length
-          }
+          onOpenAdminPanel={() => {
+            setFocusedSubmissionId(null);
+            setIsAdminApprovalsOpen(true);
+          }}
+          pendingMusicApprovalsCount={adminPendingCount}
           onOpenAuth={(mode) => setAuthModalState({ open: true, mode })}
           onOpenStats={() => setIsStatsOpen(true)}
           onOpenMyProfile={() => {
@@ -3175,6 +3388,7 @@ export default function App() {
                 movies={movies}
                 friendships={friendships}
                 conversations={conversations}
+                groupConversations={groupConversations}
                 statuses={statuses}
                 myMessengerUser={myMessengerUser}
                 friendPresenceMap={friendPresenceMap}
@@ -3211,6 +3425,10 @@ export default function App() {
                 unreadChatCount={unreadChatCount}
                 pendingFriendRequestsCount={pendingFriendRequestsCount}
                 showActive={myMessengerUser?.showActive !== false}
+                isAdmin={isAdmin}
+                pendingApprovalsCount={adminPendingCount}
+                mySubmissionsCount={mySubmissions.length}
+                myPendingSubmissionsCount={myPendingSubmissionsCount}
                 onBack={() => navigateToView(previousMainViewRef.current || 'home', 'spotlight')}
                 onOpenProfile={() => {
                   if (!user) {
@@ -3240,6 +3458,22 @@ export default function App() {
                   setIsNotificationsOpen(true);
                 }}
                 onOpenAppSettings={() => setIsSettingsOpen(true)}
+                onOpenAdminApprovals={
+                  isAdmin
+                    ? () => {
+                        setFocusedSubmissionId(null);
+                        setIsAdminApprovalsOpen(true);
+                      }
+                    : undefined
+                }
+                onOpenMySubmissions={
+                  user
+                    ? () => {
+                        setFocusedSubmissionId(null);
+                        setIsMySubmissionsOpen(true);
+                      }
+                    : undefined
+                }
                 onLogOutToLogin={() => {
                   setCollectionView('all');
                   setAuthModalState({ open: true, mode: 'login' });
@@ -3762,8 +3996,32 @@ export default function App() {
             onClose={() => setIsUploadOpen(false)}
             onUploaded={handleUploadedMovie}
             onSubmittedPendingMusic={(sub) =>
-              showNotice(`"${sub.title}" uploaded! Status: Pending admin approval.`)
+              showNotice(`"${sub.title}" — Submitted, waiting for admin approval.`)
             }
+          />
+        )}
+
+        {isAdmin && isAdminApprovalsOpen && (
+          <AdminApprovalsView
+            isOpen={isAdminApprovalsOpen}
+            isAdmin={Boolean(isAdmin)}
+            livePendingSubmissions={pendingSubmissions}
+            focusedSubmissionId={focusedSubmissionId}
+            pushPermission={pushPermission}
+            onEnablePushAlerts={handleEnablePushAlerts}
+            onClose={() => {
+              setIsAdminApprovalsOpen(false);
+              setFocusedSubmissionId(null);
+              clearOpenSubmissionParam();
+            }}
+            onPublishMusicMovie={handleCreateCloudinaryMovie}
+            onOpenCatalogAdmin={() => setIsAdminPanelOpen(true)}
+            onOpenUploadMovieForRequest={() => {
+              setUploadInitialMediaKind('video');
+              setIsUploadOpen(true);
+            }}
+            onPendingCountSynced={(count) => setServerPendingCount(count)}
+            onNotify={showNotice}
           />
         )}
 
@@ -3781,6 +4039,26 @@ export default function App() {
             onRejectMusicSubmission={handleRejectMusicSubmission}
             onDeleteMusicSubmission={handleDeleteMusicSubmission}
             onNotify={showNotice}
+          />
+        )}
+
+        {user && isMySubmissionsOpen && (
+          <MySubmissionsModal
+            isOpen={isMySubmissionsOpen}
+            submissions={mySubmissions}
+            movies={movies}
+            focusedSubmissionId={focusedSubmissionId}
+            pushPermission={pushPermission}
+            onEnablePushAlerts={handleEnablePushAlerts}
+            onClose={() => {
+              setIsMySubmissionsOpen(false);
+              setFocusedSubmissionId(null);
+              clearOpenSubmissionParam();
+            }}
+            onWithdrawSubmission={handleDeleteMusicSubmission}
+            onOpenMovie={handleOpenMovieDirect}
+            onOpenUploadMusic={handleOpenMusicUpload}
+            onOpenRequestMovie={handleOpenRequestModal}
           />
         )}
 
@@ -3869,8 +4147,13 @@ export default function App() {
             isOpen={isRequestModalOpen}
             requesterName={activeUsername}
             onSubmitted={(title) =>
-              showNotice(`Requested "${title}" — added to the community queue!`)
+              showNotice(`"${title}" — Submitted, waiting for admin approval.`)
             }
+            onRequireAuth={handleRequireSocialAuth}
+            onOpenMySubmissions={() => {
+              setFocusedSubmissionId(null);
+              setIsMySubmissionsOpen(true);
+            }}
             onClose={() => setIsRequestModalOpen(false)}
           />
         )}
@@ -3937,10 +4220,13 @@ export default function App() {
           <NotificationsView
             isOpen={isNotificationsOpen}
             notifications={notifications}
+            pushPermission={pushPermission}
+            onEnablePushAlerts={handleEnablePushAlerts}
             onClose={() => setIsNotificationsOpen(false)}
             onOpenProfile={(uid) => setViewedProfileUid(uid)}
             onOpenReelId={handleOpenReelId}
             onOpenChatFromNotification={handleOpenChatFromNotification}
+            onOpenSubmission={openSubmissionTarget}
           />
         )}
 
@@ -4003,7 +4289,7 @@ export default function App() {
       </Suspense>
       </ErrorBoundary>
 
-      {mainView !== 'reels' && (
+      {mainView !== 'reels' && !isFullScreenCall && (
         <>
           <MusicPlayerBar />
 
@@ -4050,6 +4336,8 @@ export default function App() {
           />
         </>
       )}
+
+      <CallOverlay />
     </div>
   );
 }

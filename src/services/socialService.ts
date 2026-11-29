@@ -30,6 +30,7 @@ import {
   storage,
 } from '../lib/firebase';
 import { uploadToCloudinaryUnsigned } from './cloudinary';
+import { deriveCloudinaryPosterUrl } from '../utils/reelMedia';
 import type {
   MemberProfile,
   Movie,
@@ -100,6 +101,8 @@ function mapReelPost(id: string, d: Record<string, unknown>): ReelPost {
     videoUrl: String(d.videoUrl || ''),
     storagePath: String(d.storagePath || ''),
     caption: typeof d.caption === 'string' ? d.caption.slice(0, 400) : '',
+    title: typeof d.title === 'string' ? d.title.slice(0, 120) : undefined,
+    thumbnailUrl: typeof d.thumbnailUrl === 'string' ? d.thumbnailUrl.slice(0, 1000) : undefined,
     movieId: typeof d.movieId === 'string' ? d.movieId : undefined,
     movieTitle: typeof d.movieTitle === 'string' ? d.movieTitle : undefined,
     moviePosterUrl: typeof d.moviePosterUrl === 'string' ? d.moviePosterUrl : undefined,
@@ -109,6 +112,7 @@ function mapReelPost(id: string, d: Record<string, unknown>): ReelPost {
     commentsCount: Math.max(0, Number(d.commentsCount) || 0),
     viewsCount: Math.max(0, Number(d.viewsCount) || 0),
     sharesCount: Math.max(0, Number(d.sharesCount) || 0),
+    isAd: d.is_ad === true,
     createdAtMs: toMs(d.createdAt),
     updatedAtMs: toMs(d.updatedAt),
   };
@@ -391,7 +395,9 @@ export async function validateMp4ReelFile(file: File): Promise<{ durationSec: nu
 
 export async function uploadReelVideo(params: {
   file: File;
+  title?: string;
   caption: string;
+  thumbnailBlob?: Blob | null;
   durationSec: number;
   movie?: Movie | null;
   authorUid: string;
@@ -405,7 +411,9 @@ export async function uploadReelVideo(params: {
 }): Promise<ReelPost> {
   const {
     file,
+    title,
     caption,
+    thumbnailBlob,
     durationSec,
     movie,
     authorUid,
@@ -444,7 +452,29 @@ export async function uploadReelVideo(params: {
   const storagePath = `cloudinary/${cldResult.public_id}`.slice(0, 300);
   const storageRef = ref(storage, `reels/${authorUid}/${reelId}.mp4`);
 
+  let uploadedThumbUrl = '';
+  if (thumbnailBlob && thumbnailBlob.size > 0) {
+    onStatus?.('Saving reel cover thumbnail...');
+    try {
+      const thumbFile = new File([thumbnailBlob], `${reelId}_thumb.jpg`, { type: 'image/jpeg' });
+      const thumbRes = await uploadToCloudinaryUnsigned(thumbFile, {
+        folder: 'temple-cinema/reel-thumbnails',
+        signal,
+        getAuthToken,
+      });
+      uploadedThumbUrl = thumbRes.secure_url || '';
+    } catch {
+      uploadedThumbUrl = '';
+    }
+  }
+  const resolvedThumbUrl =
+    uploadedThumbUrl ||
+    movie?.posterUrl?.trim() ||
+    deriveCloudinaryPosterUrl(videoUrl) ||
+    '';
+
   const cleanCaption = caption.trim().slice(0, 400);
+  const cleanTitle = (title || '').trim().slice(0, 120);
   const docPayload: Record<string, unknown> = {
     reelId,
     authorUid,
@@ -462,6 +492,12 @@ export async function uploadReelVideo(params: {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (cleanTitle) {
+    docPayload.title = cleanTitle;
+  }
+  if (resolvedThumbUrl) {
+    docPayload.thumbnailUrl = resolvedThumbUrl.slice(0, 1000);
+  }
   if (authorUsername && authorUsername.length >= 3) {
     docPayload.authorUsername = authorUsername.slice(0, 30);
   }
@@ -518,6 +554,8 @@ export async function uploadReelVideo(params: {
     videoUrl,
     storagePath,
     caption: cleanCaption,
+    title: cleanTitle || undefined,
+    thumbnailUrl: resolvedThumbUrl || undefined,
     movieId: movie?.id,
     movieTitle: movie?.title,
     moviePosterUrl: movie?.posterUrl,
@@ -527,6 +565,7 @@ export async function uploadReelVideo(params: {
     commentsCount: 0,
     viewsCount: 0,
     sharesCount: 0,
+    isAd: false,
     createdAtMs: Date.now(),
     updatedAtMs: Date.now(),
   };

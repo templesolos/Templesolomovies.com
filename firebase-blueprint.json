@@ -128,6 +128,10 @@
         "reelsCount": {
           "type": "number"
         },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"]
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -215,6 +219,19 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 400
+        },
+        "title": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "is_ad": {
+          "type": "boolean"
         },
         "movieId": {
           "type": "string",
@@ -629,7 +646,15 @@
         },
         "type": {
           "type": "string",
-          "enum": ["follow", "like", "comment", "message"]
+          "enum": [
+            "follow",
+            "like",
+            "comment",
+            "message",
+            "submission_new",
+            "submission_approved",
+            "submission_rejected"
+          ]
         },
         "targetId": {
           "type": "string",
@@ -1518,6 +1543,10 @@
         "showActive": {
           "type": "boolean"
         },
+        "whoCanCallMe": {
+          "type": "string",
+          "enum": ["everyone", "friends", "nobody"]
+        },
         "note": {
           "type": "string",
           "minLength": 0,
@@ -1711,7 +1740,7 @@
         },
         "type": {
           "type": "string",
-          "enum": ["text", "image", "video", "emoji", "movie", "reel", "status_reply"]
+          "enum": ["text", "image", "video", "emoji", "movie", "reel", "status_reply", "voice_note", "call_log"]
         },
         "content": {
           "type": "string",
@@ -1727,6 +1756,15 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 200
+        },
+        "voiceDurationSec": {
+          "type": "number"
+        },
+        "voiceWaveform": {
+          "type": "array"
+        },
+        "callHistory": {
+          "type": "object"
         },
         "sharedMovie": {
           "type": "object"
@@ -2003,6 +2041,315 @@
         }
       },
       "required": ["id", "postId", "authorId", "authorName", "authorAvatar", "text", "createdAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Shared pending/reviewed queue item for user music uploads and movie requests.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["music", "movie_request"]
+        },
+        "user_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "user_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "user_avatar": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "artist_or_year": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1200
+        },
+        "file_url": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1200
+        },
+        "cover_url": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1200
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "reviewed_by": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "reviewed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reject_reason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "music_genre": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "duration": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "quality": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24
+        },
+        "country": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "file_name": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "file_size_bytes": {
+          "type": "number"
+        },
+        "mime_type": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "cloudinary_public_id": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "poster_public_id": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "approved_movie_id": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "upvotes": {
+          "type": "number"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "user_id",
+        "user_name",
+        "title",
+        "artist_or_year",
+        "description",
+        "file_url",
+        "cover_url",
+        "status",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "AdminRecipient": {
+      "title": "AdminRecipient",
+      "description": "Non-PII lookup doc for routing submission notifications to active administrators.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "grantedAt"]
+    },
+    "PushToken": {
+      "title": "PushToken",
+      "description": "Web Push or FCM push registration record for user and admin notifications.",
+      "type": "object",
+      "properties": {
+        "tokenId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"]
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["webpush", "fcm"]
+        },
+        "token": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1200
+        },
+        "p256dh": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "auth": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "userAgent": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["tokenId", "uid", "role", "kind", "createdAt", "updatedAt"]
+    },
+    "GroupConversation": {
+      "title": "GroupConversation",
+      "description": "Group Messenger conversation (2 to 8 participants) supporting text, voice notes, media, and group calls.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "avatar": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "creatorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantUids": { "type": "array" },
+        "participantNames": { "type": "object" },
+        "participantAvatars": { "type": "object" },
+        "lastMessage": { "type": "object" },
+        "unreadCount": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "creatorUid", "participantUids", "participantNames", "participantAvatars", "lastMessage", "unreadCount", "createdAt", "updatedAt"]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "Message inside a group conversation (text, media, voice note, call history).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantUids": { "type": "array" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "senderAvatar": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "type": { "type": "string", "enum": ["text", "image", "video", "emoji", "movie", "reel", "status_reply", "voice_note", "call_log"] },
+        "content": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "mediaUrl": { "type": "string", "minLength": 0, "maxLength": 1200 },
+        "attachmentName": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "voiceDurationSec": { "type": "number" },
+        "voiceWaveform": { "type": "array" },
+        "callHistory": { "type": "object" },
+        "sharedMovie": { "type": "object" },
+        "sharedReel": { "type": "object" },
+        "reactions": { "type": "object" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "groupId", "participantUids", "senderId", "senderName", "type", "content", "reactions", "timestamp", "updatedAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Active or recently ended WebRTC audio/video call state for cross-domain and push wake-up signaling.",
+      "type": "object",
+      "properties": {
+        "callId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mode": { "type": "string", "enum": ["audio", "video"] },
+        "isGroup": { "type": "boolean" },
+        "groupId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "groupName": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "initiatorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "initiatorName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "initiatorAvatar": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "participantUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["ringing", "active", "ended", "missed", "declined", "cancelled", "busy"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["callId", "mode", "isGroup", "initiatorUid", "initiatorName", "participantUids", "status", "createdAt", "updatedAt"]
+    },
+    "CallSignal": {
+      "title": "CallSignal",
+      "description": "Peer-to-peer WebRTC SDP offer/answer/ICE/control signal relayed between call participants.",
+      "type": "object",
+      "properties": {
+        "signalId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantUids": { "type": "array" },
+        "kind": { "type": "string", "enum": ["offer", "answer", "ice", "ringing", "decline", "cancel", "end", "busy", "state"] },
+        "payloadJson": { "type": "string", "minLength": 0, "maxLength": 16000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["signalId", "callId", "fromUid", "toUid", "participantUids", "kind", "payloadJson", "createdAt"]
     }
   },
   "firestore": {
@@ -2125,6 +2472,34 @@
     "/posts/{postId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/ProfilePostComment" },
       "description": "Comments and replies on profile timeline posts."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Unified shared submissions queue for user music uploads and movie requests."
+    },
+    "/adminRecipients/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecipient" },
+      "description": "Non-PII admin UID registry readable by authenticated users to route submission alerts."
+    },
+    "/pushTokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/PushToken" },
+      "description": "Registered browser Web Push and FCM tokens per user/admin device."
+    },
+    "/groupConversations/{groupId}": {
+      "schema": { "$ref": "#/entities/GroupConversation" },
+      "description": "Group Messenger chats (2 to 8 participants)."
+    },
+    "/groupConversations/{groupId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupMessage" },
+      "description": "Messages, voice notes, and call logs inside a group conversation."
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "Real-time audio/video call state for 1:1 and group WebRTC signaling fallback."
+    },
+    "/calls/{callId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/CallSignal" },
+      "description": "WebRTC SDP and ICE signaling documents relayed between call participants."
     }
   }
 }

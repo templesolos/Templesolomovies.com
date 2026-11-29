@@ -583,6 +583,17 @@ export function MovieDetailModal({
     };
   }, [movie?.id, unlockLandscapeOrientation]);
 
+  useEffect(() => {
+    const onPauseAll = () => {
+      videoRef.current?.pause();
+      audioRef.current?.pause();
+      setIsPlaying(false);
+      pauseMusic();
+    };
+    window.addEventListener('temple:pause-all-media', onPauseAll);
+    return () => window.removeEventListener('temple:pause-all-media', onPauseAll);
+  }, [pauseMusic]);
+
   // Generate and clean up WebVTT subtitle track URL when subtitle language or active episode changes
   useEffect(() => {
     if (!movie || subtitleLang === 'Off') {

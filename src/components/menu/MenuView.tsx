@@ -9,6 +9,7 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  ChevronRight,
   Clapperboard,
   Clock,
   Copy,
@@ -30,7 +31,9 @@ import {
   Settings,
   Share2,
   ShieldAlert,
+  ShieldCheck,
   Store,
+  Upload,
   UserCheck,
   UserCog,
   UserPlus,
@@ -86,6 +89,10 @@ interface MenuViewProps {
   unreadChatCount: number;
   pendingFriendRequestsCount: number;
   showActive: boolean;
+  isAdmin?: boolean;
+  pendingApprovalsCount?: number;
+  mySubmissionsCount?: number;
+  myPendingSubmissionsCount?: number;
   onBack: () => void;
   onOpenProfile: () => void;
   onOpenAuth: (mode: 'login' | 'signup') => void;
@@ -95,6 +102,8 @@ interface MenuViewProps {
   onOpenGeminiAI: () => void;
   onOpenNotifications: () => void;
   onOpenAppSettings: () => void;
+  onOpenAdminApprovals?: () => void;
+  onOpenMySubmissions?: () => void;
   onLogOutToLogin: () => void;
   onNotify: (msg: string) => void;
 }
@@ -271,6 +280,10 @@ export function MenuView({
   unreadChatCount,
   pendingFriendRequestsCount,
   showActive,
+  isAdmin: isAdminProp,
+  pendingApprovalsCount = 0,
+  mySubmissionsCount = 0,
+  myPendingSubmissionsCount = 0,
   onBack,
   onOpenProfile,
   onOpenAuth,
@@ -280,10 +293,13 @@ export function MenuView({
   onOpenGeminiAI,
   onOpenNotifications,
   onOpenAppSettings,
+  onOpenAdminApprovals,
+  onOpenMySubmissions,
   onLogOutToLogin,
   onNotify,
 }: MenuViewProps) {
-  const { user, profile, logOut } = useAuth();
+  const { user, profile, isAdmin: authIsAdmin, logOut } = useAuth();
+  const effectiveIsAdmin = Boolean(isAdminProp ?? authIsAdmin);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -325,7 +341,10 @@ export function MenuView({
 
   const displayName = profile?.displayName || user?.displayName || 'Guest Viewer';
   const avatarUrl = profile?.avatarUrl || user?.photoURL || '';
-  const totalNotifications = unreadNotificationsCount + pendingFriendRequestsCount;
+  const totalNotifications =
+    unreadNotificationsCount +
+    pendingFriendRequestsCount +
+    (effectiveIsAdmin ? pendingApprovalsCount : 0);
   const shareUrl = getPublicShareOrigin();
 
   // Keep current signed-in user recorded in saved accounts list
@@ -792,6 +811,66 @@ export function MenuView({
             </div>
             <Share2 className="h-4 w-4 text-[#65676B]" />
           </button>
+
+          {/* 4. Admin Pending Approvals Card (Admins Only) */}
+          {effectiveIsAdmin && onOpenAdminApprovals && (
+            <button
+              type="button"
+              onClick={onOpenAdminApprovals}
+              className="w-full flex items-center justify-between gap-3 rounded-2xl bg-white p-3.5 shadow-[0_1px_3px_rgba(0,0,0,0.08)] hover:bg-[#FAFAFA] active:scale-[0.98] transition-all cursor-pointer text-left"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#FFF4DB] text-[#D97706] shrink-0">
+                  <ShieldCheck className="h-4.5 w-4.5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-[#050505] truncate">Admin</p>
+                  <p className="text-xs text-[#65676B] truncate">Pending approvals</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {pendingApprovalsCount > 0 && (
+                  <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#E41E3F] px-1.5 text-[11px] font-bold text-white">
+                    {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
+                  </span>
+                )}
+                <ChevronRight className="h-4 w-4 text-[#65676B]" />
+              </div>
+            </button>
+          )}
+
+          {/* 5. My submissions Card */}
+          {user && onOpenMySubmissions && (
+            <button
+              type="button"
+              onClick={onOpenMySubmissions}
+              className="w-full flex items-center justify-between gap-3 rounded-2xl bg-white p-3.5 shadow-[0_1px_3px_rgba(0,0,0,0.08)] hover:bg-[#FAFAFA] active:scale-[0.98] transition-all cursor-pointer text-left"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#E7F3FF] text-[#1877F2] shrink-0">
+                  <Upload className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[#050505] truncate">My submissions</p>
+                  <p className="text-xs text-[#65676B] truncate">
+                    Music &amp; movie requests
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {myPendingSubmissionsCount > 0 ? (
+                  <span className="inline-flex items-center rounded-full bg-[#E5A93B]/20 px-2 py-0.5 text-[11px] font-bold text-[#B45309]">
+                    {myPendingSubmissionsCount} pending
+                  </span>
+                ) : mySubmissionsCount > 0 ? (
+                  <span className="inline-flex items-center rounded-full bg-[#F0F2F5] px-2 py-0.5 text-[11px] font-semibold text-[#65676B]">
+                    {mySubmissionsCount}
+                  </span>
+                ) : null}
+                <ChevronRight className="h-4 w-4 text-[#65676B]" />
+              </div>
+            </button>
+          )}
         </div>
 
         {/* 2-Column Shortcut Grid */}

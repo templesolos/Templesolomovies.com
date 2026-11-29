@@ -2,11 +2,14 @@ import { useState } from 'react';
 import {
   Bell,
   CheckCheck,
+  CheckCircle2,
   Heart,
   MessageCircle,
   MessageSquare,
+  ShieldCheck,
   UserPlus,
   X,
+  XCircle,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -20,22 +23,32 @@ import { UserAvatar } from './UserAvatar';
 interface NotificationsViewProps {
   isOpen: boolean;
   notifications: UserNotificationItem[];
+  pushPermission?: NotificationPermission | 'unsupported';
+  onEnablePushAlerts?: () => Promise<boolean> | void;
   onClose: () => void;
   onOpenProfile: (uid: string) => void;
   onOpenReelId: (reelId: string) => void;
   onOpenChatFromNotification: (item: UserNotificationItem) => void;
+  onOpenSubmission?: (
+    submissionId: string,
+    type: 'submission_new' | 'submission_approved' | 'submission_rejected'
+  ) => void;
 }
 
 export function NotificationsView({
   isOpen,
   notifications,
+  pushPermission = 'unsupported',
+  onEnablePushAlerts,
   onClose,
   onOpenProfile,
   onOpenReelId,
   onOpenChatFromNotification,
+  onOpenSubmission,
 }: NotificationsViewProps) {
   const { user } = useAuth();
   const [markingAll, setMarkingAll] = useState(false);
+  const [enablingPush, setEnablingPush] = useState(false);
 
   if (!isOpen || !user) return null;
 
@@ -46,6 +59,16 @@ export function NotificationsView({
       void markNotificationRead(user.uid, item.notificationId).catch(() => {});
     }
     onClose();
+    if (
+      item.type === 'submission_new' ||
+      item.type === 'submission_approved' ||
+      item.type === 'submission_rejected'
+    ) {
+      if (item.targetId && onOpenSubmission) {
+        onOpenSubmission(item.targetId, item.type);
+      }
+      return;
+    }
     if (item.type === 'follow') {
       onOpenProfile(item.actorUid);
     } else if (item.type === 'like' || item.type === 'comment') {
@@ -78,6 +101,15 @@ export function NotificationsView({
     }
     if (type === 'comment') {
       return <MessageSquare className="h-3.5 w-3.5 text-[#E5A93B]" />;
+    }
+    if (type === 'submission_new') {
+      return <ShieldCheck className="h-3.5 w-3.5 text-[#E5A93B]" />;
+    }
+    if (type === 'submission_approved') {
+      return <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />;
+    }
+    if (type === 'submission_rejected') {
+      return <XCircle className="h-3.5 w-3.5 text-red-400" />;
     }
     return <MessageCircle className="h-3.5 w-3.5 text-sky-400" />;
   };
@@ -129,13 +161,32 @@ export function NotificationsView({
           </div>
         </div>
 
+        {pushPermission === 'default' && onEnablePushAlerts && (
+          <div className="flex items-center justify-between gap-2 border-b border-[#27272A] bg-[#E5A93B]/10 px-4 py-2.5 text-xs">
+            <span className="text-[#F5C563]">
+              Turn on push notifications for instant submission alerts.
+            </span>
+            <button
+              type="button"
+              disabled={enablingPush}
+              onClick={() => {
+                setEnablingPush(true);
+                void Promise.resolve(onEnablePushAlerts()).finally(() => setEnablingPush(false));
+              }}
+              className="min-h-[32px] shrink-0 rounded-lg bg-[#E5A93B] px-3 py-1 text-[11px] font-bold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-50 cursor-pointer"
+            >
+              {enablingPush ? 'Enabling...' : 'Enable'}
+            </button>
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto divide-y divide-[#27272A]/60">
           {notifications.length === 0 ? (
             <div className="px-6 py-12 text-center">
               <Bell className="mx-auto h-7 w-7 text-[#71717A] mb-2" />
               <p className="text-sm font-semibold text-[#FAFAFA]">All caught up</p>
               <p className="mt-1 text-xs text-[#71717A]">
-                New followers, reel likes, comments, and private messages will appear here.
+                New followers, reel likes, comments, submissions, and private messages will appear here.
               </p>
             </div>
           ) : (

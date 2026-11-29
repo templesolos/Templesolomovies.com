@@ -833,7 +833,7 @@ export function UploadMovieModal({
               overrideQuality
             );
             setUploadProgress(100);
-            setUploadStatusText('Submitted — Pending Admin Approval!');
+            setUploadStatusText('Submitted, waiting for admin approval');
             onSubmittedPendingMusic?.(pendingSubmission);
             resetForm();
             onClose();
