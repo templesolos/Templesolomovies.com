@@ -10,10 +10,12 @@ import {
   MessageCircle,
   MessageSquare,
   Plus,
+  RefreshCw,
   Search,
   Send,
   ShieldCheck,
   Smile,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -25,6 +27,7 @@ import {
   listMemberProfiles,
   markChatAsRead,
   sendPrivateMessage,
+  softDeletePrivateChatMessage,
   subscribeChatMessages,
   togglePrivateMessageReaction,
   unblockUser,
@@ -38,6 +41,8 @@ import type {
 } from '../types/cinema';
 import { formatTime } from '../utils/format';
 import { SafetyReportModal } from './SafetyReportModal';
+import { MentionInput } from './social/MentionInput';
+import { MentionText } from './social/MentionText';
 import { UserAvatar } from './UserAvatar';
 
 export interface ActivePrivateChatPartner {
@@ -95,13 +100,16 @@ export function PrivateChatView({
   onRequireAuth,
   onNotify,
 }: PrivateChatViewProps) {
-  const { user, profile } = useAuth();
+  const { user, profile, isAdmin } = useAuth();
   const [members, setMembers] = useState<MemberProfile[]>([]);
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [searchText, setSearchText] = useState('');
 
   const [messages, setMessages] = useState<PrivateChatMessage[]>([]);
+  const [optimisticMessages, setOptimisticMessages] = useState<PrivateChatMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
   const [draftText, setDraftText] = useState('');
   const [sending, setSending] = useState(false);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
@@ -132,24 +140,61 @@ export function PrivateChatView({
   const activePartner = selectedChat?.partner || null;
   const isPartnerBlocked = Boolean(activePartner && blockedUids.has(activePartner.uid));
 
+  const memberUsernameByUid = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const m of members) {
+      if (m.username) map[m.uid] = m.username;
+    }
+    return map;
+  }, [members]);
+
   useEffect(() => {
     if (!user || !activeChatId) {
       setMessages([]);
+      setOptimisticMessages([]);
+      setLoadingMessages(false);
+      setMessagesError(null);
       return;
     }
     setLoadingMessages(true);
+    setMessagesError(null);
     setReactionTargetId(null);
-    const unsub = subscribeChatMessages(activeChatId, user.uid, (list) => {
-      setMessages(list);
-      setLoadingMessages(false);
-      void markChatAsRead(activeChatId, user.uid).catch(() => {});
-    });
+    const unsub = subscribeChatMessages(
+      activeChatId,
+      user.uid,
+      (list) => {
+        setMessages(list);
+        setLoadingMessages(false);
+        setMessagesError(null);
+        setOptimisticMessages((prev) =>
+          prev.filter(
+            (opt) =>
+              !list.some(
+                (real) =>
+                  real.senderUid === opt.senderUid &&
+                  real.text === opt.text &&
+                  Math.abs(real.createdAtMs - opt.createdAtMs) < 15_000
+              )
+          )
+        );
+        void markChatAsRead(activeChatId, user.uid).catch(() => {});
+      },
+      () => {
+        setLoadingMessages(false);
+        setMessagesError('Connection lost, retrying');
+      }
+    );
     return () => unsub();
-  }, [user, activeChatId]);
+  }, [user, activeChatId, retryTick]);
+
+  const renderedMessages = useMemo(
+    () => [...messages, ...optimisticMessages].sort((a, b) => a.createdAtMs - b.createdAtMs),
+    [messages, optimisticMessages]
+  );
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length, activeChatId]);
+  }, [renderedMessages.length, activeChatId]);
 
   useEffect(() => {
     if (!attachOpen || attachTab !== 'reel' || reelsForShare.length > 0) return;
@@ -274,10 +319,31 @@ export function PrivateChatView({
 
   const handleSendText = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!activePartner || isPartnerBlocked || sending) return;
+    if (!activePartner || isPartnerBlocked || sending || !activeChatId) return;
     const clean = draftText.trim();
     if (!clean) return;
 
+    const clientId = `pcli_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const optimisticMsg: PrivateChatMessage = {
+      messageId: clientId,
+      clientId,
+      chatId: activeChatId,
+      participantA: [user.uid, activePartner.uid].sort()[0],
+      participantB: [user.uid, activePartner.uid].sort()[1],
+      participants: [user.uid, activePartner.uid].sort(),
+      senderUid: user.uid,
+      senderName: profile?.displayName || user.displayName || 'Member',
+      senderUsername: profile?.username || undefined,
+      text: clean,
+      messageType: 'text',
+      reactions: {},
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+      optimistic: true,
+      failed: false,
+    };
+
+    setOptimisticMessages((prev) => [...prev, optimisticMsg]);
     setSending(true);
     setDraftText('');
     setEmojiPickerOpen(false);
@@ -286,6 +352,7 @@ export function PrivateChatView({
         sender: {
           uid: user.uid,
           displayName: profile?.displayName || user.displayName || 'Member',
+          username: profile?.username,
           avatarUrl: profile?.avatarUrl || '',
         },
         recipient: activePartner,
@@ -293,10 +360,46 @@ export function PrivateChatView({
         messageType: 'text',
       });
     } catch {
-      setDraftText(clean);
+      setOptimisticMessages((prev) =>
+        prev.map((m) => (m.clientId === clientId ? { ...m, optimistic: false, failed: true } : m))
+      );
       onNotify('Unable to send message right now.');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleRetryFailedMessage = async (msg: PrivateChatMessage) => {
+    if (!activePartner || isPartnerBlocked) return;
+    setOptimisticMessages((prev) =>
+      prev.map((m) => (m.messageId === msg.messageId ? { ...m, optimistic: true, failed: false } : m))
+    );
+    try {
+      await sendPrivateMessage({
+        sender: {
+          uid: user.uid,
+          displayName: profile?.displayName || user.displayName || 'Member',
+          username: profile?.username,
+          avatarUrl: profile?.avatarUrl || '',
+        },
+        recipient: activePartner,
+        text: msg.text,
+        messageType: 'text',
+      });
+    } catch {
+      setOptimisticMessages((prev) =>
+        prev.map((m) => (m.messageId === msg.messageId ? { ...m, optimistic: false, failed: true } : m))
+      );
+      onNotify('Still unable to send message.');
+    }
+  };
+
+  const handleDeletePrivateMessage = async (msg: PrivateChatMessage) => {
+    if (!activeChatId) return;
+    try {
+      await softDeletePrivateChatMessage(activeChatId, msg.messageId);
+    } catch {
+      onNotify('Could not delete message.');
     }
   };
 
@@ -309,6 +412,7 @@ export function PrivateChatView({
         sender: {
           uid: user.uid,
           displayName: profile?.displayName || user.displayName || 'Member',
+          username: profile?.username,
           avatarUrl: profile?.avatarUrl || '',
         },
         recipient: activePartner,
@@ -597,7 +701,11 @@ export function PrivateChatView({
                       <p className="truncate text-sm font-semibold text-[#FAFAFA] group-hover:text-[#E5A93B] transition-colors">
                         {activePartner.displayName}
                       </p>
-                      <p className="text-[11px] text-[#71717A]">Tap to view profile</p>
+                      <p className="text-[11px] text-[#71717A] truncate">
+                        {memberUsernameByUid[activePartner.uid]
+                          ? `@${memberUsernameByUid[activePartner.uid]} · Tap to view profile`
+                          : 'Tap to view profile'}
+                      </p>
                     </div>
                   </button>
                 </div>
@@ -640,18 +748,38 @@ export function PrivateChatView({
 
               {/* Message Feed */}
               <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-3 select-none sm:select-text">
+                {messagesError && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
+                    <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                      <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                      <span className="truncate">{messagesError}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setRetryTick((t) => t + 1)}
+                      className="min-h-[48px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-[#09090B] text-xs font-semibold text-amber-300 hover:bg-amber-950/60 cursor-pointer shrink-0"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Retry</span>
+                    </button>
+                  </div>
+                )}
+
                 {loadingMessages ? (
                   <div className="flex items-center justify-center py-12 text-xs text-[#71717A]">
                     <Loader2 className="h-4 w-4 animate-spin text-[#E5A93B] mr-2" />
                     Loading messages...
                   </div>
-                ) : messages.length === 0 ? (
+                ) : renderedMessages.length === 0 && !messagesError ? (
                   <div className="py-12 text-center text-xs text-[#71717A]">
                     No messages yet. Say hi or share a movie or reel!
                   </div>
                 ) : (
-                  messages.map((msg) => {
+                  renderedMessages.map((msg) => {
                     const isMine = msg.senderUid === user.uid;
+                    const canDelete = Boolean(
+                      (isMine || isAdmin) && !msg.deleted && !msg.optimistic && !msg.failed
+                    );
                     const reactionEntries = Object.entries(msg.reactions || {}).filter(
                       ([, uids]) => uids.length > 0
                     );
@@ -663,7 +791,7 @@ export function PrivateChatView({
                         className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
                       >
                         <div className="group relative max-w-[85%] sm:max-w-[70%]">
-                          {showReactionBar && (
+                          {showReactionBar && !msg.optimistic && !msg.deleted && (
                             <div
                               onClick={(e) => e.stopPropagation()}
                               className={`mb-1.5 flex items-center gap-1 rounded-full border border-[#27272A] bg-[#09090B] px-2 py-1 shadow-xl ${
@@ -689,20 +817,29 @@ export function PrivateChatView({
                           )}
 
                           <div
-                            onTouchStart={() => startLongPress(msg.messageId)}
+                            onTouchStart={() => !msg.optimistic && startLongPress(msg.messageId)}
                             onTouchEnd={cancelLongPress}
                             onTouchMove={cancelLongPress}
                             onContextMenu={(e) => {
+                              if (msg.optimistic) return;
                               e.preventDefault();
                               setReactionTargetId(msg.messageId);
                             }}
                             className={`rounded-2xl px-3.5 py-2.5 text-sm shadow-sm ${
+                              msg.optimistic ? 'opacity-75' : ''
+                            } ${
                               isMine
                                 ? 'bg-[#E5A93B] text-[#09090B] rounded-br-sm'
                                 : 'border border-[#27272A] bg-[#18181B] text-[#FAFAFA] rounded-bl-sm'
                             }`}
                           >
-                            {msg.messageType === 'movie' && msg.sharedMovie && (
+                            {!isMine && msg.senderUsername && (
+                              <p className="mb-0.5 text-[10px] font-mono text-[#E5A93B]">
+                                @{msg.senderUsername}
+                              </p>
+                            )}
+
+                            {msg.messageType === 'movie' && msg.sharedMovie && !msg.deleted && (
                               <button
                                 type="button"
                                 onClick={() => onOpenMovieById(msg.sharedMovie!.movieId)}
@@ -732,7 +869,7 @@ export function PrivateChatView({
                               </button>
                             )}
 
-                            {msg.messageType === 'reel' && msg.sharedReel && (
+                            {msg.messageType === 'reel' && msg.sharedReel && !msg.deleted && (
                               <button
                                 type="button"
                                 onClick={() => onOpenReelId(msg.sharedReel!.reelId)}
@@ -756,11 +893,19 @@ export function PrivateChatView({
                               </button>
                             )}
 
-                            {msg.text && (
-                              <p className="whitespace-pre-wrap break-words leading-relaxed">
-                                {msg.text}
+                            {msg.deleted ? (
+                              <p
+                                className={`italic text-xs ${
+                                  isMine ? 'text-[#09090B]/70' : 'text-[#71717A]'
+                                }`}
+                              >
+                                [Message deleted]
                               </p>
-                            )}
+                            ) : msg.text ? (
+                              <p className="whitespace-pre-wrap break-words leading-relaxed">
+                                <MentionText text={msg.text} />
+                              </p>
+                            ) : null}
 
                             <div className="mt-1 flex items-center justify-end gap-2">
                               <span
@@ -768,25 +913,54 @@ export function PrivateChatView({
                                   isMine ? 'text-[#09090B]/70' : 'text-[#71717A]'
                                 }`}
                               >
-                                {formatTime(new Date(msg.createdAtMs).toISOString())}
+                                {msg.optimistic
+                                  ? 'Sending...'
+                                  : msg.failed
+                                    ? 'Failed'
+                                    : formatTime(new Date(msg.createdAtMs).toISOString())}
                               </span>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setReactionTargetId((prev) =>
-                                    prev === msg.messageId ? null : msg.messageId
-                                  );
-                                }}
-                                aria-label="React to message"
-                                className={`opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer ${
-                                  isMine ? 'text-[#09090B]' : 'text-[#A1A1AA]'
-                                }`}
-                              >
-                                <Smile className="h-3.5 w-3.5" />
-                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeletePrivateMessage(msg)}
+                                  aria-label="Delete message"
+                                  className={`opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer ${
+                                    isMine ? 'text-[#09090B]/80 hover:text-red-800' : 'text-[#A1A1AA] hover:text-red-400'
+                                  }`}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                              {!msg.optimistic && !msg.deleted && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setReactionTargetId((prev) =>
+                                      prev === msg.messageId ? null : msg.messageId
+                                    );
+                                  }}
+                                  aria-label="React to message"
+                                  className={`opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer ${
+                                    isMine ? 'text-[#09090B]' : 'text-[#A1A1AA]'
+                                  }`}
+                                >
+                                  <Smile className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                             </div>
                           </div>
+
+                          {msg.failed && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRetryFailedMessage(msg)}
+                              className="mt-1 inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-950/40 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-950/70 cursor-pointer"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              <span>Failed · Tap to retry</span>
+                            </button>
+                          )}
 
                           {reactionEntries.length > 0 && (
                             <div
@@ -865,7 +1039,7 @@ export function PrivateChatView({
                       }}
                       title="Share movie or reel into chat"
                       aria-label="Share movie or reel"
-                      className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#27272A] bg-[#111114] text-[#E5A93B] hover:border-[#E5A93B] cursor-pointer shrink-0"
+                      className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#27272A] bg-[#111114] text-[#E5A93B] hover:border-[#E5A93B] cursor-pointer shrink-0"
                     >
                       <Plus className="h-4 w-4" />
                     </button>
@@ -875,24 +1049,25 @@ export function PrivateChatView({
                       onClick={() => setEmojiPickerOpen((prev) => !prev)}
                       title="Insert emoji"
                       aria-label="Insert emoji"
-                      className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:border-[#E5A93B] cursor-pointer shrink-0"
+                      className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:border-[#E5A93B] cursor-pointer shrink-0"
                     >
                       <Smile className="h-4 w-4" />
                     </button>
 
-                    <input
-                      type="text"
+                    <MentionInput
                       value={draftText}
-                      onChange={(e) => setDraftText(e.target.value)}
+                      onChange={setDraftText}
                       maxLength={1000}
-                      placeholder="Message (hold any bubble to react)..."
-                      className="flex-1 min-w-0 rounded-xl border border-[#27272A] bg-[#111114] px-3.5 py-2.5 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
+                      placeholder="Message (type @ to mention)..."
+                      ariaLabel="Message"
+                      placement="top"
+                      className="w-full min-h-[48px] rounded-xl border border-[#27272A] bg-[#111114] px-3.5 py-2.5 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
                     />
 
                     <button
                       type="submit"
                       disabled={sending || !draftText.trim()}
-                      className="flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#E5A93B] px-4 text-xs font-semibold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-40 cursor-pointer shrink-0"
+                      className="flex h-12 items-center justify-center gap-1.5 rounded-xl bg-[#E5A93B] px-4 text-xs font-semibold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-40 cursor-pointer shrink-0"
                     >
                       {sending ? (
                         <Loader2 className="h-4 w-4 animate-spin" />

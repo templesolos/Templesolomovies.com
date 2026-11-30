@@ -68,10 +68,10 @@ export const BottomNavBar = memo(function BottomNavBar({
 
   return (
     <nav
-      aria-label="Mobile navigation"
-      className="lg:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-[#27272A] bg-[#0A0A0C]/98 pb-[env(safe-area-inset-bottom)] touch-manipulation"
+      aria-label="Primary navigation"
+      className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#27272A] bg-[#0A0A0C]/98 pb-[env(safe-area-inset-bottom)] touch-manipulation overflow-hidden"
     >
-      <div className="grid grid-cols-8 items-center h-16 max-w-2xl mx-auto px-0.5">
+      <div className="grid grid-cols-8 items-center min-h-[60px] max-w-2xl mx-auto px-0.5">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -81,7 +81,7 @@ export const BottomNavBar = memo(function BottomNavBar({
               type="button"
               onClick={tab.onClick}
               aria-current={active ? 'page' : undefined}
-              className={`relative min-h-[44px] min-w-0 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+              className={`relative min-h-[48px] min-w-0 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
                 active ? 'text-[#E6A93C]' : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
               }`}
             >

@@ -132,6 +132,16 @@
           "type": "string",
           "enum": ["user", "admin"]
         },
+        "usernameChangedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "usernameConfirmed": {
+          "type": "boolean"
+        },
+        "isPrivate": {
+          "type": "boolean"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -352,15 +362,32 @@
           "minLength": 1,
           "maxLength": 40
         },
+        "authorUsername": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30
+        },
         "authorAvatarUrl": {
           "type": "string",
           "minLength": 0,
           "maxLength": 1000
         },
+        "parentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
         "text": {
           "type": "string",
           "minLength": 1,
           "maxLength": 400
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
         },
         "createdAt": {
           "type": "string",
@@ -651,6 +678,7 @@
             "like",
             "comment",
             "message",
+            "mention",
             "submission_new",
             "submission_approved",
             "submission_rejected"
@@ -1738,6 +1766,18 @@
           "minLength": 1,
           "maxLength": 40
         },
+        "senderUsername": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "type": {
           "type": "string",
           "enum": ["text", "image", "video", "emoji", "movie", "reel", "status_reply", "voice_note", "call_log"]
@@ -2055,7 +2095,7 @@
         },
         "type": {
           "type": "string",
-          "enum": ["music", "movie_request"]
+          "enum": ["music", "movie_request", "movie"]
         },
         "user_id": {
           "type": "string",
@@ -2097,6 +2137,11 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 1200
+        },
+        "storage_path": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400
         },
         "status": {
           "type": "string",
@@ -2299,7 +2344,10 @@
         "participantUids": { "type": "array" },
         "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "senderUsername": { "type": "string", "minLength": 3, "maxLength": 30 },
         "senderAvatar": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "deleted": { "type": "boolean" },
+        "deletedAt": { "type": "string", "format": "date-time" },
         "type": { "type": "string", "enum": ["text", "image", "video", "emoji", "movie", "reel", "status_reply", "voice_note", "call_log"] },
         "content": { "type": "string", "minLength": 0, "maxLength": 2000 },
         "mediaUrl": { "type": "string", "minLength": 0, "maxLength": 1200 },
@@ -2329,7 +2377,7 @@
         "initiatorName": { "type": "string", "minLength": 1, "maxLength": 40 },
         "initiatorAvatar": { "type": "string", "minLength": 0, "maxLength": 1000 },
         "participantUids": { "type": "array" },
-        "status": { "type": "string", "enum": ["ringing", "active", "ended", "missed", "declined", "cancelled", "busy"] },
+        "status": { "type": "string", "enum": ["ringing", "active", "ended", "missed", "declined", "cancelled", "busy", "failed"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -2350,6 +2398,50 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["signalId", "callId", "fromUid", "toUid", "participantUids", "kind", "payloadJson", "createdAt"]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Unique lowercase username reservation mapped to a member UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 20, "pattern": "^[a-z0-9_.]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "createdAt"]
+    },
+    "UsernameHistory": {
+      "title": "UsernameHistory",
+      "description": "30-day redirect record mapping an old username to a new username.",
+      "type": "object",
+      "properties": {
+        "oldUsername": { "type": "string", "minLength": 3, "maxLength": 20 },
+        "newUsername": { "type": "string", "minLength": 3, "maxLength": 20 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["oldUsername", "newUsername", "uid", "expiresAt", "updatedAt"]
+    },
+    "CommunityMessage": {
+      "title": "CommunityMessage",
+      "description": "Shared real-time community lounge room message visible to everyone in the room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "room": { "type": "string", "enum": ["general", "requests", "drops"] },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "authorUsername": { "type": "string", "minLength": 3, "maxLength": 30 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "deleted": { "type": "boolean" },
+        "deletedAt": { "type": "string", "format": "date-time" },
+        "likedBy": { "type": "array" },
+        "reactions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "room", "userId", "username", "text", "likedBy", "reactions", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -2500,6 +2592,18 @@
     "/calls/{callId}/signals/{signalId}": {
       "schema": { "$ref": "#/entities/CallSignal" },
       "description": "WebRTC SDP and ICE signaling documents relayed between call participants."
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/UsernameClaim" },
+      "description": "Case-insensitive unique username reservation lookup."
+    },
+    "/username_history/{oldUsername}": {
+      "schema": { "$ref": "#/entities/UsernameHistory" },
+      "description": "30-day redirect history when a user changes their handle."
+    },
+    "/communityMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/CommunityMessage" },
+      "description": "Shared community group chat messages across #general, #requests, and #drops."
     }
   }
 }

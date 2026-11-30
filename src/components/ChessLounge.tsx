@@ -1,25 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  RotateCcw,
-  Lightbulb,
-  ArrowUpDown,
-  Flag,
-  Volume2,
-  VolumeX,
-  Play,
-  Crown,
-  AlertTriangle,
-  Bot,
-  Users,
-  Globe,
-  Wifi,
-  Bluetooth,
-  Copy,
-  Check,
-  RefreshCw,
-  LogOut,
-} from 'lucide-react';
+import { RotateCcw, Lightbulb, ArrowUpDown, Flag, Volume2, VolumeX, Play, Crown, AlertTriangle, Bot, Users, Globe, Wifi, Bluetooth, Copy, Check, RefreshCw, LogOut } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
+import { resolveApiUrl } from '../services/cloudinary';
 import { ChessPieceSvg } from './ChessPieceSvg';
 import { playChessSound } from '../utils/chessAudio';
 import type {
@@ -498,6 +481,30 @@ export function ChessLounge({
     [handleIncomingP2PData, sendP2PPayload, username]
   );
 
+  const { getIdToken } = useAuth();
+
+  const getChessIceServers = useCallback(async (): Promise<RTCIceServer[]> => {
+    const fallback: RTCIceServer[] = [
+      { urls: 'stun:stun.relay.metered.ca:80' },
+      { urls: 'stun:stun.l.google.com:19302' },
+    ];
+    try {
+      const token = await getIdToken();
+      if (!token) return fallback;
+      const res = await fetch(resolveApiUrl('/api/ice-servers'), {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return fallback;
+      const data = (await res.json()) as { iceServers?: RTCIceServer[] };
+      if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+        return data.iceServers;
+      }
+    } catch {
+      // Fallback to public STUN if offline/guest
+    }
+    return fallback;
+  }, [getIdToken]);
+
   const handleHostWifiMatch = async () => {
     closeP2PConnections();
     setP2PMessage(null);
@@ -505,9 +512,8 @@ export function ChessLounge({
     setP2PColor('w');
 
     try {
-      const pc = new RTCPeerConnection({
-        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
-      });
+      const iceServers = await getChessIceServers();
+      const pc = new RTCPeerConnection({ iceServers });
       rtcPcRef.current = pc;
       const channel = pc.createDataChannel('temple-chess', { ordered: true });
       wireDataChannel(channel, 'w');
@@ -539,9 +545,8 @@ export function ChessLounge({
     setP2PColor('b');
 
     try {
-      const pc = new RTCPeerConnection({
-        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
-      });
+      const iceServers = await getChessIceServers();
+      const pc = new RTCPeerConnection({ iceServers });
       rtcPcRef.current = pc;
       pc.ondatachannel = (ev) => {
         wireDataChannel(ev.channel, 'b');

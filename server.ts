@@ -9,9 +9,11 @@ import { createHash, randomUUID } from 'crypto';
 import zlib from 'zlib';
 import multer from 'multer';
 import { WebSocketServer, WebSocket } from 'ws';
-import webPush from 'web-push';
+import * as webPush from 'web-push';
 import { attachFootballServer } from './server/footballSocket.ts';
 import { attachMusicRoutes } from './server/musicRoutes.ts';
+import { getIceServersFromEnv } from './server/iceServers.ts';
+import { attachPublicMetaRoutes } from './server/publicMeta.ts';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import type {
   ArcadeGameId,
@@ -4652,25 +4654,18 @@ async function startServer() {
     res.json({ ok: true, matched: targets.length, sent });
   });
 
-  // WebRTC ICE Server config (public Google STUN + optional env TURN for authenticated users)
-  app.get('/api/calls/ice-servers', async (req, res) => {
-    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
-      { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
-    ];
+  // WebRTC ICE Server config (STUN/TURN from env or central fallback; authenticated users only)
+  const handleGetIceServers: express.RequestHandler = async (req, res) => {
     const verifiedUser = await verifyFirebaseIdToken(req.headers.authorization).catch(() => null);
-    const turnUrl = String(process.env.TURN_URL || '').trim();
-    const turnUser = String(process.env.TURN_USERNAME || '').trim();
-    const turnCred = String(process.env.TURN_CREDENTIAL || '').trim();
-    if (verifiedUser && turnUrl) {
-      iceServers.push({
-        urls: turnUrl.split(',').map((u) => u.trim()).filter(Boolean),
-        ...(turnUser ? { username: turnUser } : {}),
-        ...(turnCred ? { credential: turnCred } : {}),
-      });
+    if (!verifiedUser) {
+      res.status(401).json({ error: 'Authentication required to fetch ICE servers.' });
+      return;
     }
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ iceServers });
-  });
+    res.json({ iceServers: getIceServersFromEnv() });
+  };
+  app.get('/api/ice-servers', handleGetIceServers);
+  app.get('/api/calls/ice-servers', handleGetIceServers);
 
   // Incoming Call Web Push Wake-Up Notification
   app.post('/api/calls/push', async (req, res) => {
@@ -5105,103 +5100,95 @@ async function startServer() {
     });
   });
 
-  app.post('/api/ai/chat', async (req, res) => {
-    try {
-      const aiV1 = getGeminiClient();
-      const aiBeta = getGeminiClient('v1beta');
-      if (!aiV1 || !aiBeta) {
-        res.status(503).json({
-          error: 'Gemini API key is not configured on the server yet. Please check Settings > Secrets.',
-        });
+  const GEMINI_TIMEOUT_MS = 30_000;
+  const GEMINI_BACKOFF_MS = [1000, 2000, 4000];
+
+  function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error('Request aborted.'));
         return;
       }
-
-      const message = String(req.body?.message || '').trim().slice(0, 4000);
-      if (!message) {
-        res.status(400).json({ error: 'Please enter a message.' });
-        return;
-      }
-
-      const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
-      const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
-      const pushMergedTurn = (role: 'user' | 'model', textVal: string) => {
-        const clean = textVal.trim().slice(0, 4000);
-        if (!clean) return;
-        const last = contents[contents.length - 1];
-        if (last && last.role === role) {
-          last.parts[0].text = `${last.parts[0].text}\n\n${clean}`.slice(0, 6000);
-        } else {
-          contents.push({ role, parts: [{ text: clean }] });
-        }
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new Error('Request aborted.'));
       };
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
 
-      for (const item of rawHistory.slice(-14)) {
-        if (
-          item &&
-          (item.role === 'user' || item.role === 'model') &&
-          typeof item.text === 'string' &&
-          item.text.trim()
-        ) {
-          pushMergedTurn(item.role, item.text);
+  function isRetryableGeminiStatus(status: number, err: unknown): boolean {
+    if (status === 400 || status === 401 || status === 403) return false;
+    if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) return true;
+    const msg = err instanceof Error ? err.message : String(err || '');
+    return /timeout|timed out|aborted|ECONNRESET|ETIMEDOUT|EAI_AGAIN|fetch failed|network/i.test(msg);
+  }
+
+  async function withAttemptTimeout<T>(
+    task: (attemptSignal: AbortSignal) => Promise<T>,
+    timeoutMs: number,
+    parentSignal?: AbortSignal
+  ): Promise<T> {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    if (parentSignal) {
+      if (parentSignal.aborted) {
+        controller.abort();
+      } else {
+        parentSignal.addEventListener('abort', onParentAbort, { once: true });
+      }
+    }
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await Promise.race([
+        task(controller.signal),
+        new Promise<never>((_, reject) => {
+          controller.signal.addEventListener(
+            'abort',
+            () => reject(new Error(parentSignal?.aborted ? 'Client disconnected.' : 'Gemini request timed out after 30s.')),
+            { once: true }
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    }
+  }
+
+  async function generateGeminiContentWithRetry(params: {
+    attempts: Array<{ client: GoogleGenAI; model: string; useSearch?: boolean; label: string }>;
+    contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>;
+    systemInstruction: string;
+    parentSignal?: AbortSignal;
+  }) {
+    const { attempts, contents, systemInstruction, parentSignal } = params;
+    let lastErr: unknown = null;
+
+    for (const attempt of attempts) {
+      for (let retryIdx = 0; retryIdx < 3; retryIdx += 1) {
+        if (parentSignal?.aborted) {
+          throw new Error('Client disconnected.');
         }
-      }
-      while (contents.length > 0 && contents[0].role !== 'user') {
-        contents.shift();
-      }
-      pushMergedTurn('user', message);
-
-      const vaultSummary = db.movies
-        .slice(0, 20)
-        .map((m) => `${m.title} (${m.year}, ${m.genre}, Dir. ${m.director})`)
-        .join('; ');
-
-      const systemInstruction =
-        `You are the Temple Cinema Concierge on templesolosmovies.com. Answer film, music, box-office, cast, cinema history, chess strategy, and movie-vault questions concisely and accurately, citing live web facts from Google Search when available. Current Temple Cinema vault highlights: ${vaultSummary}.`;
-
-      const attempts: Array<{
-        client: GoogleGenAI;
-        model: string;
-        useSearch: boolean;
-        label: string;
-      }> = [
-        { client: aiV1, model: 'gemini-4-hydrogen', useSearch: true, label: 'default/4-hydrogen+search' },
-        { client: aiBeta, model: 'gemini-4-hydrogen', useSearch: true, label: 'v1beta/4-hydrogen+search' },
-        { client: aiBeta, model: 'gemini-3.1-flash-lite', useSearch: true, label: 'v1beta/3.1-flash-lite+search' },
-        { client: aiV1, model: 'gemini-4-hydrogen', useSearch: false, label: 'default/4-hydrogen' },
-        { client: aiBeta, model: 'gemini-3.1-flash-lite', useSearch: false, label: 'v1beta/3.1-flash-lite' },
-      ];
-
-      let lastErr: unknown = null;
-      for (const attempt of attempts) {
         try {
-          const response = await Promise.race([
-            attempt.client.models.generateContent({
-              model: attempt.model,
-              contents,
-              config: {
-                systemInstruction,
-                ...(attempt.useSearch ? { tools: [{ googleSearch: {} }] } : {}),
-              },
-            }),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error(`Gemini request timed out on ${attempt.model}.`)), 35_000)
-            ),
-          ]);
-
-          const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-          const seenUris = new Set<string>();
-          const sources: Array<{ title: string; uri: string }> = [];
-          for (const chunk of chunks) {
-            const uri = chunk?.web?.uri;
-            const title = chunk?.web?.title;
-            if (uri && !seenUris.has(uri)) {
-              seenUris.add(uri);
-              sources.push({
-                title: title || uri,
-                uri,
-              });
-            }
-          }
+          const response = await withAttemptTimeout(
+            (attemptSignal) =>
+              attempt.client.models.generateContent({
+                model: attempt.model,
+                contents,
+                config: {
+                  systemInstruction,
+                  abortSignal: attemptSignal,
+                  ...(attempt.useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+                },
+              }),
+            GEMINI_TIMEOUT_MS,
+            parentSignal
+          );
 
           const partsText = (response.candidates?.[0]?.content?.parts || [])
             .map((p: { text?: string }) => (typeof p?.text === 'string' ? p.text : ''))
@@ -5209,69 +5196,44 @@ async function startServer() {
             .trim();
           const replyText = (response.text || partsText).trim();
           if (!replyText) {
-            console.warn(`[AI Chat] Attempt ${attempt.label} returned empty text.`);
             lastErr = new Error(`Model ${attempt.model} returned empty text.`);
             continue;
           }
-
-          res.json({
-            reply: replyText,
-            sources,
-          });
-          return;
+          return { response, replyText, model: attempt.model };
         } catch (err) {
           lastErr = err;
+          if (parentSignal?.aborted) throw err;
           const parsed = extractGeminiError(err);
-          console.warn(`[AI Chat] Attempt ${attempt.label} failed (${parsed.status}): ${parsed.message}`);
-          // Stop retrying only on invalid key / permission errors
-          if (parsed.status === 403) {
-            break;
+          console.warn(
+            `[Gemini] ${attempt.label} try ${retryIdx + 1}/3 failed (${parsed.status}): ${parsed.message}`
+          );
+          if (!isRetryableGeminiStatus(parsed.status, err)) {
+            throw err;
+          }
+          if (retryIdx < 2) {
+            await sleepMs(GEMINI_BACKOFF_MS[retryIdx] || 2000, parentSignal);
           }
         }
       }
-
-      console.error('Gemini Search Chat error:', lastErr);
-      const extracted = extractGeminiError(lastErr);
-      res.status(extracted.status).json({ error: extracted.message });
-    } catch (err) {
-      console.error('Gemini Search Chat unexpected error:', err);
-      const extracted = extractGeminiError(err);
-      if (!res.headersSent) {
-        res.status(extracted.status).json({ error: extracted.message });
-      }
     }
-  });
 
-  app.post('/api/gemini/movie-chat', async (req, res) => {
-    try {
-      const aiV1 = getGeminiClient();
-      const aiBeta = getGeminiClient('v1beta');
-      if (!aiV1 || !aiBeta) {
-        res.status(503).json({
-          error: 'Gemini API key is not configured on the server yet. Please check Settings > Secrets.',
-        });
-        return;
+    throw lastErr || new Error('Gemini request failed after retries.');
+  }
+
+  function buildGeminiContents(rawHistory: unknown, message: string) {
+    const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+    const pushMergedTurn = (role: 'user' | 'model', textVal: string) => {
+      const clean = textVal.trim().slice(0, 4000);
+      if (!clean) return;
+      const last = contents[contents.length - 1];
+      if (last && last.role === role) {
+        last.parts[0].text = `${last.parts[0].text}\n\n${clean}`.slice(0, 6000);
+      } else {
+        contents.push({ role, parts: [{ text: clean }] });
       }
+    };
 
-      const message = String(req.body?.message || '').trim().slice(0, 4000);
-      if (!message) {
-        res.status(400).json({ error: 'Please enter a message.' });
-        return;
-      }
-
-      const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
-      const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
-      const pushMergedTurn = (role: 'user' | 'model', textVal: string) => {
-        const clean = textVal.trim().slice(0, 4000);
-        if (!clean) return;
-        const last = contents[contents.length - 1];
-        if (last && last.role === role) {
-          last.parts[0].text = `${last.parts[0].text}\n\n${clean}`.slice(0, 6000);
-        } else {
-          contents.push({ role, parts: [{ text: clean }] });
-        }
-      };
-
+    if (Array.isArray(rawHistory)) {
       for (const item of rawHistory.slice(-16)) {
         if (
           item &&
@@ -5282,17 +5244,21 @@ async function startServer() {
           pushMergedTurn(item.role, item.text);
         }
       }
-      while (contents.length > 0 && contents[0].role !== 'user') {
-        contents.shift();
-      }
-      pushMergedTurn('user', message);
+    }
+    while (contents.length > 0 && contents[0].role !== 'user') {
+      contents.shift();
+    }
+    pushMergedTurn('user', message);
+    return contents;
+  }
 
-      const vaultHighlights = db.movies
-        .slice(0, 24)
-        .map((m) => `${m.title} (${m.year}, ${m.genre}, Dir. ${m.director})`)
-        .join('; ');
+  function buildMovieAssistantSystemInstruction(): string {
+    const vaultHighlights = db.movies
+      .slice(0, 24)
+      .map((m) => `${m.title} (${m.year}, ${m.genre}, Dir. ${m.director})`)
+      .join('; ');
 
-      const systemInstruction = `You are Gemini AI, the expert movie assistant on Temple Cinema (templesolosmovies.com).
+    return `You are Gemini AI, the expert movie assistant on Temple Cinema (templesolosmovies.com).
 Your specialty is helping film fans with:
 1. Personalized movie recommendations based on mood, genre, pace, or favorite titles.
 2. Clear, engaging plot summaries (warn briefly before major ending spoilers if asked for a full recap).
@@ -5301,57 +5267,278 @@ Your specialty is helping film fans with:
 
 Format your replies cleanly using Markdown (short headings, bold movie titles with release year, and bullet points) so they read clearly on mobile screens.
 Current Temple Cinema catalog highlights: ${vaultHighlights || 'Action, Sci-Fi, Nollywood, Thriller, and Drama films.'}`;
+  }
 
-      const attempts: Array<{ client: GoogleGenAI; model: string; label: string }> = [
-        { client: aiV1, model: 'gemini-4-hydrogen', label: 'default/4-hydrogen' },
-        { client: aiBeta, model: 'gemini-4-hydrogen', label: 'v1beta/4-hydrogen' },
-        { client: aiBeta, model: 'gemini-3.1-flash-lite', label: 'v1beta/3.1-flash-lite' },
-      ];
+  app.post('/api/ai/chat', async (req, res) => {
+    const reqAbort = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) reqAbort.abort();
+    });
 
-      let lastErr: unknown = null;
-      for (const attempt of attempts) {
-        try {
-          const response = await Promise.race([
-            attempt.client.models.generateContent({
-              model: attempt.model,
-              contents,
-              config: { systemInstruction },
-            }),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error(`Gemini request timed out on ${attempt.model}.`)), 35_000)
-            ),
-          ]);
+    try {
+      const aiV1 = getGeminiClient();
+      const aiBeta = getGeminiClient('v1beta');
+      if (!aiV1 || !aiBeta) {
+        res.status(503).json({
+          error: 'Gemini API key is not configured on the server yet. Please check Settings > Secrets.',
+        });
+        return;
+      }
 
-          const partsText = (response.candidates?.[0]?.content?.parts || [])
-            .map((p: { text?: string }) => (typeof p?.text === 'string' ? p.text : ''))
-            .join('')
-            .trim();
-          const replyText = (response.text || partsText).trim();
-          if (!replyText) {
-            lastErr = new Error(`Model ${attempt.model} returned empty text.`);
-            continue;
-          }
+      const message = String(req.body?.message || '').trim().slice(0, 4000);
+      if (!message) {
+        res.status(400).json({ error: 'Please enter a message.' });
+        return;
+      }
 
-          res.json({ reply: replyText, model: attempt.model });
-          return;
-        } catch (err) {
-          lastErr = err;
-          const parsed = extractGeminiError(err);
-          console.warn(`[Gemini Movie Chat] Attempt ${attempt.label} failed (${parsed.status}): ${parsed.message}`);
-          if (parsed.status === 403) {
-            break;
-          }
+      const contents = buildGeminiContents(req.body?.history, message);
+      const vaultSummary = db.movies
+        .slice(0, 20)
+        .map((m) => `${m.title} (${m.year}, ${m.genre}, Dir. ${m.director})`)
+        .join('; ');
+      const systemInstruction =
+        `You are the Temple Cinema Concierge on templesolosmovies.com. Answer film, music, box-office, cast, cinema history, chess strategy, and movie-vault questions concisely and accurately, citing live web facts from Google Search when available. Current Temple Cinema vault highlights: ${vaultSummary}.`;
+
+      const { response, replyText } = await generateGeminiContentWithRetry({
+        attempts: [
+          { client: aiV1, model: 'gemini-4-hydrogen', useSearch: true, label: 'default/4-hydrogen+search' },
+          { client: aiBeta, model: 'gemini-3.1-flash-lite', useSearch: true, label: 'v1beta/3.1-flash-lite+search' },
+          { client: aiV1, model: 'gemini-4-hydrogen', useSearch: false, label: 'default/4-hydrogen' },
+          { client: aiBeta, model: 'gemini-3.1-flash-lite', useSearch: false, label: 'v1beta/3.1-flash-lite' },
+        ],
+        contents,
+        systemInstruction,
+        parentSignal: reqAbort.signal,
+      });
+
+      const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+      const seenUris = new Set<string>();
+      const sources: Array<{ title: string; uri: string }> = [];
+      for (const chunk of chunks) {
+        const uri = chunk?.web?.uri;
+        const title = chunk?.web?.title;
+        if (uri && !seenUris.has(uri)) {
+          seenUris.add(uri);
+          sources.push({ title: title || uri, uri });
         }
       }
 
-      const extracted = extractGeminiError(lastErr);
-      res.status(extracted.status).json({ error: extracted.message });
+      if (!res.headersSent) {
+        res.json({ reply: replyText, sources });
+      }
     } catch (err) {
+      if (reqAbort.signal.aborted) return;
+      console.error('Gemini Search Chat error:', err);
       const extracted = extractGeminiError(err);
       if (!res.headersSent) {
         res.status(extracted.status).json({ error: extracted.message });
       }
     }
+  });
+
+  const handleMovieChatJson = async (req: express.Request, res: express.Response) => {
+    const reqAbort = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) reqAbort.abort();
+    });
+
+    try {
+      const aiV1 = getGeminiClient();
+      const aiBeta = getGeminiClient('v1beta');
+      if (!aiV1 || !aiBeta) {
+        res.status(503).json({
+          error: 'Gemini API key is not configured on the server yet. Please check Settings > Secrets.',
+        });
+        return;
+      }
+
+      const message = String(req.body?.message || req.body?.prompt || '').trim().slice(0, 4000);
+      if (!message) {
+        res.status(400).json({ error: 'Please enter a message.' });
+        return;
+      }
+
+      const contents = buildGeminiContents(req.body?.history, message);
+      const systemInstruction = buildMovieAssistantSystemInstruction();
+
+      const { replyText, model } = await generateGeminiContentWithRetry({
+        attempts: [
+          { client: aiV1, model: 'gemini-4-hydrogen', label: 'default/4-hydrogen' },
+          { client: aiBeta, model: 'gemini-3.1-flash-lite', label: 'v1beta/3.1-flash-lite' },
+        ],
+        contents,
+        systemInstruction,
+        parentSignal: reqAbort.signal,
+      });
+
+      if (!res.headersSent) {
+        res.json({ reply: replyText, model });
+      }
+    } catch (err) {
+      if (reqAbort.signal.aborted) return;
+      const extracted = extractGeminiError(err);
+      if (!res.headersSent) {
+        res.status(extracted.status).json({ error: extracted.message });
+      }
+    }
+  };
+
+  app.post('/api/gemini/movie-chat', handleMovieChatJson);
+  app.post('/api/gemini', handleMovieChatJson);
+
+  app.post('/api/gemini/stream', async (req, res) => {
+    const reqAbort = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) reqAbort.abort();
+    });
+
+    const aiV1 = getGeminiClient();
+    const aiBeta = getGeminiClient('v1beta');
+    if (!aiV1 || !aiBeta) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured on the server yet. Please check Settings > Secrets.',
+      });
+      return;
+    }
+
+    const message = String(req.body?.message || req.body?.prompt || '').trim().slice(0, 4000);
+    if (!message) {
+      res.status(400).json({ error: 'Please enter a message.' });
+      return;
+    }
+
+    const contents = buildGeminiContents(req.body?.history, message);
+    const useSearch = req.body?.mode === 'concierge';
+    const vaultSummary = db.movies
+      .slice(0, 20)
+      .map((m) => `${m.title} (${m.year}, ${m.genre}, Dir. ${m.director})`)
+      .join('; ');
+    const systemInstruction = useSearch
+      ? `You are the Temple Cinema Concierge on templesolosmovies.com. Answer film, music, box-office, cast, cinema history, chess strategy, and movie-vault questions concisely and accurately, citing live web facts from Google Search when available. Current Temple Cinema vault highlights: ${vaultSummary}.`
+      : buildMovieAssistantSystemInstruction();
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeSse = (event: string, payload: unknown) => {
+      if (res.writableEnded || reqAbort.signal.aborted) return;
+      res.write(`event: ${event}\n`);
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    const attempts: Array<{ client: GoogleGenAI; model: string; useSearch: boolean; label: string }> = useSearch
+      ? [
+          { client: aiV1, model: 'gemini-4-hydrogen', useSearch: true, label: 'default/4-hydrogen+search' },
+          { client: aiBeta, model: 'gemini-3.1-flash-lite', useSearch: true, label: 'v1beta/3.1-flash-lite+search' },
+          { client: aiBeta, model: 'gemini-3.1-flash-lite', useSearch: false, label: 'v1beta/3.1-flash-lite' },
+        ]
+      : [
+          { client: aiV1, model: 'gemini-4-hydrogen', useSearch: false, label: 'default/4-hydrogen' },
+          { client: aiBeta, model: 'gemini-3.1-flash-lite', useSearch: false, label: 'v1beta/3.1-flash-lite' },
+        ];
+
+    let streamedAny = false;
+    let lastErr: unknown = null;
+
+    for (const attempt of attempts) {
+      if (streamedAny || reqAbort.signal.aborted) break;
+      for (let retryIdx = 0; retryIdx < 3; retryIdx += 1) {
+        if (reqAbort.signal.aborted) break;
+        const attemptController = new AbortController();
+        const onParentAbort = () => attemptController.abort();
+        reqAbort.signal.addEventListener('abort', onParentAbort, { once: true });
+        let idleTimer = setTimeout(() => attemptController.abort(), GEMINI_TIMEOUT_MS);
+        const resetIdleTimer = () => {
+          clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => attemptController.abort(), GEMINI_TIMEOUT_MS);
+        };
+
+        try {
+          const stream = await attempt.client.models.generateContentStream({
+            model: attempt.model,
+            contents,
+            config: {
+              systemInstruction,
+              abortSignal: attemptController.signal,
+              ...(attempt.useSearch ? { tools: [{ googleSearch: {} }] } : {}),
+            },
+          });
+
+          const seenUris = new Set<string>();
+          const sources: Array<{ title: string; uri: string }> = [];
+          let fullText = '';
+
+          for await (const chunk of stream) {
+            if (reqAbort.signal.aborted) break;
+            resetIdleTimer();
+            const delta = chunk.text || '';
+            if (delta) {
+              streamedAny = true;
+              fullText += delta;
+              writeSse('chunk', { text: delta, model: attempt.model });
+            }
+            const gChunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+            for (const gc of gChunks) {
+              const uri = gc?.web?.uri;
+              const title = gc?.web?.title;
+              if (uri && !seenUris.has(uri)) {
+                seenUris.add(uri);
+                sources.push({ title: title || uri, uri });
+              }
+            }
+          }
+
+          clearTimeout(idleTimer);
+          reqAbort.signal.removeEventListener('abort', onParentAbort);
+
+          if (reqAbort.signal.aborted) {
+            if (!res.writableEnded) res.end();
+            return;
+          }
+
+          if (!fullText.trim()) {
+            lastErr = new Error(`Model ${attempt.model} returned empty stream.`);
+            continue;
+          }
+
+          writeSse('done', { reply: fullText, sources, model: attempt.model });
+          if (!res.writableEnded) res.end();
+          return;
+        } catch (err) {
+          clearTimeout(idleTimer);
+          reqAbort.signal.removeEventListener('abort', onParentAbort);
+          lastErr = err;
+          if (reqAbort.signal.aborted) {
+            if (!res.writableEnded) res.end();
+            return;
+          }
+          const parsed = extractGeminiError(err);
+          console.warn(
+            `[Gemini Stream] ${attempt.label} try ${retryIdx + 1}/3 failed (${parsed.status}): ${parsed.message}`
+          );
+          if (streamedAny || !isRetryableGeminiStatus(parsed.status, err)) {
+            writeSse('error', { status: parsed.status, error: parsed.message });
+            if (!res.writableEnded) res.end();
+            return;
+          }
+          if (retryIdx < 2) {
+            try {
+              await sleepMs(GEMINI_BACKOFF_MS[retryIdx] || 2000, reqAbort.signal);
+            } catch {
+              if (!res.writableEnded) res.end();
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    const extracted = extractGeminiError(lastErr);
+    writeSse('error', { status: extracted.status, error: extracted.message });
+    if (!res.writableEnded) res.end();
   });
 
   app.post('/api/ai/transcribe', audioUpload.single('audio'), async (req, res) => {
@@ -6269,6 +6456,8 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
     }
     res.json({ ok: true, available: Boolean(findHostedApkFile()) });
   });
+
+  attachPublicMetaRoutes(app, { rootDir: ROOT_DIR });
 
   // Guarantee every /api/* route returns JSON (never HTML fallback or Multer HTML error pages)
   app.all('/api/*', (_req, res) => {

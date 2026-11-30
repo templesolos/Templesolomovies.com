@@ -9,21 +9,23 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   startAfter,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
   type DocumentData,
   type QueryDocumentSnapshot,
-  type Timestamp,
 } from 'firebase/firestore';
 import {
   deleteObject,
   ref,
 } from 'firebase/storage';
 import {
+  auth,
   db,
   handleFirestoreError,
   OperationType,
@@ -31,6 +33,14 @@ import {
 } from '../lib/firebase';
 import { uploadToCloudinaryUnsigned } from './cloudinary';
 import { deriveCloudinaryPosterUrl } from '../utils/reelMedia';
+import {
+  extractMentionUsernames,
+  generateUsernameSuggestions,
+  getUsernameChangeStatus,
+  normalizeUsername,
+  sanitizeUsernameBase,
+  validateUsername,
+} from '../utils/username';
 import type {
   MemberProfile,
   Movie,
@@ -69,7 +79,7 @@ function mapMemberProfile(uid: string, d: Record<string, unknown>): MemberProfil
     ? d.displayName.trim().slice(0, 40)
     : 'Member';
   const rawUsername = typeof d.username === 'string' && d.username.trim().length >= 3
-    ? d.username.trim().slice(0, 30)
+    ? d.username.trim().toLowerCase().slice(0, 30)
     : `temple_${uid.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 5) || 'user'}`;
   return {
     uid,
@@ -86,6 +96,10 @@ function mapMemberProfile(uid: string, d: Record<string, unknown>): MemberProfil
     followersCount: Math.max(0, Number(d.followersCount) || 0),
     followingCount: Math.max(0, Number(d.followingCount) || 0),
     reelsCount: Math.max(0, Number(d.reelsCount) || 0),
+    role: d.role === 'admin' ? 'admin' : 'user',
+    usernameChangedAtMs: d.usernameChangedAt ? toMs(d.usernameChangedAt) : undefined,
+    usernameConfirmed: d.usernameConfirmed !== false,
+    isPrivate: Boolean(d.isPrivate),
     createdAtMs: toMs(d.createdAt),
     updatedAtMs: toMs(d.updatedAt),
   };
@@ -162,6 +176,7 @@ function mapChatMessage(id: string, d: Record<string, unknown>): PrivateChatMess
       if (clean.length > 0) reactions[emoji] = clean;
     }
   }
+  const deleted = d.deleted === true;
   return {
     messageId: typeof d.messageId === 'string' ? d.messageId : id,
     chatId: String(d.chatId || ''),
@@ -170,18 +185,24 @@ function mapChatMessage(id: string, d: Record<string, unknown>): PrivateChatMess
     participants: Array.isArray(d.participants) ? d.participants.map(String) : [],
     senderUid: String(d.senderUid || ''),
     senderName: String(d.senderName || 'Member'),
-    text: typeof d.text === 'string' ? d.text : '',
+    senderUsername:
+      typeof d.senderUsername === 'string' && d.senderUsername.trim()
+        ? d.senderUsername.trim().slice(0, 30)
+        : undefined,
+    text: deleted ? '[Message deleted]' : typeof d.text === 'string' ? d.text : '',
+    deleted,
+    deletedAtMs: d.deletedAt ? toMs(d.deletedAt) : undefined,
     messageType: d.messageType === 'reel' || d.messageType === 'movie' ? d.messageType : 'text',
     sharedReel: d.sharedReel && typeof d.sharedReel === 'object' ? (d.sharedReel as SharedReelCard) : undefined,
     sharedMovie: d.sharedMovie && typeof d.sharedMovie === 'object' ? (d.sharedMovie as SharedMovieCard) : undefined,
     reactions,
     createdAtMs: toMs(d.createdAt),
     updatedAtMs: toMs(d.updatedAt),
-  };
+  } as PrivateChatMessage & { senderUsername?: string; deleted?: boolean; deletedAtMs?: number };
 }
 
 // ============================================================================
-// PHASE 1: PROFILES & FOLLOW
+// PHASE 1: PROFILES, USERNAMES, @MENTIONS & FOLLOW
 // ============================================================================
 
 export async function fetchMemberProfile(uid: string): Promise<MemberProfile | null> {
@@ -210,6 +231,446 @@ export async function listMemberProfiles(maxCount = 40): Promise<MemberProfile[]
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
+}
+
+export async function checkUsernameAvailability(params: {
+  username: string;
+  displayName?: string;
+  currentUid?: string;
+}): Promise<{
+  available: boolean;
+  normalized: string;
+  error?: string;
+  suggestions: string[];
+}> {
+  const validation = validateUsername(params.username);
+  if (!validation.valid) {
+    return {
+      available: false,
+      normalized: validation.normalized,
+      error: validation.error,
+      suggestions: generateUsernameSuggestions(
+        params.displayName || 'cinema_fan',
+        validation.normalized
+      ),
+    };
+  }
+
+  try {
+    const snap = await getDoc(doc(db, 'usernames', validation.normalized));
+    if (!snap.exists()) {
+      return {
+        available: true,
+        normalized: validation.normalized,
+        suggestions: [],
+      };
+    }
+    const ownerUid = String((snap.data() as { uid?: unknown })?.uid || '');
+    if (params.currentUid && ownerUid === params.currentUid) {
+      return {
+        available: true,
+        normalized: validation.normalized,
+        suggestions: [],
+      };
+    }
+    const candidates = generateUsernameSuggestions(
+      params.displayName || validation.normalized,
+      validation.normalized,
+      5
+    );
+    const checks = await Promise.all(
+      candidates.map(async (c) => {
+        const s = await getDoc(doc(db, 'usernames', c)).catch(() => null);
+        return s && !s.exists() ? c : null;
+      })
+    );
+    return {
+      available: false,
+      normalized: validation.normalized,
+      error: `@${validation.normalized} is already taken.`,
+      suggestions: checks.filter((c): c is string => Boolean(c)).slice(0, 3),
+    };
+  } catch {
+    return {
+      available: false,
+      normalized: validation.normalized,
+      error: 'Could not verify username availability right now.',
+      suggestions: [],
+    };
+  }
+}
+
+export async function claimOrUpdateUsernameTransaction(params: {
+  uid: string;
+  displayName: string;
+  avatarUrl?: string;
+  rawUsername: string;
+  role?: 'user' | 'admin';
+  extraProfileFields?: Partial<
+    Pick<
+      MemberProfile,
+      'bio' | 'coverPhoto' | 'birthday' | 'location' | 'relationship' | 'note' | 'favoriteGenre' | 'isPrivate'
+    >
+  >;
+}): Promise<MemberProfile> {
+  const validation = validateUsername(params.rawUsername);
+  if (!validation.valid) {
+    throw new Error(validation.error || 'Invalid username.');
+  }
+  const nextUsername = validation.normalized;
+  const profileRef = doc(db, 'profiles', params.uid);
+  const newClaimRef = doc(db, 'usernames', nextUsername);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const [profileSnap, newClaimSnap] = await Promise.all([
+        tx.get(profileRef),
+        tx.get(newClaimRef),
+      ]);
+
+      if (newClaimSnap.exists()) {
+        const claimedUid = String((newClaimSnap.data() as { uid?: unknown })?.uid || '');
+        if (claimedUid !== params.uid) {
+          throw new Error(`@${nextUsername} is already taken. Please choose another.`);
+        }
+      }
+
+      const existingData = profileSnap.exists()
+        ? (profileSnap.data() as Record<string, unknown>)
+        : null;
+      const oldUsername = existingData
+        ? normalizeUsername(String(existingData.username || ''))
+        : '';
+
+      if (existingData && oldUsername && oldUsername !== nextUsername) {
+        const changedAtMs = existingData.usernameChangedAt
+          ? toMs(existingData.usernameChangedAt)
+          : undefined;
+        const confirmed = existingData.usernameConfirmed !== false;
+        const cooldown = getUsernameChangeStatus(changedAtMs, confirmed);
+        if (!cooldown.allowed && cooldown.nextChangeDate) {
+          throw new Error(
+            `You can change this again on ${cooldown.nextChangeDate.toLocaleDateString()}.`
+          );
+        }
+      }
+
+      if (!newClaimSnap.exists()) {
+        tx.set(newClaimRef, {
+          uid: params.uid,
+          username: nextUsername,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      const cleanExtra: Record<string, unknown> = {};
+      if (params.extraProfileFields) {
+        const ef = params.extraProfileFields;
+        if (typeof ef.bio === 'string') cleanExtra.bio = ef.bio.slice(0, 240);
+        if (typeof ef.coverPhoto === 'string') cleanExtra.coverPhoto = ef.coverPhoto.slice(0, 1000);
+        if (typeof ef.birthday === 'string') cleanExtra.birthday = ef.birthday.slice(0, 60);
+        if (typeof ef.location === 'string') cleanExtra.location = ef.location.slice(0, 100);
+        if (typeof ef.relationship === 'string') cleanExtra.relationship = ef.relationship.slice(0, 60);
+        if (typeof ef.note === 'string') cleanExtra.note = ef.note.slice(0, 80);
+        if (typeof ef.favoriteGenre === 'string' && ef.favoriteGenre.trim()) {
+          cleanExtra.favoriteGenre = ef.favoriteGenre.trim().slice(0, 32);
+        }
+        if (typeof ef.isPrivate === 'boolean') cleanExtra.isPrivate = ef.isPrivate;
+      }
+
+      if (!profileSnap.exists()) {
+        tx.set(profileRef, {
+          uid: params.uid,
+          displayName: params.displayName.trim().slice(0, 40) || 'Member',
+          username: nextUsername,
+          bio: typeof cleanExtra.bio === 'string' ? cleanExtra.bio : '',
+          avatarUrl: (params.avatarUrl || '').slice(0, 1000),
+          role: params.role === 'admin' ? 'admin' : 'user',
+          usernameConfirmed: true,
+          usernameChangedAt: serverTimestamp(),
+          isPrivate: Boolean(cleanExtra.isPrivate),
+          followersCount: 0,
+          followingCount: 0,
+          reelsCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          ...cleanExtra,
+        });
+      } else {
+        const updatePayload: Record<string, unknown> = {
+          displayName: params.displayName.trim().slice(0, 40) || 'Member',
+          usernameConfirmed: true,
+          updatedAt: serverTimestamp(),
+          ...cleanExtra,
+        };
+        if (params.avatarUrl !== undefined) {
+          updatePayload.avatarUrl = params.avatarUrl.slice(0, 1000);
+        }
+        if (oldUsername !== nextUsername) {
+          updatePayload.username = nextUsername;
+          updatePayload.usernameChangedAt = serverTimestamp();
+        }
+        tx.update(profileRef, updatePayload);
+      }
+
+      if (oldUsername && oldUsername !== nextUsername) {
+        const oldCheck = validateUsername(oldUsername);
+        if (oldCheck.valid) {
+          const expiresAt = Timestamp.fromMillis(Date.now() + 30 * 24 * 60 * 60 * 1000);
+          tx.set(doc(db, 'username_history', oldCheck.normalized), {
+            oldUsername: oldCheck.normalized,
+            newUsername: nextUsername,
+            uid: params.uid,
+            expiresAt,
+            updatedAt: serverTimestamp(),
+          });
+          tx.delete(doc(db, 'usernames', oldCheck.normalized));
+        }
+      }
+    });
+
+    const fresh = await fetchMemberProfile(params.uid);
+    if (!fresh) {
+      throw new Error('Profile saved, please refresh.');
+    }
+    return fresh;
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('already taken') || err.message.includes('change this again'))) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `profiles/${params.uid}`);
+  }
+}
+
+export async function ensureMemberProfileWithUsername(params: {
+  uid: string;
+  displayName: string;
+  avatarUrl?: string;
+  preferredUsername?: string;
+  role?: 'user' | 'admin';
+}): Promise<MemberProfile> {
+  const existing = await fetchMemberProfile(params.uid).catch(() => null);
+  if (existing && existing.username) {
+    const check = validateUsername(existing.username);
+    if (check.valid) {
+      const claimSnap = await getDoc(doc(db, 'usernames', check.normalized)).catch(() => null);
+      if (claimSnap && !claimSnap.exists()) {
+        await setDoc(doc(db, 'usernames', check.normalized), {
+          uid: params.uid,
+          username: check.normalized,
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+      return existing;
+    }
+  }
+
+  const base = sanitizeUsernameBase(params.preferredUsername || params.displayName);
+  const candidates = [
+    ...(params.preferredUsername && validateUsername(params.preferredUsername).valid
+      ? [validateUsername(params.preferredUsername).normalized]
+      : []),
+    `${base}_${params.uid.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 4) || Math.floor(100 + Math.random() * 899)}`.slice(0, 20),
+    ...generateUsernameSuggestions(params.displayName, base, 4),
+  ];
+
+  for (const candidate of candidates) {
+    const check = validateUsername(candidate);
+    if (!check.valid) continue;
+    try {
+      const claimRef = doc(db, 'usernames', check.normalized);
+      const profileRef = doc(db, 'profiles', params.uid);
+      await runTransaction(db, async (tx) => {
+        const [claimSnap, profileSnap] = await Promise.all([
+          tx.get(claimRef),
+          tx.get(profileRef),
+        ]);
+        if (claimSnap.exists() && String(claimSnap.data()?.uid || '') !== params.uid) {
+          throw new Error('TAKEN');
+        }
+        if (!claimSnap.exists()) {
+          tx.set(claimRef, {
+            uid: params.uid,
+            username: check.normalized,
+            createdAt: serverTimestamp(),
+          });
+        }
+        const confirmed = Boolean(params.preferredUsername);
+        if (!profileSnap.exists()) {
+          tx.set(profileRef, {
+            uid: params.uid,
+            displayName: params.displayName.trim().slice(0, 40) || 'Member',
+            username: check.normalized,
+            bio: '',
+            avatarUrl: (params.avatarUrl || '').slice(0, 1000),
+            role: params.role === 'admin' ? 'admin' : 'user',
+            usernameConfirmed: confirmed,
+            ...(confirmed ? { usernameChangedAt: serverTimestamp() } : {}),
+            isPrivate: false,
+            followersCount: 0,
+            followingCount: 0,
+            reelsCount: 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.update(profileRef, {
+            username: check.normalized,
+            usernameConfirmed: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+      const updated = await fetchMemberProfile(params.uid);
+      if (updated) return updated;
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  return (
+    existing || {
+      uid: params.uid,
+      displayName: params.displayName || 'Member',
+      username: `member_${params.uid.slice(0, 5).toLowerCase()}`,
+      bio: '',
+      avatarUrl: params.avatarUrl || '',
+      followersCount: 0,
+      followingCount: 0,
+      reelsCount: 0,
+      usernameConfirmed: false,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    }
+  );
+}
+
+export async function resolveProfileByHandleClient(rawHandle: string): Promise<{
+  profile: MemberProfile | null;
+  redirectedFrom?: string;
+}> {
+  const clean = normalizeUsername(rawHandle);
+  if (!clean) return { profile: null };
+  try {
+    const claimSnap = await getDoc(doc(db, 'usernames', clean));
+    if (claimSnap.exists()) {
+      const uid = String((claimSnap.data() as { uid?: unknown })?.uid || '');
+      if (uid) {
+        const profile = await fetchMemberProfile(uid);
+        return { profile };
+      }
+    }
+
+    const histSnap = await getDoc(doc(db, 'username_history', clean));
+    if (histSnap.exists()) {
+      const h = histSnap.data() as { newUsername?: unknown; uid?: unknown; expiresAt?: unknown };
+      const expiresAtMs = h.expiresAt ? toMs(h.expiresAt) : 0;
+      if (!expiresAtMs || expiresAtMs > Date.now()) {
+        const targetUid = typeof h.uid === 'string' ? h.uid : '';
+        if (targetUid) {
+          const profile = await fetchMemberProfile(targetUid);
+          if (profile) {
+            return { profile, redirectedFrom: clean };
+          }
+        }
+      }
+    }
+
+    // Fallback scan by lowercase username field on profiles
+    const q = query(collection(db, 'profiles'), where('username', '==', clean), limit(1));
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      const d = snap.docs[0];
+      return { profile: mapMemberProfile(d.id, d.data() as Record<string, unknown>) };
+    }
+    return { profile: null };
+  } catch {
+    return { profile: null };
+  }
+}
+
+export async function searchMembersExactFirst(
+  queryText: string,
+  maxResults = 25
+): Promise<MemberProfile[]> {
+  const raw = queryText.trim();
+  const handle = normalizeUsername(raw);
+  const profiles = await listMemberProfiles(100);
+  if (!raw) return profiles.slice(0, maxResults);
+
+  const lower = raw.toLowerCase();
+  let exactMatch: MemberProfile | null = null;
+  if (handle.length >= 3) {
+    const resolved = await resolveProfileByHandleClient(handle);
+    exactMatch = resolved.profile;
+  }
+
+  const scored = new Map<string, { profile: MemberProfile; score: number }>();
+  if (exactMatch) {
+    scored.set(exactMatch.uid, { profile: exactMatch, score: 100 });
+  }
+  for (const p of profiles) {
+    const u = normalizeUsername(p.username);
+    const n = p.displayName.toLowerCase();
+    let score = 0;
+    if (u === handle) score = 100;
+    else if (u.startsWith(handle) && handle.length > 0) score = 80;
+    else if (n === lower) score = 70;
+    else if (n.startsWith(lower)) score = 60;
+    else if (u.includes(handle) && handle.length > 0) score = 40;
+    else if (n.includes(lower)) score = 30;
+    if (score > 0) {
+      const prev = scored.get(p.uid);
+      if (!prev || score > prev.score) {
+        scored.set(p.uid, { profile: p, score });
+      }
+    }
+  }
+
+  return Array.from(scored.values())
+    .sort((a, b) => b.score - a.score || b.profile.followersCount - a.profile.followersCount)
+    .map((entry) => entry.profile)
+    .slice(0, maxResults);
+}
+
+export async function createMentionNotifications(params: {
+  text: string;
+  actorUid: string;
+  actorName: string;
+  actorAvatarUrl?: string;
+  targetId?: string;
+  contextLabel?: string;
+}): Promise<void> {
+  const handles = extractMentionUsernames(params.text);
+  if (handles.length === 0 || !params.actorUid) return;
+
+  await Promise.all(
+    handles.map(async (handle) => {
+      try {
+        const claimSnap = await getDoc(doc(db, 'usernames', handle));
+        if (!claimSnap.exists()) return;
+        const recipientUid = String((claimSnap.data() as { uid?: unknown })?.uid || '');
+        if (!recipientUid || recipientUid === params.actorUid) return;
+
+        const notifId = makeId('notif');
+        const prefix = params.contextLabel ? `${params.contextLabel}: ` : 'mentioned you: ';
+        await setDoc(doc(db, 'users', recipientUid, 'notifications', notifId), {
+          notificationId: notifId,
+          recipientUid,
+          actorUid: params.actorUid,
+          actorName: params.actorName.slice(0, 40) || 'Member',
+          actorAvatarUrl: (params.actorAvatarUrl || '').slice(0, 1000),
+          type: 'mention' as NotificationType,
+          ...(params.targetId ? { targetId: params.targetId.slice(0, 256) } : {}),
+          previewText: `${prefix}"${params.text.trim().slice(0, 100)}"`.slice(0, 180),
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-blocking mention notification
+      }
+    })
+  );
 }
 
 export async function uploadAvatarToStorage(
@@ -841,29 +1302,46 @@ export function savedReelToReelPost(saved: SavedReelItem): ReelPost {
 
 export function subscribeReelComments(
   reelId: string,
-  onChange: (comments: ReelComment[]) => void
+  onChange: (comments: ReelComment[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
   const path = `reels/${reelId}/comments`;
-  const q = query(collection(db, 'reels', reelId, 'comments'), orderBy('createdAt', 'asc'), limit(100));
+  const q = query(collection(db, 'reels', reelId, 'comments'), orderBy('createdAt', 'asc'), limit(200));
   return onSnapshot(
     q,
     (snap) => {
       const items: ReelComment[] = snap.docs.map((d) => {
         const data = d.data() as Record<string, unknown>;
+        const deleted = data.deleted === true;
         return {
           commentId: typeof data.commentId === 'string' ? data.commentId : d.id,
           reelId: typeof data.reelId === 'string' ? data.reelId : reelId,
           authorUid: String(data.authorUid || ''),
           authorName: String(data.authorName || 'Member'),
+          authorUsername:
+            typeof data.authorUsername === 'string' && data.authorUsername.trim()
+              ? data.authorUsername.trim().slice(0, 30)
+              : undefined,
           authorAvatarUrl: typeof data.authorAvatarUrl === 'string' ? data.authorAvatarUrl : '',
-          text: String(data.text || ''),
+          parentId: typeof data.parentId === 'string' && data.parentId ? data.parentId : undefined,
+          text: deleted ? '[Comment deleted]' : String(data.text || ''),
+          deleted,
+          deletedAtMs: data.deletedAt ? toMs(data.deletedAt) : undefined,
           createdAtMs: toMs(data.createdAt),
         };
       });
+      const currentUid = auth.currentUser?.uid || '';
+      const fromOtherUsers = currentUid
+        ? items.filter((c) => c.authorUid !== currentUid).length
+        : items.length;
+      console.info(
+        `[ReelComments listener] path=${path} total=${items.length} fromOtherUsers=${fromOtherUsers}`
+      );
       onChange(items);
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
+      console.error(`[ReelComments listener] Error on ${path}:`, err);
+      onError?.(err);
     }
   );
 }
@@ -872,18 +1350,21 @@ export async function addReelComment(params: {
   reel: ReelPost;
   actorUid: string;
   actorName: string;
+  actorUsername?: string;
   actorAvatarUrl: string;
   text: string;
-}): Promise<void> {
-  const { reel, actorUid, actorName, actorAvatarUrl, text } = params;
+  parentId?: string;
+}): Promise<string | void> {
+  const { reel, actorUid, actorName, actorUsername, actorAvatarUrl, text, parentId } = params;
   const cleanText = text.trim().slice(0, 400);
   if (!cleanText) return;
 
   const commentId = makeId('cmt');
   const path = `reels/${reel.reelId}/comments/${commentId}`;
+  const isCatalogReel = Boolean(reel.isCatalogReel || reel.reelId.startsWith('promo_'));
   try {
     const batch = writeBatch(db);
-    batch.set(doc(db, 'reels', reel.reelId, 'comments', commentId), {
+    const commentPayload: Record<string, unknown> = {
       commentId,
       reelId: reel.reelId,
       authorUid: actorUid,
@@ -891,13 +1372,23 @@ export async function addReelComment(params: {
       authorAvatarUrl: actorAvatarUrl.slice(0, 1000),
       text: cleanText,
       createdAt: serverTimestamp(),
-    });
-    batch.update(doc(db, 'reels', reel.reelId), {
-      commentsCount: increment(1),
-      updatedAt: serverTimestamp(),
-    });
+    };
+    if (actorUsername && actorUsername.trim().length >= 3) {
+      commentPayload.authorUsername = actorUsername.trim().slice(0, 30);
+    }
+    if (parentId && parentId.trim()) {
+      commentPayload.parentId = parentId.trim().slice(0, 128);
+    }
+    batch.set(doc(db, 'reels', reel.reelId, 'comments', commentId), commentPayload);
 
-    if (reel.authorUid !== actorUid) {
+    if (!isCatalogReel) {
+      batch.update(doc(db, 'reels', reel.reelId), {
+        commentsCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (!isCatalogReel && reel.authorUid !== actorUid) {
       const notifId = makeId('notif');
       batch.set(doc(db, 'users', reel.authorUid, 'notifications', notifId), {
         notificationId: notifId,
@@ -914,24 +1405,37 @@ export async function addReelComment(params: {
     }
 
     await batch.commit();
+
+    void createMentionNotifications({
+      text: cleanText,
+      actorUid,
+      actorName,
+      actorAvatarUrl,
+      targetId: reel.reelId,
+      contextLabel: 'mentioned you in a reel comment',
+    });
+
+    return commentId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
 }
 
-export async function deleteReelComment(reelId: string, commentId: string): Promise<void> {
+export async function softDeleteReelComment(reelId: string, commentId: string): Promise<void> {
   const path = `reels/${reelId}/comments/${commentId}`;
   try {
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'reels', reelId, 'comments', commentId));
-    batch.update(doc(db, 'reels', reelId), {
-      commentsCount: increment(-1),
-      updatedAt: serverTimestamp(),
+    await updateDoc(doc(db, 'reels', reelId, 'comments', commentId), {
+      deleted: true,
+      deletedAt: serverTimestamp(),
+      text: '[Comment deleted]',
     });
-    await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
+}
+
+export async function deleteReelComment(reelId: string, commentId: string): Promise<void> {
+  return softDeleteReelComment(reelId, commentId);
 }
 
 export async function incrementReelViewCount(reelId: string): Promise<void> {
@@ -1072,12 +1576,15 @@ export function subscribeMyChats(
 export function subscribeChatMessages(
   chatId: string,
   myUid: string,
-  onChange: (messages: PrivateChatMessage[]) => void
+  onChange: (messages: PrivateChatMessage[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
   const path = `chats/${chatId}/messages`;
+  // Query strictly by chat subcollection ordered by createdAt (NO sender/participant UID filter!)
   const q = query(
     collection(db, 'chats', chatId, 'messages'),
-    where('participants', 'array-contains', myUid)
+    orderBy('createdAt', 'asc'),
+    limit(200)
   );
   return onSnapshot(
     q,
@@ -1085,10 +1592,15 @@ export function subscribeChatMessages(
       const list = snap.docs
         .map((d) => mapChatMessage(d.id, d.data() as Record<string, unknown>))
         .sort((a, b) => a.createdAtMs - b.createdAtMs);
+      const fromOtherUsers = list.filter((m) => m.senderUid !== myUid).length;
+      console.info(
+        `[PrivateChat listener] path=${path} totalDocs=${list.length} fromOtherUsers=${fromOtherUsers}`
+      );
       onChange(list);
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
+      console.error(`[PrivateChat listener] Error on ${path}:`, err);
+      onError?.(err);
     }
   );
 }
@@ -1112,7 +1624,7 @@ export async function markChatAsRead(chatId: string, myUid: string): Promise<voi
 }
 
 export async function sendPrivateMessage(params: {
-  sender: { uid: string; displayName: string; avatarUrl?: string };
+  sender: { uid: string; displayName: string; username?: string; avatarUrl?: string };
   recipient: { uid: string; displayName: string; avatarUrl?: string };
   text: string;
   messageType?: 'text' | 'reel' | 'movie';
@@ -1198,6 +1710,9 @@ export async function sendPrivateMessage(params: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (sender.username && sender.username.trim().length >= 3) {
+      msgPayload.senderUsername = sender.username.trim().slice(0, 30);
+    }
     if (sharedReel) msgPayload.sharedReel = sharedReel;
     if (sharedMovie) msgPayload.sharedMovie = sharedMovie;
 
@@ -1220,9 +1735,38 @@ export async function sendPrivateMessage(params: {
     }
 
     await batch.commit();
+
+    if (messageType === 'text' && cleanText) {
+      void createMentionNotifications({
+        text: cleanText,
+        actorUid: sender.uid,
+        actorName: sender.displayName,
+        actorAvatarUrl: sender.avatarUrl,
+        targetId: chatId,
+        contextLabel: 'mentioned you in chat',
+      });
+    }
+
     return chatId;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `chats/${chatId}/messages/${messageId}`);
+  }
+}
+
+export async function softDeletePrivateChatMessage(
+  chatId: string,
+  messageId: string
+): Promise<void> {
+  const path = `chats/${chatId}/messages/${messageId}`;
+  try {
+    await updateDoc(doc(db, 'chats', chatId, 'messages', messageId), {
+      deleted: true,
+      deletedAt: serverTimestamp(),
+      text: '[Message deleted]',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -1292,7 +1836,11 @@ export function subscribeNotifications(
             data.type === 'follow' ||
             data.type === 'like' ||
             data.type === 'comment' ||
-            data.type === 'message'
+            data.type === 'message' ||
+            data.type === 'mention' ||
+            data.type === 'submission_new' ||
+            data.type === 'submission_approved' ||
+            data.type === 'submission_rejected'
               ? data.type
               : 'follow',
           targetId: typeof data.targetId === 'string' ? data.targetId : undefined,

@@ -10,14 +10,17 @@ import {
   Phone,
   PhoneMissed,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Settings,
   Smile,
   Sparkles,
+  Trash2,
   Users,
   Video,
   X,
+  AlertTriangle,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useCall } from '../../contexts/CallContext';
@@ -31,6 +34,8 @@ import {
   sendConversationMessage,
   sendGroupMessage,
   setConversationTyping,
+  softDeleteConversationMessage,
+  softDeleteGroupMessage,
   subscribeConversationMessages,
   subscribeGroupMessages,
   subscribeMyGroupConversations,
@@ -53,6 +58,8 @@ import type {
 import { formatTime } from '../../utils/format';
 import { uploadVoiceNoteBlob } from '../../utils/voiceNoteAudio';
 import { MediaPermissionModal } from '../calls/MediaPermissionModal';
+import { MentionInput } from '../social/MentionInput';
+import { MentionText } from '../social/MentionText';
 import { UserAvatar } from '../UserAvatar';
 import { FriendsPanel } from './FriendsPanel';
 import { MessagesSettingsModal } from './MessagesSettingsModal';
@@ -132,7 +139,7 @@ export function MessagesShell({
   onRequireAuth,
   onNotify,
 }: MessagesShellProps) {
-  const { user, profile, getIdToken } = useAuth();
+  const { user, profile, isAdmin, getIdToken } = useAuth();
   const { startOneToOneCall, startGroupCall } = useCall();
 
   const [tab, setTab] = useState<'inbox' | 'friends'>(initialTab);
@@ -165,11 +172,15 @@ export function MessagesShell({
   const [groupMessages, setGroupMessages] = useState<GroupMessage[]>([]);
   const [optimisticGroupMsgs, setOptimisticGroupMsgs] = useState<GroupMessage[]>([]);
   const [loadingGroupMessages, setLoadingGroupMessages] = useState(false);
+  const [groupMessagesError, setGroupMessagesError] = useState<string | null>(null);
+  const [groupRetryTick, setGroupRetryTick] = useState(0);
 
   // Active 1:1 conversation messages + optimistic queue
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [optimisticMsgs, setOptimisticMsgs] = useState<ConversationMessage[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+  const [messagesRetryTick, setMessagesRetryTick] = useState(0);
   const [composerText, setComposerText] = useState('');
   const [sending, setSending] = useState(false);
   const [voiceRecordingActive, setVoiceRecordingActive] = useState(false);
@@ -192,6 +203,7 @@ export function MessagesShell({
     () => ({
       uid: user?.uid || '',
       displayName: profile?.displayName || user?.displayName || 'Member',
+      username: profile?.username || undefined,
       avatarUrl: profile?.avatarUrl || user?.photoURL || '',
     }),
     [user, profile]
@@ -324,27 +336,38 @@ export function MessagesShell({
       setGroupMessages([]);
       setOptimisticGroupMsgs([]);
       setLoadingGroupMessages(false);
+      setGroupMessagesError(null);
       return;
     }
     setLoadingGroupMessages(true);
-    const unsub = subscribeGroupMessages(selectedGroupId, user.uid, (list) => {
-      setGroupMessages(list);
-      setLoadingGroupMessages(false);
-      setOptimisticGroupMsgs((prev) =>
-        prev.filter(
-          (opt) =>
-            !list.some(
-              (real) =>
-                real.senderId === opt.senderId &&
-                ((real.mediaUrl && real.mediaUrl === opt.mediaUrl) ||
-                  (real.content === opt.content &&
-                    Math.abs(real.timestampMs - opt.timestampMs) < 15_000))
-            )
-        )
-      );
-    });
+    setGroupMessagesError(null);
+    const unsub = subscribeGroupMessages(
+      selectedGroupId,
+      user.uid,
+      (list) => {
+        setGroupMessages(list);
+        setLoadingGroupMessages(false);
+        setGroupMessagesError(null);
+        setOptimisticGroupMsgs((prev) =>
+          prev.filter(
+            (opt) =>
+              !list.some(
+                (real) =>
+                  real.senderId === opt.senderId &&
+                  ((real.mediaUrl && real.mediaUrl === opt.mediaUrl) ||
+                    (real.content === opt.content &&
+                      Math.abs(real.timestampMs - opt.timestampMs) < 15_000))
+              )
+          )
+        );
+      },
+      () => {
+        setLoadingGroupMessages(false);
+        setGroupMessagesError('Connection lost, retrying');
+      }
+    );
     return () => unsub();
-  }, [user, selectedGroupId]);
+  }, [user, selectedGroupId, groupRetryTick]);
 
   useEffect(() => {
     if (!user || !selectedGroup) return;
@@ -362,28 +385,39 @@ export function MessagesShell({
       setMessages([]);
       setOptimisticMsgs([]);
       setLoadingMessages(false);
+      setMessagesError(null);
       return;
     }
     setLoadingMessages(true);
-    const unsub = subscribeConversationMessages(activeConversationId, user.uid, (list) => {
-      setMessages(list);
-      setLoadingMessages(false);
-      // Remove optimistic messages that match confirmed content or uploaded mediaUrl
-      setOptimisticMsgs((prev) =>
-        prev.filter(
-          (opt) =>
-            !list.some(
-              (real) =>
-                real.senderId === opt.senderId &&
-                ((real.mediaUrl && real.mediaUrl === opt.mediaUrl) ||
-                  (real.content === opt.content &&
-                    Math.abs(real.timestampMs - opt.timestampMs) < 15_000))
-            )
-        )
-      );
-    });
+    setMessagesError(null);
+    const unsub = subscribeConversationMessages(
+      activeConversationId,
+      user.uid,
+      (list) => {
+        setMessages(list);
+        setLoadingMessages(false);
+        setMessagesError(null);
+        // Remove optimistic messages that match confirmed content or uploaded mediaUrl
+        setOptimisticMsgs((prev) =>
+          prev.filter(
+            (opt) =>
+              !list.some(
+                (real) =>
+                  real.senderId === opt.senderId &&
+                  ((real.mediaUrl && real.mediaUrl === opt.mediaUrl) ||
+                    (real.content === opt.content &&
+                      Math.abs(real.timestampMs - opt.timestampMs) < 15_000))
+              )
+          )
+        );
+      },
+      () => {
+        setLoadingMessages(false);
+        setMessagesError('Connection lost, retrying');
+      }
+    );
     return () => unsub();
-  }, [user, activeConversationId, partnerIsAcceptedFriend]);
+  }, [user, activeConversationId, partnerIsAcceptedFriend, messagesRetryTick]);
 
   // Mark seen whenever active conversation receives unseen messages
   useEffect(() => {
@@ -1022,7 +1056,7 @@ export function MessagesShell({
             onClick={() => setReactionTargetId(null)}
             className="flex-1 overflow-y-auto px-3 py-3 space-y-2 bg-[#09090B]"
           >
-            {!partnerIsAcceptedFriend ? (
+              {!partnerIsAcceptedFriend ? (
               <div className="py-16 text-center space-y-3 px-4">
                 <Users className="mx-auto h-8 w-8 text-[#0084FF]" />
                 <p className="text-sm font-bold text-[#FAFAFA]">Friends-Only Messaging</p>
@@ -1035,9 +1069,24 @@ export function MessagesShell({
                     onSelectPartner(null);
                     setTab('friends');
                   }}
-                  className="min-h-[44px] rounded-xl bg-[#0084FF] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                  className="min-h-[48px] rounded-xl bg-[#0084FF] px-4 py-2 text-xs font-bold text-white cursor-pointer"
                 >
                   Open Friends
+                </button>
+              </div>
+            ) : messagesError ? (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
+                <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                  <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                  <span className="truncate">{messagesError}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMessagesRetryTick((t) => t + 1)}
+                  className="min-h-[48px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-[#09090B] text-xs font-semibold text-amber-300 hover:bg-amber-950/60 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Retry</span>
                 </button>
               </div>
             ) : loadingMessages ? (
@@ -1284,15 +1333,19 @@ export function MessagesShell({
                           )}
 
                           {/* Text */}
-                          {msg.content && msg.type !== 'call_log' && msg.type !== 'voice_note' && (
-                            <p className={bigEmoji ? 'text-4xl' : 'text-[13.5px] leading-snug break-words whitespace-pre-wrap'}>
-                              {msg.content}
+                          {msg.deleted ? (
+                            <p className={`italic text-xs ${isMine ? 'text-white/75' : 'text-[#52525B]'}`}>
+                              [Message deleted]
                             </p>
-                          )}
+                          ) : msg.content && msg.type !== 'call_log' && msg.type !== 'voice_note' ? (
+                            <p className={bigEmoji ? 'text-4xl' : 'text-[13.5px] leading-snug break-words whitespace-pre-wrap'}>
+                              <MentionText text={msg.content} />
+                            </p>
+                          ) : null}
                         </div>
 
                         {/* Reactions Pill */}
-                        {reactionValues.length > 0 && (
+                        {reactionValues.length > 0 && !msg.deleted && (
                           <div
                             className={`-mt-2 z-10 inline-flex items-center gap-0.5 rounded-full border border-[#27272A] bg-[#18181B] px-1.5 py-0.5 text-xs shadow ${
                               isMine ? 'self-end mr-1' : 'self-start ml-1'
@@ -1305,27 +1358,48 @@ export function MessagesShell({
                         )}
                       </div>
 
-                      {/* Desktop quick-react hover button */}
-                      {!msg.optimistic && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setReactionTargetId((prev) => (prev === msg.id ? null : msg.id));
-                          }}
-                          aria-label="React to message"
-                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 h-7 w-7 inline-flex items-center justify-center rounded-full text-[#71717A] hover:bg-[#18181B] hover:text-[#FAFAFA] transition-opacity cursor-pointer"
-                        >
-                          <Smile className="h-3.5 w-3.5" />
-                        </button>
+                      {/* Desktop quick-react & delete hover actions */}
+                      {!msg.optimistic && !msg.deleted && (
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setReactionTargetId((prev) => (prev === msg.id ? null : msg.id));
+                            }}
+                            aria-label="React to message"
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 h-7 w-7 inline-flex items-center justify-center rounded-full text-[#71717A] hover:bg-[#18181B] hover:text-[#FAFAFA] transition-opacity cursor-pointer"
+                          >
+                            <Smile className="h-3.5 w-3.5" />
+                          </button>
+                          {(isMine || isAdmin) && activeConversationId && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void softDeleteConversationMessage(activeConversationId, msg.id).catch(() =>
+                                  onNotify('Could not delete message.')
+                                );
+                              }}
+                              aria-label="Delete message"
+                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 h-7 w-7 inline-flex items-center justify-center rounded-full text-[#71717A] hover:bg-[#18181B] hover:text-red-400 transition-opacity cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
 
-                    {isMine && latestSeenSentId === msg.id && (
+                    {isMine && msg.optimistic ? (
+                      <p className="text-right text-[10px] font-medium text-[#A1A1AA] pr-1">
+                        Sending...
+                      </p>
+                    ) : isMine && latestSeenSentId === msg.id ? (
                       <p className="text-right text-[10px] font-medium text-[#A1A1AA] pr-1">
                         Seen
                       </p>
-                    )}
+                    ) : null}
                   </div>
                 );
               })
@@ -1437,13 +1511,14 @@ export function MessagesShell({
                   </button>
 
                   <div className="relative flex-1 flex items-center">
-                    <input
-                      type="text"
+                    <MentionInput
                       maxLength={2000}
                       value={composerText}
-                      onChange={(e) => handleTypingChange(e.target.value)}
+                      onChange={handleTypingChange}
                       placeholder="Message"
-                      className="w-full min-h-[42px] rounded-full border border-[#27272A] bg-[#18181B] pl-4 pr-10 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+                      ariaLabel="Message"
+                      placement="top"
+                      className="w-full min-h-[48px] rounded-full border border-[#27272A] bg-[#18181B] pl-4 pr-10 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
                     />
                     <button
                       type="button"
@@ -1546,7 +1621,22 @@ export function MessagesShell({
             onClick={() => setReactionTargetId(null)}
             className="flex-1 overflow-y-auto px-3 py-3 space-y-2 bg-[#09090B]"
           >
-            {loadingGroupMessages ? (
+            {groupMessagesError ? (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
+                <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                  <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                  <span className="truncate">{groupMessagesError}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setGroupRetryTick((t) => t + 1)}
+                  className="min-h-[48px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-[#09090B] text-xs font-semibold text-amber-300 hover:bg-amber-950/60 cursor-pointer shrink-0"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Retry</span>
+                </button>
+              </div>
+            ) : loadingGroupMessages ? (
               <div className="space-y-3 py-4 animate-pulse">
                 <div className="h-10 w-2/3 rounded-2xl bg-[#18181B]" />
                 <div className="ml-auto h-10 w-1/2 rounded-2xl bg-[#0084FF]/25" />
@@ -1589,10 +1679,11 @@ export function MessagesShell({
 
                       <div
                         className={`relative max-w-[78%] ${isMine ? 'items-end' : 'items-start'} flex flex-col`}
-                        onTouchStart={() => handleLongPressStart(msg.id)}
+                        onTouchStart={() => !msg.optimistic && handleLongPressStart(msg.id)}
                         onTouchEnd={handleLongPressCancel}
                         onTouchMove={handleLongPressCancel}
                         onContextMenu={(e) => {
+                          if (msg.optimistic) return;
                           e.preventDefault();
                           setReactionTargetId(msg.id);
                         }}
@@ -1600,6 +1691,9 @@ export function MessagesShell({
                         {!isMine && (
                           <span className="text-[10px] font-semibold text-[#71717A] mb-0.5 ml-1">
                             {msg.senderName}
+                            {msg.senderUsername ? (
+                              <span className="ml-1 font-mono text-[#E5A93B]">@{msg.senderUsername}</span>
+                            ) : null}
                           </span>
                         )}
 
@@ -1730,14 +1824,18 @@ export function MessagesShell({
                             </button>
                           )}
 
-                          {msg.content && msg.type !== 'call_log' && msg.type !== 'voice_note' && (
-                            <p className={bigEmoji ? 'text-4xl' : 'text-[13.5px] leading-snug break-words whitespace-pre-wrap'}>
-                              {msg.content}
+                          {msg.deleted ? (
+                            <p className={`italic text-xs ${isMine ? 'text-white/75' : 'text-[#52525B]'}`}>
+                              [Message deleted]
                             </p>
-                          )}
+                          ) : msg.content && msg.type !== 'call_log' && msg.type !== 'voice_note' ? (
+                            <p className={bigEmoji ? 'text-4xl' : 'text-[13.5px] leading-snug break-words whitespace-pre-wrap'}>
+                              <MentionText text={msg.content} />
+                            </p>
+                          ) : null}
                         </div>
 
-                        {reactionValues.length > 0 && (
+                        {reactionValues.length > 0 && !msg.deleted && (
                           <div
                             className={`-mt-2 z-10 inline-flex items-center gap-0.5 rounded-full border border-[#27272A] bg-[#18181B] px-1.5 py-0.5 text-xs shadow ${
                               isMine ? 'self-end mr-1' : 'self-start ml-1'
@@ -1749,7 +1847,29 @@ export function MessagesShell({
                           </div>
                         )}
                       </div>
+
+                      {!msg.optimistic && !msg.deleted && (isMine || isAdmin) && selectedGroup && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void softDeleteGroupMessage(selectedGroup.id, msg.id).catch(() =>
+                              onNotify('Could not delete message.')
+                            );
+                          }}
+                          aria-label="Delete group message"
+                          className="opacity-0 group-hover:opacity-100 focus:opacity-100 h-7 w-7 inline-flex items-center justify-center rounded-full text-[#71717A] hover:bg-[#18181B] hover:text-red-400 transition-opacity cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
+
+                    {isMine && msg.optimistic && (
+                      <p className="text-right text-[10px] font-medium text-[#A1A1AA] pr-1">
+                        Sending...
+                      </p>
+                    )}
                   </div>
                 );
               })
@@ -1836,13 +1956,14 @@ export function MessagesShell({
                 </button>
 
                 <div className="relative flex-1 flex items-center">
-                  <input
-                    type="text"
+                  <MentionInput
                     maxLength={2000}
                     value={composerText}
-                    onChange={(e) => setComposerText(e.target.value)}
+                    onChange={setComposerText}
                     placeholder={`Message ${selectedGroup.name}`}
-                    className="w-full min-h-[42px] rounded-full border border-[#27272A] bg-[#18181B] pl-4 pr-10 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+                    ariaLabel={`Message ${selectedGroup.name}`}
+                    placement="top"
+                    className="w-full min-h-[48px] rounded-full border border-[#27272A] bg-[#18181B] pl-4 pr-10 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
                   />
                   <button
                     type="button"

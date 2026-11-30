@@ -18,6 +18,7 @@ import {
   Eye,
   Flag,
   Gift,
+  Globe,
   Heart,
   HelpCircle,
   Landmark,
@@ -42,8 +43,15 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { LANGUAGES, useLanguage, type AppLanguage } from '../../contexts/LanguageContext';
 import { updateShowActiveSetting } from '../../services/messengerService';
 import { getPublicShareOrigin } from '../../utils/appUpdater';
+import {
+  FLOATING_BUBBLES_EVENT,
+  FLOATING_BUBBLES_STORAGE_KEY,
+  loadFloatingBubblesConfig,
+  setFloatingBubblesEnabled,
+} from '../../utils/floatingBubbles';
 import { TELEGRAM_CHANNEL_URL, WHATSAPP_CHANNEL_URL } from '../../types/cinema';
 import { UserAvatar } from '../UserAvatar';
 import { GeminiSparkleIcon } from './GeminiAIChatView';
@@ -102,6 +110,7 @@ interface MenuViewProps {
   onOpenGeminiAI: () => void;
   onOpenNotifications: () => void;
   onOpenAppSettings: () => void;
+  onSelectLanguage?: (lang: AppLanguage) => void;
   onOpenAdminApprovals?: () => void;
   onOpenMySubmissions?: () => void;
   onLogOutToLogin: () => void;
@@ -293,12 +302,14 @@ export function MenuView({
   onOpenGeminiAI,
   onOpenNotifications,
   onOpenAppSettings,
+  onSelectLanguage,
   onOpenAdminApprovals,
   onOpenMySubmissions,
   onLogOutToLogin,
   onNotify,
 }: MenuViewProps) {
   const { user, profile, isAdmin: authIsAdmin, logOut } = useAuth();
+  const { language, setLanguage, t } = useLanguage();
   const effectiveIsAdmin = Boolean(isAdminProp ?? authIsAdmin);
 
   const [searchOpen, setSearchOpen] = useState(false);
@@ -312,6 +323,10 @@ export function MenuView({
   const [savedAccounts, setSavedAccounts] = useState<SavedAccountItem[]>(() => loadSavedAccounts());
 
   const [settingsExpanded, setSettingsExpanded] = useState(false);
+  const [languageExpanded, setLanguageExpanded] = useState(false);
+  const [floatingBubblesOn, setFloatingBubblesOn] = useState<boolean>(
+    () => loadFloatingBubblesConfig().enabled
+  );
   const [helpExpanded, setHelpExpanded] = useState(false);
   const [updatingActive, setUpdatingActive] = useState(false);
 
@@ -366,6 +381,19 @@ export function MenuView({
       return next;
     });
   }, [user, profile?.displayName, profile?.avatarUrl]);
+
+  useEffect(() => {
+    const syncBubbles = () => setFloatingBubblesOn(loadFloatingBubblesConfig().enabled);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === FLOATING_BUBBLES_STORAGE_KEY) syncBubbles();
+    };
+    window.addEventListener(FLOATING_BUBBLES_EVENT, syncBubbles);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(FLOATING_BUBBLES_EVENT, syncBubbles);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   const orderedShortcuts = useMemo(() => {
     let base = [...SHORTCUT_DEFS];
@@ -597,7 +625,7 @@ export function MenuView({
             </h1>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={cycleSortMode}
@@ -609,7 +637,7 @@ export function MenuView({
                     ? 'Switch to Reorder mode'
                     : 'Reset default order'
               }
-              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full shadow-xs active:scale-95 transition-all cursor-pointer ${
+              className={`min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full shadow-xs active:scale-95 transition-all cursor-pointer ${
                 sortMode !== 'default'
                   ? 'bg-[#1877F2] text-white'
                   : 'bg-[#E4E6EB] text-[#050505] hover:bg-[#D8DADF]'
@@ -626,7 +654,7 @@ export function MenuView({
                 });
               }}
               aria-label="Search menu shortcuts"
-              className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full shadow-xs active:scale-95 transition-all cursor-pointer ${
+              className={`min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full shadow-xs active:scale-95 transition-all cursor-pointer ${
                 searchOpen
                   ? 'bg-[#1877F2] text-white'
                   : 'bg-[#E4E6EB] text-[#050505] hover:bg-[#D8DADF]'
@@ -985,7 +1013,7 @@ export function MenuView({
               }`}
             >
               <div className="overflow-hidden">
-                <div className="border-t border-black/5 px-3 pb-3 pt-2 space-y-1.5">
+                <div className="border-t border-black/5 px-3 pb-3 pt-2.5 space-y-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -995,7 +1023,7 @@ export function MenuView({
                       }
                       onOpenProfile();
                     }}
-                    className="w-full min-h-[44px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
                   >
                     <UserCog className="h-4 w-4 text-[#65676B]" />
                     <span>Account settings</span>
@@ -1004,10 +1032,86 @@ export function MenuView({
                   <button
                     type="button"
                     onClick={onOpenAppSettings}
-                    className="w-full min-h-[44px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
                   >
                     <Lock className="h-4 w-4 text-[#65676B]" />
                     <span>Privacy</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onOpenAppSettings}
+                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <Settings className="h-4 w-4 text-[#65676B]" />
+                    <span>{t('settingsTitle')}</span>
+                  </button>
+
+                  {/* Language Selector */}
+                  <div className="rounded-xl bg-[#F7F8FA] overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setLanguageExpanded((prev) => !prev)}
+                      aria-expanded={languageExpanded}
+                      className="w-full min-h-[48px] flex items-center justify-between gap-3 px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] transition-all cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-3">
+                        <Globe className="h-4 w-4 text-[#65676B]" />
+                        <span>{t('languageLabel')}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-2 font-mono text-xs font-bold text-[#1877F2]">
+                        <span>
+                          {(LANGUAGES.find((l) => l.code === language) || LANGUAGES[0]).shortLabel}
+                        </span>
+                        <ChevronDown
+                          className={`h-4 w-4 text-[#65676B] transition-transform ${
+                            languageExpanded ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </span>
+                    </button>
+
+                    {languageExpanded && (
+                      <div className="border-t border-black/5 p-2 flex flex-wrap gap-2">
+                        {LANGUAGES.map((lang) => {
+                          const selected = lang.code === language;
+                          return (
+                            <button
+                              key={lang.code}
+                              type="button"
+                              onClick={() => {
+                                if (onSelectLanguage) {
+                                  onSelectLanguage(lang.code);
+                                } else {
+                                  setLanguage(lang.code);
+                                }
+                                onNotify(`Language set to ${lang.nativeName}`);
+                              }}
+                              className={`min-h-[48px] inline-flex items-center gap-2 rounded-xl px-3.5 text-xs font-semibold transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-[#1877F2] text-white'
+                                  : 'bg-white text-[#050505] border border-black/10 hover:bg-[#F0F2F5]'
+                              }`}
+                            >
+                              <span>{lang.nativeName}</span>
+                              <span className="font-mono text-[11px] opacity-80">
+                                {lang.shortLabel}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Share Temple Cinema */}
+                  <button
+                    type="button"
+                    onClick={() => setInviteOpen(true)}
+                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <Share2 className="h-4 w-4 text-[#65676B]" />
+                    <span>Share Temple Cinema</span>
                   </button>
 
                   <button
@@ -1019,7 +1123,7 @@ export function MenuView({
                       }
                       onOpenNotifications();
                     }}
-                    className="w-full min-h-[44px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className="w-full min-h-[48px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
                   >
                     <span className="inline-flex items-center gap-3">
                       <Bell className="h-4 w-4 text-[#65676B]" />
@@ -1032,7 +1136,7 @@ export function MenuView({
                     )}
                   </button>
 
-                  <div className="w-full min-h-[44px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 bg-[#F7F8FA]">
+                  <div className="w-full min-h-[48px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 bg-[#F7F8FA]">
                     <span className="inline-flex items-center gap-3 text-xs font-semibold text-[#050505]">
                       <Eye className="h-4 w-4 text-emerald-600" />
                       <span>Show when I&apos;m active</span>
@@ -1043,15 +1147,51 @@ export function MenuView({
                       aria-checked={showActive}
                       disabled={updatingActive}
                       onClick={() => void handleToggleActiveStatus()}
-                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                        showActive ? 'bg-[#1877F2]' : 'bg-[#CCD0D5]'
-                      }`}
+                      className="min-h-[48px] min-w-[48px] inline-flex items-center justify-end cursor-pointer"
                     >
                       <span
-                        className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
-                          showActive ? 'translate-x-5.5' : 'translate-x-1'
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                          showActive ? 'bg-[#1877F2]' : 'bg-[#CCD0D5]'
                         }`}
-                      />
+                      >
+                        <span
+                          className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
+                            showActive ? 'translate-x-5.5' : 'translate-x-1'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Floating Chat & Translate Bubbles Toggle */}
+                  <div className="w-full min-h-[48px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 bg-[#F7F8FA]">
+                    <span className="inline-flex items-center gap-3 text-xs font-semibold text-[#050505]">
+                      <MessageCircle className="h-4 w-4 text-[#1877F2]" />
+                      <span>Floating chat &amp; translate bubbles</span>
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={floatingBubblesOn}
+                      onClick={() => {
+                        const next = !floatingBubblesOn;
+                        setFloatingBubblesOn(next);
+                        setFloatingBubblesEnabled(next);
+                        onNotify(next ? 'Floating bubbles turned on.' : 'Floating bubbles hidden.');
+                      }}
+                      className="min-h-[48px] min-w-[48px] inline-flex items-center justify-end cursor-pointer"
+                    >
+                      <span
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                          floatingBubblesOn ? 'bg-[#1877F2]' : 'bg-[#CCD0D5]'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
+                            floatingBubblesOn ? 'translate-x-5.5' : 'translate-x-1'
+                          }`}
+                        />
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -1086,11 +1226,11 @@ export function MenuView({
               }`}
             >
               <div className="overflow-hidden">
-                <div className="border-t border-black/5 px-3 pb-3 pt-2 space-y-1.5">
+                <div className="border-t border-black/5 px-3 pb-3 pt-2 space-y-2">
                   <button
                     type="button"
                     onClick={() => setHelpTopicModal('help')}
-                    className="w-full min-h-[44px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
                   >
                     <HelpCircle className="h-4 w-4 text-[#65676B]" />
                     <span>Help centre</span>
@@ -1098,7 +1238,7 @@ export function MenuView({
                   <button
                     type="button"
                     onClick={() => setHelpTopicModal('report')}
-                    className="w-full min-h-[44px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
                   >
                     <ShieldAlert className="h-4 w-4 text-[#65676B]" />
                     <span>Report a problem</span>
@@ -1106,7 +1246,7 @@ export function MenuView({
                   <button
                     type="button"
                     onClick={() => setHelpTopicModal('contact')}
-                    className="w-full min-h-[44px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
                   >
                     <Mail className="h-4 w-4 text-[#65676B]" />
                     <span>Contact us</span>

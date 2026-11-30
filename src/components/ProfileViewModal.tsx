@@ -5,15 +5,19 @@ import {
   Bookmark,
   Camera,
   Check,
+  CheckCircle2,
   Edit3,
   Film,
   Loader2,
+  Lock,
   MessageCircle,
   Play,
+  QrCode,
   ShieldCheck,
   UserCheck,
   UserPlus,
   X,
+  XCircle,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { doc, getDoc } from 'firebase/firestore';
@@ -26,6 +30,7 @@ import {
 } from '../services/messengerService';
 import {
   blockUser,
+  checkUsernameAvailability,
   fetchMemberProfile,
   fetchSavedReels,
   fetchUserReels,
@@ -37,6 +42,8 @@ import {
   uploadAvatarToStorage,
 } from '../services/socialService';
 import type { Friendship, MemberProfile, ReelPost, SavedReelItem } from '../types/cinema';
+import { getUsernameChangeStatus, normalizeUsername, validateUsername } from '../utils/username';
+import { QrCodeModal } from './social/QrCodeModal';
 import { SafetyReportModal } from './SafetyReportModal';
 import { UserAvatar } from './UserAvatar';
 
@@ -79,10 +86,15 @@ export function ProfileViewModal({
   const [editUsername, setEditUsername] = useState('');
   const [editBio, setEditBio] = useState('');
   const [editAvatarUrl, setEditAvatarUrl] = useState('');
+  const [editIsPrivate, setEditIsPrivate] = useState(false);
+  const [usernameChecking, setUsernameChecking] = useState(false);
+  const [usernameAvailable, setUsernameAvailable] = useState<boolean | null>(null);
+  const [usernameError, setUsernameError] = useState('');
   const [avatarProgress, setAvatarProgress] = useState<number | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -136,6 +148,7 @@ export function ProfileViewModal({
         setEditUsername(loadedProfile.username);
         setEditBio(loadedProfile.bio);
         setEditAvatarUrl(loadedProfile.avatarUrl);
+        setEditIsPrivate(Boolean(loadedProfile.isPrivate));
       } else if (isOwnProfile && myProfile) {
         const fallback: MemberProfile = {
           uid: myProfile.uid,
@@ -147,6 +160,9 @@ export function ProfileViewModal({
           followersCount: myProfile.followersCount || 0,
           followingCount: myProfile.followingCount || 0,
           reelsCount: myProfile.reelsCount || 0,
+          usernameConfirmed: myProfile.usernameConfirmed,
+          usernameChangedAtMs: myProfile.usernameChangedAtMs,
+          isPrivate: myProfile.isPrivate,
           createdAtMs: Date.now(),
           updatedAtMs: Date.now(),
         };
@@ -155,6 +171,7 @@ export function ProfileViewModal({
         setEditUsername(fallback.username);
         setEditBio(fallback.bio);
         setEditAvatarUrl(fallback.avatarUrl);
+        setEditIsPrivate(Boolean(fallback.isPrivate));
       } else {
         setMember(null);
       }
@@ -168,6 +185,48 @@ export function ProfileViewModal({
       active = false;
     };
   }, [targetUid, user, isOwnProfile, myProfile]);
+
+  const usernameChangeStatus = getUsernameChangeStatus(
+    member?.usernameChangedAtMs ?? myProfile?.usernameChangedAtMs,
+    member?.usernameConfirmed ?? myProfile?.usernameConfirmed ?? true
+  );
+
+  useEffect(() => {
+    if (!isEditing || !isOwnProfile || !member) return;
+    const normalizedEdit = normalizeUsername(editUsername);
+    const normalizedCurrent = normalizeUsername(member.username);
+    if (!normalizedEdit || normalizedEdit === normalizedCurrent) {
+      setUsernameChecking(false);
+      setUsernameAvailable(null);
+      setUsernameError('');
+      return;
+    }
+    const local = validateUsername(normalizedEdit);
+    if (!local.valid) {
+      setUsernameChecking(false);
+      setUsernameAvailable(false);
+      setUsernameError(local.error || 'Invalid username.');
+      return;
+    }
+    let active = true;
+    setUsernameChecking(true);
+    const timer = window.setTimeout(() => {
+      void checkUsernameAvailability({
+        username: local.normalized,
+        displayName: editDisplayName,
+        currentUid: user?.uid,
+      }).then((res) => {
+        if (!active) return;
+        setUsernameChecking(false);
+        setUsernameAvailable(res.available);
+        setUsernameError(res.error || '');
+      });
+    }, 400);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [isEditing, isOwnProfile, member, editUsername, editDisplayName, user?.uid]);
 
   useEffect(() => {
     if (!targetUid) return;
@@ -320,22 +379,45 @@ export function ProfileViewModal({
       setEditError('Display name is required.');
       return;
     }
+    const normalizedCurrent = normalizeUsername(member?.username || '');
+    const normalizedNext = normalizeUsername(editUsername);
+    const usernameChanged = Boolean(normalizedNext && normalizedNext !== normalizedCurrent);
+    if (usernameChanged) {
+      if (!usernameChangeStatus.allowed && usernameChangeStatus.nextChangeDate) {
+        setEditError(
+          `You can change this again on ${usernameChangeStatus.nextChangeDate.toLocaleDateString()}.`
+        );
+        return;
+      }
+      const local = validateUsername(normalizedNext);
+      if (!local.valid) {
+        setEditError(local.error || 'Please choose a valid username.');
+        return;
+      }
+      if (usernameAvailable === false) {
+        setEditError(usernameError || 'This username is already taken.');
+        return;
+      }
+    }
+
     setSavingEdit(true);
     setEditError(null);
     try {
       await updateUserProfile(cleanName, member?.favoriteGenre, {
-        username: editUsername,
+        ...(usernameChanged ? { username: normalizedNext } : {}),
         bio: editBio,
         avatarUrl: editAvatarUrl,
+        isPrivate: editIsPrivate,
       });
       setMember((prev) =>
         prev
           ? {
               ...prev,
               displayName: cleanName.slice(0, 40),
-              username: editUsername.toLowerCase().replace(/[^a-z0-9_.]/g, '').slice(0, 30) || prev.username,
+              username: usernameChanged ? normalizedNext : prev.username,
               bio: editBio.trim().slice(0, 240),
               avatarUrl: editAvatarUrl.trim().slice(0, 1000),
+              isPrivate: editIsPrivate,
             }
           : prev
       );
@@ -382,18 +464,31 @@ export function ProfileViewModal({
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 sm:p-4 backdrop-blur-sm overflow-y-auto"
       >
         <div className="w-full max-w-xl rounded-2xl border border-[#27272A] bg-[#111114] shadow-2xl my-auto max-h-[92vh] overflow-y-auto">
-          <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[#27272A] bg-[#111114]/95 px-5 py-3.5 backdrop-blur">
-            <span className="font-display text-sm font-bold text-[#FAFAFA]">
+          <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-[#27272A] bg-[#111114]/95 px-5 py-3 backdrop-blur">
+            <span className="font-display text-sm font-bold text-[#FAFAFA] truncate">
               {member ? `@${member.username}` : 'Profile'}
             </span>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close profile"
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA] cursor-pointer"
-            >
-              <X className="h-5 w-5" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {member && (
+                <button
+                  type="button"
+                  onClick={() => setQrOpen(true)}
+                  aria-label="Share profile QR & link"
+                  title="Share profile link & QR"
+                  className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-lg text-[#E5A93B] hover:bg-[#18181B] cursor-pointer"
+                >
+                  <QrCode className="h-5 w-5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close profile"
+                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-lg text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
           </div>
 
           {loading ? (
@@ -640,12 +735,36 @@ export function ProfileViewModal({
                     </label>
                     <input
                       type="text"
-                      maxLength={30}
+                      maxLength={20}
+                      disabled={!usernameChangeStatus.allowed}
                       value={editUsername}
-                      onChange={(e) => setEditUsername(e.target.value)}
+                      onChange={(e) =>
+                        setEditUsername(e.target.value.toLowerCase().replace(/\s+/g, ''))
+                      }
                       placeholder="letters, numbers, _ or ."
-                      className="w-full rounded-lg border border-[#27272A] bg-[#111114] px-3 py-2 font-mono text-xs text-[#FAFAFA] focus:border-[#E5A93B] focus:outline-none"
+                      className="w-full rounded-lg border border-[#27272A] bg-[#111114] px-3 py-2 font-mono text-xs text-[#FAFAFA] focus:border-[#E5A93B] focus:outline-none disabled:opacity-60"
                     />
+                    {!usernameChangeStatus.allowed && usernameChangeStatus.nextChangeDate ? (
+                      <p className="mt-1 text-[11px] text-[#A1A1AA]">
+                        You can change this again on{' '}
+                        {usernameChangeStatus.nextChangeDate.toLocaleDateString()}
+                      </p>
+                    ) : usernameChecking ? (
+                      <p className="mt-1 flex items-center gap-1 text-[11px] text-[#A1A1AA]">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <span>Checking availability...</span>
+                      </p>
+                    ) : usernameAvailable === true ? (
+                      <p className="mt-1 flex items-center gap-1 text-[11px] text-emerald-400">
+                        <CheckCircle2 className="h-3 w-3" />
+                        <span>Available</span>
+                      </p>
+                    ) : usernameAvailable === false ? (
+                      <p className="mt-1 flex items-center gap-1 text-[11px] text-red-400">
+                        <XCircle className="h-3 w-3" />
+                        <span>{usernameError || 'Taken'}</span>
+                      </p>
+                    ) : null}
                   </div>
 
                   <div>
@@ -662,6 +781,37 @@ export function ProfileViewModal({
                     />
                   </div>
 
+                  <div className="flex items-center justify-between gap-3 rounded-lg border border-[#27272A] bg-[#111114] px-3 py-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Lock className="h-4 w-4 text-[#E5A93B] shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-[#FAFAFA]">Private profile</p>
+                        <p className="text-[11px] text-[#71717A]">
+                          Only followers see your published reels
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={editIsPrivate}
+                      onClick={() => setEditIsPrivate((v) => !v)}
+                      className="min-h-[48px] min-w-[48px] inline-flex items-center justify-end cursor-pointer"
+                    >
+                      <span
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                          editIsPrivate ? 'bg-[#E5A93B]' : 'bg-[#27272A]'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-[#09090B] transition-transform ${
+                            editIsPrivate ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  </div>
+
                   {editError && (
                     <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">
                       {editError}
@@ -672,14 +822,14 @@ export function ProfileViewModal({
                     <button
                       type="button"
                       onClick={() => setIsEditing(false)}
-                      className="min-h-[40px] rounded-lg border border-[#27272A] px-3 py-1.5 text-xs text-[#D4D4D8] cursor-pointer"
+                      className="min-h-[48px] rounded-lg border border-[#27272A] px-4 py-1.5 text-xs text-[#D4D4D8] cursor-pointer"
                     >
                       Cancel
                     </button>
                     <button
                       type="submit"
-                      disabled={savingEdit || avatarProgress !== null}
-                      className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-4 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-50 cursor-pointer"
+                      disabled={savingEdit || avatarProgress !== null || usernameAvailable === false}
+                      className="min-h-[48px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-4 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-50 cursor-pointer"
                     >
                       <Check className="h-3.5 w-3.5" />
                       <span>{savingEdit ? 'Saving...' : 'Save Profile'}</span>
@@ -842,6 +992,15 @@ export function ProfileViewModal({
           targetLabel={member.displayName}
           onClose={() => setReportOpen(false)}
           onSubmitted={onNotify}
+        />
+      )}
+
+      {member && (
+        <QrCodeModal
+          isOpen={qrOpen}
+          onClose={() => setQrOpen(false)}
+          username={member.username}
+          displayName={member.displayName}
         />
       )}
     </>

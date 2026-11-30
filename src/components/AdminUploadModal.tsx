@@ -11,11 +11,13 @@ import {
   Music2,
   Pause,
   Play,
+  RotateCcw,
   ShieldCheck,
   Smartphone,
   Trash2,
   Upload,
   Video,
+  Wifi,
   X,
   XCircle,
 } from 'lucide-react';
@@ -41,6 +43,12 @@ import {
   validatePosterFile,
   validateVideoFile,
 } from '../services/cloudinary';
+import {
+  MAX_MOVIE_UPLOAD_BYTES,
+  startResumableMovieUpload,
+  type ResumableUploadController,
+  type ResumableUploadProgress,
+} from '../services/firebaseUploadService';
 import { useAuth } from '../contexts/AuthContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type {
@@ -51,6 +59,7 @@ import type {
   MusicSubmission,
 } from '../types/cinema';
 import { formatDurationSeconds, formatFileSize } from '../utils/format';
+import { useLowDataMode } from '../utils/lowDataMode';
 import { safeReadJson } from '../utils/safeJson';
 import {
   discardSavedVaultUpload,
@@ -66,6 +75,12 @@ import {
   type VideoCompressionPreset,
 } from '../utils/videoCompressor';
 import { VideoCompressPanel } from './VideoCompressPanel';
+
+function isCellularNetworkConnection(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const conn = (navigator as Navigator & { connection?: { type?: string } }).connection;
+  return conn?.type === 'cellular';
+}
 
 export interface AdminMovieUpdatePayload {
   title: string;
@@ -140,10 +155,11 @@ export function AdminUploadModal({
   onNotify,
 }: AdminUploadModalProps) {
   const { user, getIdToken } = useAuth();
+  const { isLowDataActive, connectionLabel } = useLowDataMode();
   const [cloudinaryConfig, setCloudinaryConfig] = useState(() => getCloudinaryConfig());
-  const [uploadTarget, setUploadTarget] = useState<'cloudinary' | 'server'>(() =>
-    getCloudinaryConfig().isConfigured ? 'cloudinary' : 'server'
-  );
+  const [uploadTarget, setUploadTarget] = useState<'firebase' | 'cloudinary' | 'server'>('firebase');
+  const [wifiOnlyUpload, setWifiOnlyUpload] = useState(false);
+  const [isCellular, setIsCellular] = useState(() => isCellularNetworkConnection());
   const [cloudNameInput, setCloudNameInput] = useState(() => getCloudinaryConfig().cloudName);
   const [presetInput, setPresetInput] = useState(() => getCloudinaryConfig().uploadPreset);
   const [activeTab, setActiveTab] = useState<AdminTab>('upload');
@@ -176,6 +192,7 @@ export function AdminUploadModal({
   // Upload state & per-file XHR progress
   const [isUploading, setIsUploading] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [isStalled, setIsStalled] = useState(false);
   const [hasSavedResume, setHasSavedResume] = useState(false);
   const [isQuickCompressing, setIsQuickCompressing] = useState(false);
   const [quickCompressPct, setQuickCompressPct] = useState(0);
@@ -187,6 +204,7 @@ export function AdminUploadModal({
   const abortControllerRef = useRef<AbortController | null>(null);
   const pauseControllerRef = useRef<AbortController | null>(null);
   const compressAbortRef = useRef<AbortController | null>(null);
+  const firebaseUploadRef = useRef<ResumableUploadController | null>(null);
 
   const posterInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
@@ -219,9 +237,6 @@ export function AdminUploadModal({
       setCloudinaryConfig(cfg);
       if (cfg.cloudName) setCloudNameInput(cfg.cloudName);
       if (cfg.uploadPreset) setPresetInput(cfg.uploadPreset);
-      if (cfg.isConfigured) {
-        setUploadTarget('cloudinary');
-      }
     });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isUploading && !apkUploading) {
@@ -231,6 +246,26 @@ export function AdminUploadModal({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, isUploading, apkUploading]);
+
+  useEffect(() => {
+    const syncConn = () => {
+      const cellular = isCellularNetworkConnection();
+      setIsCellular(cellular);
+      if (wifiOnlyUpload && cellular && firebaseUploadRef.current && isUploading) {
+        firebaseUploadRef.current.pause();
+        setIsPaused(true);
+        setIsUploading(false);
+        setUploadStatusNote('Paused on cellular network (Wi-Fi only enabled).');
+      }
+    };
+    const conn = (navigator as Navigator & { connection?: EventTarget }).connection;
+    conn?.addEventListener?.('change', syncConn);
+    window.addEventListener('online', syncConn);
+    return () => {
+      conn?.removeEventListener?.('change', syncConn);
+      window.removeEventListener('online', syncConn);
+    };
+  }, [wifiOnlyUpload, isUploading]);
 
   const { setBusyActivity, hasApkFile, apkSizeBytes, refreshApkStatus } = usePWAInstall();
 
@@ -378,23 +413,19 @@ export function AdminUploadModal({
       probe.onerror = () => URL.revokeObjectURL(probeUrl);
     }
 
-    if (file.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES) {
-      setUploadTarget('server');
+    if (file.size > MAX_MOVIE_UPLOAD_BYTES) {
+      setFormError(`Selected file exceeds the ${formatFileSize(MAX_MOVIE_UPLOAD_BYTES)} maximum limit.`);
+      return;
+    }
+
+    if (file.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES && uploadTarget === 'cloudinary') {
+      setUploadTarget('firebase');
       setUploadStatusNote(
-        `${formatFileSize(file.size)} is over 100 MB — automatically directed to Temple Vault Server (up to 2 GB, pause & resume supported).`
+        `${formatFileSize(file.size)} is over 100 MB — automatically routed to Cloud Storage (up to 2 GB, pause & resume supported).`
       );
-      void fetch(resolveApiUrl('/api/health'))
-        .then(async (res) => {
-          const ct = (res.headers.get('content-type') || '').toLowerCase();
-          if (res.ok && ct.includes('application/json')) {
-            onNotify(
-              `${formatFileSize(file.size)} is over 100 MB — automatically routed to Temple Vault Server.`
-            );
-          }
-        })
-        .catch(() => {
-          // Static host notice appears only if upload itself hits StaticHostUploadError
-        });
+      onNotify(
+        `${formatFileSize(file.size)} is over 100 MB — routed to Cloud Storage (2 GB).`
+      );
     }
   };
 
@@ -423,6 +454,7 @@ export function AdminUploadModal({
     setPosterProgress(0);
     setVideoProgress(0);
     setIsPaused(false);
+    setIsStalled(false);
     setHasSavedResume(false);
     setUploadStatusNote('');
     setUploadSpeedText('');
@@ -430,6 +462,16 @@ export function AdminUploadModal({
   };
 
   const handlePauseUpload = () => {
+    if (firebaseUploadRef.current) {
+      firebaseUploadRef.current.pause();
+      setIsPaused(true);
+      setIsStalled(false);
+      setHasSavedResume(true);
+      setIsUploading(false);
+      setUploadSpeedText('');
+      setUploadStatusNote('Upload paused — tap Resume Upload anytime.');
+      return;
+    }
     pauseControllerRef.current?.abort();
     setIsPaused(true);
     setHasSavedResume(true);
@@ -438,7 +480,28 @@ export function AdminUploadModal({
     setUploadStatusNote('Upload paused — saved progress ready to resume anytime.');
   };
 
+  const handleResumeOrRetryUpload = () => {
+    if (wifiOnlyUpload && isCellularNetworkConnection()) {
+      setFormError('Upload on Wi-Fi only is enabled. Connect to Wi-Fi or turn off the toggle to resume.');
+      return;
+    }
+    if (firebaseUploadRef.current) {
+      setFormError(null);
+      setIsStalled(false);
+      setIsPaused(false);
+      setIsUploading(true);
+      setUploadStatusNote('Resuming upload...');
+      firebaseUploadRef.current.resume();
+      return;
+    }
+    void startAdminUpload();
+  };
+
   const handleCancelUpload = () => {
+    if (firebaseUploadRef.current) {
+      firebaseUploadRef.current.cancel();
+      firebaseUploadRef.current = null;
+    }
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     pauseControllerRef.current = null;
@@ -446,6 +509,7 @@ export function AdminUploadModal({
     compressAbortRef.current = null;
     setIsUploading(false);
     setIsPaused(false);
+    setIsStalled(false);
     setIsQuickCompressing(false);
     setQuickCompressPct(0);
     setHasSavedResume(false);
@@ -589,8 +653,151 @@ export function AdminUploadModal({
     return movie;
   };
 
+  const uploadViaFirebaseStorage = async (params: {
+    cleanTitle: string;
+    cleanDescription: string;
+    cleanDirector: string;
+    parsedYear: number;
+    parsedRating: number;
+    cleanRuntime: string;
+    cleanTrailer: string;
+    activeQuality: MovieQuality;
+    video: File;
+    poster: File | null;
+  }): Promise<Movie> => {
+    if (!user) {
+      throw new Error('Administrator sign-in required for Cloud Storage uploads.');
+    }
+    const isMusicMode = uploadMediaKind === 'music';
+    let finalPosterUrl = isMusicMode
+      ? '/app-icon.jpg'
+      : '/storage/posters/midnight_meridian_poster.jpg';
+
+    if (params.poster) {
+      setUploadStatusNote(isMusicMode ? 'Uploading cover art...' : 'Uploading poster image...');
+      const preparedPoster = await compressPosterIfNeeded(params.poster, 280 * 1024, true);
+      const posterTask = startResumableMovieUpload({
+        uid: user.uid,
+        file: preparedPoster,
+        folderPrefix: 'uploads/posters',
+        onProgress: (prog) => setPosterProgress(prog.pct),
+      });
+      const posterResult = await posterTask.promise;
+      finalPosterUrl = posterResult.downloadUrl;
+      setPosterProgress(100);
+    }
+
+    setUploadStatusNote(
+      isMusicMode
+        ? 'Uploading Temple Music track to Cloud Storage...'
+        : 'Uploading movie to Cloud Storage...'
+    );
+
+    const handleProgress = (prog: ResumableUploadProgress) => {
+      setVideoProgress(prog.pct);
+      const byteLabel = `${formatFileSize(prog.bytesTransferred)} / ${formatFileSize(prog.totalBytes)}`;
+      const speedLabel = prog.speedBps > 0 ? ` · ${formatFileSize(prog.speedBps)}/s` : '';
+      const etaLabel =
+        prog.etaSeconds !== null && prog.etaSeconds > 0 ? ` · ~${prog.etaSeconds}s left` : '';
+      setUploadSpeedText(`${byteLabel}${speedLabel}${etaLabel}`);
+
+      if (prog.status === 'stalled') {
+        setIsStalled(true);
+        setIsPaused(true);
+        setIsUploading(false);
+        setUploadStatusNote('Upload stalled. Tap to retry.');
+      } else if (prog.status === 'paused') {
+        setIsPaused(true);
+        setIsUploading(false);
+        setUploadStatusNote(prog.errorMessage || 'Upload paused — tap Resume Upload anytime.');
+      } else if (prog.status === 'running') {
+        setIsStalled(false);
+        setIsPaused(false);
+        setIsUploading(true);
+      }
+    };
+
+    const controller = startResumableMovieUpload({
+      uid: user.uid,
+      file: params.video,
+      folderPrefix: isMusicMode ? 'uploads/music' : 'uploads/movies',
+      onProgress: handleProgress,
+    });
+    firebaseUploadRef.current = controller;
+
+    const uploadRes = await controller.promise;
+    firebaseUploadRef.current = null;
+    setIsStalled(false);
+    setVideoProgress(100);
+
+    const newMovie: Movie = {
+      id: `movie-fb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: params.cleanTitle,
+      genre: isMusicMode ? 'Temple Music' : genre,
+      category: isMusicMode ? 'Music' : category,
+      mediaKind: isMusicMode ? 'music' : 'video',
+      ...(isMusicMode && artist.trim() ? { artist: artist.trim() } : {}),
+      ...(isMusicMode && musicSubGenre.trim() ? { musicGenre: musicSubGenre.trim() } : {}),
+      year: params.parsedYear,
+      duration: params.cleanRuntime,
+      quality: params.activeQuality,
+      director: params.cleanDirector,
+      uploader: defaultUploader || 'TempleSolo Admin',
+      synopsis: params.cleanDescription,
+      imdbRating: params.parsedRating,
+      ageRating,
+      posterUrl: finalPosterUrl,
+      backdropUrl: finalPosterUrl,
+      ...(params.cleanTrailer ? { trailerUrl: params.cleanTrailer } : {}),
+      videoUrl: uploadRes.downloadUrl,
+      fileName: params.video.name || `${params.cleanTitle}.${isMusicMode ? 'mp3' : 'mp4'}`,
+      fileSizeBytes: uploadRes.bytes || params.video.size,
+      mimeType: inferMediaMimeType(params.video),
+      downloads: 0,
+      featured: false,
+      isSeeded: false,
+      ownerUid: user.uid,
+      createdAt: new Date().toISOString(),
+    };
+
+    let publishedMovie = newMovie;
+    try {
+      const token = await getIdToken();
+      if (token) {
+        const syncRes = await fetch(resolveApiUrl('/api/movies/cloudinary'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(newMovie),
+        });
+        if (syncRes.ok) {
+          const syncData = await safeReadJson<{ movie?: Movie }>(syncRes);
+          if (syncData?.movie) {
+            publishedMovie = {
+              ...syncData.movie,
+              ownerUid: syncData.movie.ownerUid || newMovie.ownerUid,
+            };
+          }
+        }
+      }
+    } catch {
+      // Static CDN deploy keeps movie synced via Firestore client SDK
+    }
+
+    return publishedMovie;
+  };
+
   const startAdminUpload = async (overrideVideo?: File, overrideQuality?: MovieQuality) => {
     setFormError(null);
+    if (wifiOnlyUpload && isCellularNetworkConnection()) {
+      setFormError(
+        'Upload on Wi-Fi only is enabled while you are on cellular data. Connect to Wi-Fi or turn off Wi-Fi only.'
+      );
+      return;
+    }
+
     const activeVideo = overrideVideo || videoFile;
     const activeQuality = overrideQuality || quality;
     const isMusicMode = uploadMediaKind === 'music';
@@ -604,15 +811,17 @@ export function AdminUploadModal({
     const isOverCloudinaryFreeLimit = activeVideo
       ? activeVideo.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES
       : false;
-    const useVaultServer = uploadTarget === 'server' || isOverCloudinaryFreeLimit;
 
-    if (isOverCloudinaryFreeLimit && uploadTarget !== 'server') {
-      setUploadTarget('server');
+    if (isOverCloudinaryFreeLimit && uploadTarget === 'cloudinary') {
+      setUploadTarget('firebase');
     }
 
-    if (!useVaultServer && !cloudinaryConfig.isConfigured) {
+    const effectiveTarget =
+      isOverCloudinaryFreeLimit && uploadTarget === 'cloudinary' ? 'firebase' : uploadTarget;
+
+    if (effectiveTarget === 'cloudinary' && !cloudinaryConfig.isConfigured) {
       setFormError(
-        'Enter your public Cloudinary Cloud Name & Unsigned Upload Preset above and click Save Preset, or switch to Temple Vault Server.'
+        'Enter your public Cloudinary Cloud Name & Unsigned Upload Preset above and click Save Preset, or switch to Cloud Storage (2 GB).'
       );
       return;
     }
@@ -631,6 +840,10 @@ export function AdminUploadModal({
           ? 'Please select a song or music video file (MP3, M4A, WAV, FLAC, OGG, or MP4).'
           : 'Please select a video file (MP4, WEBM, MKV, or MOV, up to 2 GB).'
       );
+      return;
+    }
+    if (activeVideo.size > MAX_MOVIE_UPLOAD_BYTES) {
+      setFormError(`Selected file exceeds the ${formatFileSize(MAX_MOVIE_UPLOAD_BYTES)} maximum limit.`);
       return;
     }
     const videoValidationError = validateVideoFile(activeVideo);
@@ -661,24 +874,42 @@ export function AdminUploadModal({
     pauseControllerRef.current = pauseController;
 
     const resuming = !overrideVideo && (isPaused || hasSavedResume);
+    setIsStalled(false);
     setIsUploading(true);
     setIsPaused(false);
     if (!resuming) {
       setPosterProgress(0);
       setVideoProgress(0);
     }
-    setUploadStatusNote(resuming ? 'Resuming upload from saved parts...' : '');
+    setUploadStatusNote(resuming ? 'Resuming upload from saved parts...' : 'Preparing upload...');
     setUploadSpeedText('');
 
     try {
-      if (useVaultServer) {
-        if (isOverCloudinaryFreeLimit) {
-          setUploadStatusNote(
-            resuming
-              ? 'Resuming >100 MB upload on Temple Vault Server...'
-              : 'Over 100 MB detected — automatically uploading directly to Temple Vault Server...'
-          );
-        }
+      if (effectiveTarget === 'firebase') {
+        const uploadedMovie = await uploadViaFirebaseStorage({
+          cleanTitle,
+          cleanDescription,
+          cleanDirector,
+          parsedYear,
+          parsedRating,
+          cleanRuntime,
+          cleanTrailer,
+          activeQuality,
+          video: activeVideo,
+          poster: posterFile,
+        });
+        onCreateMovie(uploadedMovie);
+        onNotify(
+          isMusicMode
+            ? `"${uploadedMovie.title}" published to Temple Music!`
+            : `"${uploadedMovie.title}" uploaded to Cloud Storage and published!`
+        );
+        resetUploadForm();
+        setActiveTab('manage');
+        return;
+      }
+
+      if (effectiveTarget === 'server') {
         try {
           const uploadedMovie = await uploadViaVaultServer({
             cleanTitle,
@@ -705,26 +936,29 @@ export function AdminUploadModal({
           return;
         } catch (vaultErr) {
           if (vaultErr instanceof StaticHostUploadError) {
-            if (isOverCloudinaryFreeLimit) {
-              throw new Error(
-                'Files over 100 MB are automatically directed to Temple Vault Server, but this static host has no backend configured. Use "Compress Movie (Fit < 95 MB)" below for fast browser compression or set VITE_API_BASE_URL.'
-              );
-            }
-            const freshCloudCfg = await hydrateCloudinaryConfigFromServer();
-            setCloudinaryConfig(freshCloudCfg);
-            if (!freshCloudCfg.isConfigured) {
-              setUploadTarget('cloudinary');
-              throw new Error(
-                'This host has no Node upload backend at /api/movies. Enter your public Cloudinary Cloud Name & Unsigned Upload Preset above and click Save Preset, or set VITE_API_BASE_URL.'
-              );
-            }
-            setUploadTarget('cloudinary');
+            setUploadTarget('firebase');
             setUploadStatusNote(
-              'Static host detected — switching automatically to Cloudinary Direct...'
+              'Vault server unavailable — automatically switching to Cloud Storage (2 GB)...'
             );
-          } else {
-            throw vaultErr;
+            const uploadedMovie = await uploadViaFirebaseStorage({
+              cleanTitle,
+              cleanDescription,
+              cleanDirector,
+              parsedYear,
+              parsedRating,
+              cleanRuntime,
+              cleanTrailer,
+              activeQuality,
+              video: activeVideo,
+              poster: posterFile,
+            });
+            onCreateMovie(uploadedMovie);
+            onNotify(`"${uploadedMovie.title}" uploaded to Cloud Storage and published!`);
+            resetUploadForm();
+            setActiveTab('manage');
+            return;
           }
+          throw vaultErr;
         }
       }
 
@@ -1192,34 +1426,68 @@ export function AdminUploadModal({
               </div>
             </div>
 
+            {(isLowDataActive || isCellular) && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E6A93C]/35 bg-[#E6A93C]/10 px-4 py-3 text-xs">
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <Wifi className="h-4 w-4 text-[#E6A93C] shrink-0 mt-0.5" aria-hidden="true" />
+                  <span className="text-[#F5C563]">
+                    {isLowDataActive
+                      ? `Low Data Mode active (${connectionLabel}). Large video uploads use significant data.`
+                      : 'Cellular connection detected. Large movie uploads may incur carrier data charges.'}
+                  </span>
+                </div>
+                <label className="min-h-[48px] inline-flex items-center gap-2 rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs font-medium text-[#FAFAFA] cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={wifiOnlyUpload}
+                    onChange={(e) => setWifiOnlyUpload(e.target.checked)}
+                    className="h-4 w-4 accent-[#E6A93C]"
+                  />
+                  <span>Upload on Wi-Fi only</span>
+                </label>
+              </div>
+            )}
+
             {/* Upload Destination Switcher + Optional Public Cloudinary Unsigned Preset */}
             <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[#FAFAFA]">Upload Destination</span>
-                <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#27272A] bg-[#111114] p-1">
+                <div className="grid grid-cols-3 gap-2 rounded-lg border border-[#27272A] bg-[#111114] p-1">
+                  <button
+                    type="button"
+                    disabled={isUploading}
+                    onClick={() => setUploadTarget('firebase')}
+                    className={`min-h-[48px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                      uploadTarget === 'firebase'
+                        ? 'bg-[#E6A93C] text-[#0A0A0C] font-semibold'
+                        : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
+                    }`}
+                  >
+                    Cloud Storage (2 GB)
+                  </button>
                   <button
                     type="button"
                     disabled={isUploading}
                     onClick={() => setUploadTarget('cloudinary')}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    className={`min-h-[48px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                       uploadTarget === 'cloudinary'
                         ? 'bg-[#E6A93C] text-[#0A0A0C] font-semibold'
                         : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
                     }`}
                   >
-                    Cloudinary Direct
+                    Cloudinary (100 MB)
                   </button>
                   <button
                     type="button"
                     disabled={isUploading}
                     onClick={() => setUploadTarget('server')}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    className={`min-h-[48px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                       uploadTarget === 'server'
                         ? 'bg-[#E6A93C] text-[#0A0A0C] font-semibold'
                         : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
                     }`}
                   >
-                    Temple Vault Server
+                    Vault Server
                   </button>
                 </div>
               </div>
@@ -1236,7 +1504,7 @@ export function AdminUploadModal({
                       onChange={(e) => setCloudNameInput(e.target.value)}
                       placeholder="Public Cloud Name (e.g. my-cinema)"
                       aria-label="Cloudinary Cloud Name"
-                      className="min-h-[40px] w-full rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
+                      className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                     />
                     <input
                       type="text"
@@ -1244,17 +1512,17 @@ export function AdminUploadModal({
                       onChange={(e) => setPresetInput(e.target.value)}
                       placeholder="Unsigned Upload Preset (e.g. temple_unsigned)"
                       aria-label="Cloudinary Unsigned Upload Preset"
-                      className="min-h-[40px] w-full rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
+                      className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                     />
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] text-amber-200/80">
-                      Or use Temple Vault Server when self-hosting Node backend.
+                      Or use Cloud Storage (2 GB) for direct resumable uploads without presets.
                     </span>
                     <button
                       type="button"
                       onClick={handleSaveCloudSettings}
-                      className="min-h-[36px] rounded-lg bg-[#E6A93C] px-3.5 py-1.5 text-xs font-bold text-[#0A0A0C] hover:bg-[#F5C563] cursor-pointer"
+                      className="min-h-[48px] rounded-lg bg-[#E6A93C] px-3.5 py-1.5 text-xs font-bold text-[#0A0A0C] hover:bg-[#F5C563] cursor-pointer"
                     >
                       Save Preset
                     </button>
@@ -1285,16 +1553,16 @@ export function AdminUploadModal({
                 videoFile.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-100">
                     <span>
-                      Selected file is <strong>{formatFileSize(videoFile.size)}</strong> (&gt;100 MB) — automatically directed to <strong>Temple Vault Server</strong> (up to 2 GB, pause &amp; resume anytime).
+                      Selected file is <strong>{formatFileSize(videoFile.size)}</strong> (&gt;100 MB) — automatically directed to <strong>Cloud Storage (2 GB)</strong> with resumable chunking, pause &amp; retry.
                     </span>
-                    {uploadTarget !== 'server' && (
+                    {uploadTarget === 'cloudinary' && (
                       <button
                         type="button"
                         disabled={isUploading}
-                        onClick={() => setUploadTarget('server')}
-                        className="min-h-[34px] rounded-md bg-[#E6A93C] px-2.5 py-1 text-[11px] font-bold text-[#0A0A0C] hover:bg-[#F5C563] whitespace-nowrap cursor-pointer"
+                        onClick={() => setUploadTarget('firebase')}
+                        className="min-h-[48px] rounded-md bg-[#E6A93C] px-3 py-1.5 text-[11px] font-bold text-[#0A0A0C] hover:bg-[#F5C563] whitespace-nowrap cursor-pointer"
                       >
-                        Use Temple Vault Server
+                        Use Cloud Storage (2 GB)
                       </button>
                     )}
                   </div>
@@ -1302,8 +1570,8 @@ export function AdminUploadModal({
 
               <p className="text-[11px] text-[#71717A] leading-relaxed">
                 Catalog titles sync automatically across all domains via Cloud Firestore.{' '}
-                <strong className="text-[#D4D4D8]">Cloudinary Direct</strong> keeps video/audio files permanent across app rebuilds on every domain;{' '}
-                <strong className="text-[#D4D4D8]">Temple Vault Server</strong> handles large uploads up to 2 GB (requires persistent disk <code className="text-[#A1A1AA]">VAULT_STORAGE_DIR</code> + <code className="text-[#A1A1AA]">VITE_API_BASE_URL</code> for raw files).
+                <strong className="text-[#D4D4D8]">Cloud Storage (2 GB)</strong> supports resumable uploads with live byte progress and stall recovery;{' '}
+                <strong className="text-[#D4D4D8]">Cloudinary</strong> handles fast media up to 100 MB.
               </p>
             </div>
 
@@ -1817,7 +2085,7 @@ export function AdminUploadModal({
               </div>
             </div>
 
-            {(isUploading || isPaused || isQuickCompressing) && (
+            {(isUploading || isPaused || isStalled || isQuickCompressing) && (
               <div className="rounded-xl border border-[#E6A93C]/30 bg-[#09090B] p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-[#E6A93C]">
                   <span>
@@ -1837,30 +2105,43 @@ export function AdminUploadModal({
                     style={{ width: `${isQuickCompressing ? quickCompressPct : videoProgress}%` }}
                   />
                 </div>
+                {isStalled && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+                    <span>Upload stalled. Tap to retry.</span>
+                    <button
+                      type="button"
+                      onClick={handleResumeOrRetryUpload}
+                      className="min-h-[48px] inline-flex items-center gap-1.5 rounded-lg bg-[#E6A93C] px-4 py-2 text-xs font-bold text-[#0A0A0C] hover:bg-[#F5C563] cursor-pointer"
+                    >
+                      <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                      <span>Retry Upload</span>
+                    </button>
+                  </div>
+                )}
                 {isBrowserVideoCompressionSupported() && videoFile && !isAudioSelected && !isQuickCompressing && (
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#27272A]/80">
                     <span className="text-[11px] text-[#A1A1AA]">
                       Upload slow? Compress movie to upload faster:
                     </span>
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => void handleQuickCompressAndReupload('360p')}
-                        className="rounded-lg border border-[#E6A93C]/45 bg-[#E6A93C]/10 px-2.5 py-1 text-[11px] font-semibold text-[#F5C563] hover:bg-[#E6A93C]/20 cursor-pointer"
+                        className="min-h-[48px] rounded-lg border border-[#E6A93C]/45 bg-[#E6A93C]/10 px-3 py-1.5 text-xs font-semibold text-[#F5C563] hover:bg-[#E6A93C]/20 cursor-pointer"
                       >
                         360p Fastest
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleQuickCompressAndReupload('480p')}
-                        className="rounded-lg border border-[#27272A] bg-[#111114] px-2.5 py-1 text-[11px] font-medium text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] cursor-pointer"
+                        className="min-h-[48px] rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs font-medium text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] cursor-pointer"
                       >
                         480p HD
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleQuickCompressAndReupload('fit-100mb')}
-                        className="rounded-lg border border-[#27272A] bg-[#111114] px-2.5 py-1 text-[11px] font-medium text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] cursor-pointer"
+                        className="min-h-[48px] rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs font-medium text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] cursor-pointer"
                       >
                         Fit &lt; 95 MB
                       </button>
@@ -1877,7 +2158,7 @@ export function AdminUploadModal({
                   <button
                     type="button"
                     onClick={handlePauseUpload}
-                    className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#E6A93C]/45 bg-[#E6A93C]/10 px-4 py-2 text-xs sm:text-sm font-semibold text-[#F5C563] hover:bg-[#E6A93C]/20 cursor-pointer"
+                    className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl border border-[#E6A93C]/45 bg-[#E6A93C]/10 px-4 py-2 text-xs sm:text-sm font-semibold text-[#F5C563] hover:bg-[#E6A93C]/20 cursor-pointer"
                   >
                     <Pause className="h-4 w-4" aria-hidden="true" />
                     <span>Pause</span>
@@ -1885,7 +2166,7 @@ export function AdminUploadModal({
                   <button
                     type="button"
                     onClick={handleCancelUpload}
-                    className="min-h-[44px] rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs sm:text-sm font-semibold text-red-200 hover:bg-red-500/20 cursor-pointer"
+                    className="min-h-[48px] rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs sm:text-sm font-semibold text-red-200 hover:bg-red-500/20 cursor-pointer"
                   >
                     Cancel Upload
                   </button>
@@ -1894,34 +2175,37 @@ export function AdminUploadModal({
                 <button
                   type="button"
                   onClick={handleCancelUpload}
-                  className="min-h-[44px] rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs sm:text-sm font-semibold text-red-200 hover:bg-red-500/20 cursor-pointer"
+                  className="min-h-[48px] rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs sm:text-sm font-semibold text-red-200 hover:bg-red-500/20 cursor-pointer"
                 >
                   Stop Compressing
                 </button>
-              ) : isPaused ? (
+              ) : isPaused || isStalled ? (
                 <button
                   type="button"
                   onClick={handleCancelUpload}
-                  className="min-h-[44px] rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs sm:text-sm font-semibold text-red-200 hover:bg-red-500/20 cursor-pointer"
+                  className="min-h-[48px] rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs sm:text-sm font-semibold text-red-200 hover:bg-red-500/20 cursor-pointer"
                 >
-                  Discard Saved Parts
+                  Cancel Upload
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={onClose}
-                  className="min-h-[44px] rounded-xl border border-[#27272A] bg-[#18181B] px-4 py-2 text-xs sm:text-sm font-medium text-[#FAFAFA] hover:bg-[#27272A] cursor-pointer"
+                  className="min-h-[48px] rounded-xl border border-[#27272A] bg-[#18181B] px-4 py-2 text-xs sm:text-sm font-medium text-[#FAFAFA] hover:bg-[#27272A] cursor-pointer"
                 >
                   Close
                 </button>
               )}
 
               <button
-                type="submit"
+                type={isPaused || isStalled ? 'button' : 'submit'}
+                onClick={isPaused || isStalled ? handleResumeOrRetryUpload : undefined}
                 disabled={isUploading || isQuickCompressing}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E6A93C] px-5 py-2 text-xs sm:text-sm font-bold text-[#0A0A0C] hover:bg-[#F5C563] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E6A93C] px-5 py-2 text-xs sm:text-sm font-bold text-[#0A0A0C] hover:bg-[#F5C563] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
               >
-                {isPaused || hasSavedResume ? (
+                {isStalled ? (
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                ) : isPaused || hasSavedResume ? (
                   <Play className="h-4 w-4" aria-hidden="true" />
                 ) : (
                   <Upload className="h-4 w-4" aria-hidden="true" />
@@ -1931,11 +2215,13 @@ export function AdminUploadModal({
                     ? `Compressing (${quickCompressPct}%)...`
                     : isUploading
                       ? `Uploading (${videoProgress}%)...`
-                      : isPaused
-                        ? `Resume Upload (${videoProgress}%)`
-                        : hasSavedResume
-                          ? 'Resume Upload'
-                          : 'Upload & Publish'}
+                      : isStalled
+                        ? `Retry Upload (${videoProgress}%)`
+                        : isPaused
+                          ? `Resume Upload (${videoProgress}%)`
+                          : hasSavedResume
+                            ? 'Resume Upload'
+                            : 'Upload & Publish'}
                 </span>
               </button>
             </div>

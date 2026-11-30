@@ -81,7 +81,8 @@ export function MySubmissionsModal({
   const filtered = useMemo(() => {
     const sorted = [...submissions].sort((a, b) => b.created_at_ms - a.created_at_ms);
     if (filter === 'all') return sorted;
-    return sorted.filter((s) => s.type === filter);
+    if (filter === 'music') return sorted.filter((s) => s.type === 'music');
+    return sorted.filter((s) => s.type === 'movie_request' || s.type === 'movie');
   }, [submissions, filter]);
 
   const musicCount = useMemo(
@@ -89,7 +90,9 @@ export function MySubmissionsModal({
     [submissions]
   );
   const requestCount = useMemo(
-    () => submissions.filter((s) => s.type === 'movie_request').length,
+    () =>
+      submissions.filter((s) => s.type === 'movie_request' || s.type === 'movie')
+        .length,
     [submissions]
   );
 
@@ -211,6 +214,7 @@ export function MySubmissionsModal({
           ) : (
             filtered.map((sub) => {
               const isMusic = sub.type === 'music';
+              const isMovieUpload = sub.type === 'movie';
               const isFocused = focusedSubmissionId === sub.id;
               const publishedMovie = sub.approved_movie_id
                 ? movieById.get(sub.approved_movie_id)
@@ -230,7 +234,7 @@ export function MySubmissionsModal({
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-3 min-w-0">
-                      {isMusic ? (
+                      {isMusic || (isMovieUpload && sub.cover_url) ? (
                         <img
                           src={sub.cover_url || '/app-icon.jpg'}
                           alt={sub.title}
@@ -250,7 +254,9 @@ export function MySubmissionsModal({
                             ) : (
                               <Film className="h-3 w-3 text-[#E5A93B]" />
                             )}
-                            <span>{isMusic ? 'Music' : 'Movie request'}</span>
+                            <span>
+                              {isMusic ? 'Music' : isMovieUpload ? 'Movie upload' : 'Movie request'}
+                            </span>
                           </span>
                           <span className="text-[11px] text-[#71717A]">
                             {formatTime(new Date(sub.created_at_ms).toISOString())}
@@ -314,6 +320,14 @@ export function MySubmissionsModal({
                         preload="none"
                         src={sub.file_url}
                         className="h-9 max-w-[260px]"
+                      />
+                    ) : isMovieUpload && sub.file_url ? (
+                      <video
+                        controls
+                        preload="metadata"
+                        poster={sub.cover_url || undefined}
+                        src={sub.file_url}
+                        className="max-h-36 w-full max-w-[260px] rounded-lg bg-black object-contain"
                       />
                     ) : (
                       <span />

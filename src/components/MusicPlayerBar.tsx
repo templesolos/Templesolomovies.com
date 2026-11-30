@@ -1,9 +1,8 @@
-import { memo, useEffect } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   BellOff,
   ChevronDown,
-  ChevronUp,
   ExternalLink,
   LogOut,
   Music2,
@@ -13,9 +12,15 @@ import {
   SkipForward,
   X,
 } from 'lucide-react';
-import { useMusicPlayer, useMusicProgress } from '../contexts/MusicPlayerContext';
+import {
+  useMusicPlayer,
+  useMusicProgress,
+  type MusicPlaybackRate,
+} from '../contexts/MusicPlayerContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { BeatVisualizerBars, CoolBeatVolumePanel } from './CoolBeatControls';
+import { CoolBeatVolumePanel } from './CoolBeatControls';
+
+const PLAYBACK_RATES: MusicPlaybackRate[] = [0.75, 1, 1.25, 1.5, 2];
 
 function formatClock(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -31,6 +36,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
     isPlaying,
     noticeMessage,
     playbackMode,
+    playbackRate,
     isExpanded,
     isMiniDismissed,
     spotifyStatus,
@@ -41,6 +47,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
     notificationPermission,
     setVolumeBoost,
     setBeatMode,
+    setPlaybackRate,
     playTrack,
     togglePlayPause,
     nextTrack,
@@ -55,6 +62,11 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
   const { currentTimeSec, durationSec } = useMusicProgress();
   const { isMicBusy } = usePWAInstall();
 
+  const [isMinimizedToPill, setIsMinimizedToPill] = useState(false);
+  const [swipeOffsetY, setSwipeOffsetY] = useState(0);
+  const swipeStartYRef = useRef<number | null>(null);
+  const suppressMiniClickRef = useRef(false);
+
   useEffect(() => {
     if (isMicBusy && isExpanded) {
       setExpanded(false);
@@ -68,154 +80,147 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
   const progressPct =
     durationSec > 0 ? Math.min(100, Math.max(0, (currentTimeSec / durationSec) * 100)) : 0;
 
+  const handleMiniPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    swipeStartYRef.current = e.clientY;
+    setSwipeOffsetY(0);
+  };
+
+  const handleMiniPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (swipeStartYRef.current === null) return;
+    const delta = Math.max(0, e.clientY - swipeStartYRef.current);
+    if (delta > 6) {
+      setSwipeOffsetY(Math.min(52, delta));
+    }
+  };
+
+  const handleMiniPointerUp = (e: React.PointerEvent<HTMLElement>) => {
+    if (swipeStartYRef.current === null) return;
+    const delta = e.clientY - swipeStartYRef.current;
+    swipeStartYRef.current = null;
+    setSwipeOffsetY(0);
+    if (delta > 34) {
+      suppressMiniClickRef.current = true;
+      window.setTimeout(() => {
+        suppressMiniClickRef.current = false;
+      }, 120);
+      setIsMinimizedToPill(true);
+    }
+  };
+
   return (
     <>
-      {/* Fixed Mini Player above mobile BottomNavBar with env(safe-area-inset-bottom) */}
-      <aside
-        aria-label="Music Mini Player"
-        className="fixed left-2 right-2 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] lg:left-auto lg:right-5 lg:bottom-5 lg:w-[430px] z-30 rounded-2xl border border-[#E5A93B]/45 bg-[#09090B] shadow-md lg:shadow-2xl overflow-hidden touch-manipulation"
-      >
-        {/* Top Progress Line */}
-        <div className="h-1 w-full bg-[#27272A]">
-          <div
-            className="h-full bg-[#E5A93B] transition-[width] duration-200"
-            style={{ width: `${progressPct}%` }}
-          />
-        </div>
-
-        <div className="flex items-center justify-between gap-2 px-3 py-2">
-          {/* Expandable Track Info Trigger */}
+      {isMinimizedToPill && !isExpanded ? (
+        <div className="fixed right-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] lg:right-5 lg:bottom-20 z-30">
           <button
             type="button"
-            onClick={() => setExpanded(true)}
-            aria-label={`Expand full player for ${currentTrack.title}`}
-            className="flex min-h-[44px] flex-1 items-center gap-2.5 min-w-0 text-left touch-manipulation cursor-pointer"
+            onClick={() => setIsMinimizedToPill(false)}
+            aria-label={`Restore music player for ${currentTrack.title}`}
+            className="min-h-[48px] min-w-[48px] inline-flex items-center gap-2 rounded-full border border-[#E5A93B]/60 bg-[#09090B]/95 px-3 shadow-2xl backdrop-blur-md text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer touch-manipulation"
           >
-            {currentTrack.artworkUrl ? (
-              <img
-                src={currentTrack.artworkUrl}
-                alt={`${currentTrack.title} cover`}
-                className="h-10 w-10 rounded-lg border border-[#27272A] object-cover shrink-0"
-              />
-            ) : (
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#27272A] bg-[#18181B] shrink-0">
-                <Music2 className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
-              </div>
-            )}
-
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-[#FAFAFA] truncate flex items-center gap-1.5">
-                {isPlaying && (
-                  <span
-                    className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shrink-0"
-                    title="Playing in background until paused"
-                  />
-                )}
-                <span className="truncate">{currentTrack.title}</span>
-              </p>
-              <p className="text-[11px] text-[#A1A1AA] truncate">
-                {currentTrack.artist} ·{' '}
-                <span className="text-[#E5A93B]">
-                  {playbackMode === 'spotify-sdk'
-                    ? 'Spotify Full'
-                    : playbackMode === 'temple-upload'
-                    ? 'Temple Music'
-                    : playbackMode === 'local-audio'
-                    ? 'Phone Audio'
-                    : '30s Preview'}
-                </span>
-                {isPlaying && (
-                  <span className="ml-1 text-emerald-400">· Background On</span>
-                )}
-                {volumePct > 100 && (
-                  <span className="ml-1 text-emerald-300 font-mono">· {volumePct}%</span>
-                )}
-              </p>
-            </div>
+            <span className="relative flex h-8 w-8 items-center justify-center rounded-full bg-[#E5A93B] text-[#09090B] shrink-0">
+              <Music2 className="h-4 w-4" aria-hidden="true" />
+              {isPlaying && (
+                <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 border border-[#09090B] animate-pulse" />
+              )}
+            </span>
+            <span className="max-w-[110px] truncate text-xs font-semibold">
+              {currentTrack.title}
+            </span>
           </button>
+        </div>
+      ) : (
+        /* Fixed 64px Compact Mini Player above BottomNavBar (swipe down to minimize to pill) */
+        <aside
+          aria-label="Music Mini Player"
+          onPointerDown={handleMiniPointerDown}
+          onPointerMove={handleMiniPointerMove}
+          onPointerUp={handleMiniPointerUp}
+          onPointerCancel={() => {
+            swipeStartYRef.current = null;
+            setSwipeOffsetY(0);
+          }}
+          style={
+            swipeOffsetY > 0
+              ? { transform: `translateY(${swipeOffsetY}px)` }
+              : undefined
+          }
+          className="fixed left-2 right-2 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] lg:left-auto lg:right-5 lg:bottom-20 lg:w-[430px] z-30 rounded-2xl border border-[#E5A93B]/45 bg-[#09090B] shadow-md lg:shadow-2xl overflow-hidden touch-manipulation transition-transform duration-150"
+        >
+          {/* Thin Top Progress Line */}
+          <div className="h-1 w-full bg-[#27272A]">
+            <div
+              className="h-full bg-[#E5A93B] transition-[width] duration-200"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
 
-          {/* Mini Beat Visualizer + Transport Controls */}
-          <div className="flex items-center gap-1 shrink-0">
-            <div className="hidden sm:flex items-center mr-1">
-              <BeatVisualizerBars
-                mediaElement={activeAudioElement}
-                isPlaying={isPlaying}
-                beatMode={beatMode}
-                barCount={5}
-                heightClass="h-5"
-              />
-            </div>
+          <div className="flex h-[60px] items-center justify-between gap-2 px-2.5">
+            {/* Expandable Track Info Trigger: Album Art + 14px Single-line Title & Artist */}
+            <button
+              type="button"
+              onClick={() => {
+                if (suppressMiniClickRef.current) return;
+                setExpanded(true);
+              }}
+              aria-label={`Expand full player for ${currentTrack.title}`}
+              className="flex min-h-[48px] flex-1 items-center gap-2.5 min-w-0 text-left touch-manipulation cursor-pointer"
+            >
+              {currentTrack.artworkUrl ? (
+                <img
+                  src={currentTrack.artworkUrl}
+                  alt={`${currentTrack.title} cover`}
+                  className="h-10 w-10 rounded-lg border border-[#27272A] object-cover shrink-0"
+                />
+              ) : (
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#27272A] bg-[#18181B] shrink-0">
+                  <Music2 className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
+                </div>
+              )}
 
-            {notificationPermission !== 'unsupported' && (
+              <div className="min-w-0 flex-1">
+                <p className="text-[14px] leading-tight text-[#FAFAFA] truncate">
+                  <span className="font-semibold">{currentTrack.title}</span>
+                  <span className="text-[#A1A1AA] font-normal"> · {currentTrack.artist}</span>
+                </p>
+              </div>
+            </button>
+
+            {/* Transport Controls: Play/Pause, Next, Close (all 48x48px, gap-2) */}
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => void toggleMusicNotifications()}
-                aria-label={
-                  showMusicNotifications && notificationPermission === 'granted'
-                    ? 'Now Playing notifications active (tap to mute)'
-                    : 'Show playing music in app notifications'
-                }
-                title={
-                  showMusicNotifications && notificationPermission === 'granted'
-                    ? 'Shown in app notifications'
-                    : 'Enable Now Playing notifications'
-                }
-                className={`min-h-[44px] min-w-[36px] flex items-center justify-center rounded-xl border transition-colors touch-manipulation cursor-pointer ${
-                  showMusicNotifications && notificationPermission === 'granted'
-                    ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
-                    : 'border-[#27272A] bg-[#111114] text-[#A1A1AA] hover:border-[#E5A93B] hover:text-[#E5A93B]'
-                }`}
+                onClick={() => void togglePlayPause()}
+                aria-label={isPlaying ? 'Pause music' : 'Play music'}
+                className="h-12 w-12 flex items-center justify-center rounded-xl bg-[#E5A93B] text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.96] transition-all touch-manipulation cursor-pointer"
               >
-                {showMusicNotifications && notificationPermission !== 'denied' ? (
-                  <Bell className="h-4 w-4" aria-hidden="true" />
+                {isPlaying ? (
+                  <Pause className="h-5 w-5 fill-current" aria-hidden="true" />
                 ) : (
-                  <BellOff className="h-4 w-4" aria-hidden="true" />
+                  <Play className="h-5 w-5 fill-current ml-0.5" aria-hidden="true" />
                 )}
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => void togglePlayPause()}
-              aria-label={isPlaying ? 'Pause music' : 'Play music'}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#E5A93B] text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.96] transition-all touch-manipulation cursor-pointer"
-            >
-              {isPlaying ? (
-                <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
-              ) : (
-                <Play className="h-4 w-4 fill-current ml-0.5" aria-hidden="true" />
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={() => void nextTrack()}
+                aria-label="Next track"
+                className="h-12 w-12 flex items-center justify-center rounded-xl border border-[#27272A] bg-[#111114] text-[#FAFAFA] hover:border-[#E5A93B] hover:text-[#E5A93B] touch-manipulation cursor-pointer"
+              >
+                <SkipForward className="h-5 w-5" aria-hidden="true" />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => void nextTrack()}
-              aria-label="Next track"
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl border border-[#27272A] bg-[#111114] text-[#FAFAFA] hover:border-[#E5A93B] hover:text-[#E5A93B] touch-manipulation cursor-pointer"
-            >
-              <SkipForward className="h-4 w-4" aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setExpanded(true)}
-              aria-label="Open full music player"
-              className="min-h-[44px] min-w-[36px] flex items-center justify-center rounded-xl text-[#A1A1AA] hover:text-[#FAFAFA] touch-manipulation cursor-pointer"
-            >
-              <ChevronUp className="h-4 w-4" aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              onClick={dismissMiniPlayer}
-              aria-label="Close music mini player"
-              className="min-h-[44px] min-w-[36px] flex items-center justify-center rounded-xl text-[#71717A] hover:text-[#FAFAFA] touch-manipulation cursor-pointer"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
+              <button
+                type="button"
+                onClick={dismissMiniPlayer}
+                aria-label="Close music mini player"
+                className="h-12 w-12 flex items-center justify-center rounded-xl text-[#71717A] hover:text-[#FAFAFA] touch-manipulation cursor-pointer"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
           </div>
-        </div>
-      </aside>
+        </aside>
+      )}
 
       {/* Expandable Full Music Player Sheet */}
       {isExpanded && (
@@ -231,40 +236,40 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
             className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-[#E5A93B]/45 bg-[#09090B] px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-6 shadow-2xl space-y-5"
           >
             {/* Header Bar */}
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => setExpanded(false)}
                 aria-label="Collapse full player"
-                className="min-h-[44px] min-w-[44px] -ml-2 flex items-center justify-center rounded-xl text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
+                className="min-h-[48px] min-w-[48px] -ml-2 flex items-center justify-center rounded-xl text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
               >
                 <ChevronDown className="h-5 w-5" aria-hidden="true" />
               </button>
 
-              <div className="text-center min-w-0">
-                <p className="text-[11px] font-mono uppercase tracking-wider text-[#E5A93B]">
+              <div className="text-center min-w-0 flex-1">
+                <p className="text-[11px] font-mono uppercase tracking-wider text-[#E5A93B] truncate">
                   {playbackMode === 'spotify-sdk'
                     ? 'Spotify Premium · Full Song'
                     : playbackMode === 'temple-upload'
                     ? 'Temple Music · Full Uploaded Track'
                     : playbackMode === 'local-audio'
                     ? 'Phone Storage · Full Local Audio'
-                    : '30-Second Legal Preview · HTML5 Audio'}
+                    : '30s Preview · HTML5 Audio'}
                 </p>
                 {notificationPermission !== 'unsupported' && (
                   <button
                     type="button"
                     onClick={() => void toggleMusicNotifications()}
-                    className="mt-1 inline-flex items-center gap-1 text-[11px] text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
+                    className="mt-1 min-h-[48px] inline-flex items-center gap-1.5 px-2 text-[11px] text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
                   >
                     {showMusicNotifications && notificationPermission === 'granted' ? (
                       <>
-                        <Bell className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                        <Bell className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                         <span className="text-emerald-400">In App Notifications · Plays in Background</span>
                       </>
                     ) : (
                       <>
-                        <BellOff className="h-3 w-3 text-[#71717A]" aria-hidden="true" />
+                        <BellOff className="h-3.5 w-3.5 text-[#71717A]" aria-hidden="true" />
                         <span>Tap to show Now Playing in Notifications</span>
                       </>
                     )}
@@ -276,7 +281,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                 type="button"
                 onClick={() => setExpanded(false)}
                 aria-label="Close full player"
-                className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-xl text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
+                className="min-h-[48px] min-w-[48px] -mr-2 flex items-center justify-center rounded-xl text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
               >
                 <X className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -331,7 +336,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                 value={Math.min(currentTimeSec, durationSec)}
                 onChange={(e) => void seekTo(Number(e.target.value))}
                 aria-label="Track playback position"
-                className="w-full accent-[#E5A93B] cursor-pointer h-2"
+                className="w-full accent-[#E5A93B] cursor-pointer h-3"
               />
               <div className="flex items-center justify-between font-mono text-xs tabular-nums text-[#A1A1AA]">
                 <span>{formatClock(currentTimeSec)}</span>
@@ -343,7 +348,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
             </div>
 
             {/* Transport Controls */}
-            <div className="flex items-center justify-center gap-5">
+            <div className="flex items-center justify-center gap-4">
               <button
                 type="button"
                 onClick={() => void prevTrack()}
@@ -376,6 +381,33 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
               </button>
             </div>
 
+            {/* Playback Speed Controls */}
+            <div className="rounded-xl border border-[#27272A] bg-[#111114] p-3 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-[#FAFAFA]">Playback speed</span>
+                <span className="font-mono text-[#E5A93B]">{playbackRate}x</span>
+              </div>
+              <div className="grid grid-cols-5 gap-2">
+                {PLAYBACK_RATES.map((rate) => {
+                  const active = playbackRate === rate;
+                  return (
+                    <button
+                      key={rate}
+                      type="button"
+                      onClick={() => setPlaybackRate(rate)}
+                      className={`min-h-[48px] rounded-xl font-mono text-xs font-semibold border transition-colors cursor-pointer ${
+                        active
+                          ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
+                          : 'border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:border-[#E5A93B]'
+                      }`}
+                    >
+                      {rate}x
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* 200% Volume Booster + Cool Beat Visualizer & EQ */}
             <CoolBeatVolumePanel
               volumePct={volumePct}
@@ -386,7 +418,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
               onChangeBeatMode={setBeatMode}
             />
 
-            {/* Open Full Track in Spotify / Boomplay (external streaming tracks only) */}
+            {/* Open Full Track in Spotify / Boomplay */}
             {currentTrack.source !== 'local-device' && currentTrack.source !== 'temple-upload' && (
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -394,7 +426,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                     href={currentTrack.spotifyUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+                    className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition-colors"
                   >
                     <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>Open in Spotify</span>
@@ -404,7 +436,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                     href={currentTrack.boomplayUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#E5A93B]/45 bg-[#E5A93B]/10 px-4 py-2.5 text-xs font-semibold text-[#E5A93B] hover:bg-[#E5A93B]/20 transition-colors"
+                    className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#E5A93B]/45 bg-[#E5A93B]/10 px-4 py-2.5 text-xs font-semibold text-[#E5A93B] hover:bg-[#E5A93B]/20 transition-colors"
                   >
                     <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>Open in Boomplay</span>
@@ -428,7 +460,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                       <button
                         type="button"
                         onClick={() => void disconnectSpotify()}
-                        className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] px-3 py-1.5 text-xs text-[#D4D4D8] hover:border-red-400 hover:text-red-300 cursor-pointer"
+                        className="min-h-[48px] inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] px-3 py-1.5 text-xs text-[#D4D4D8] hover:border-red-400 hover:text-red-300 cursor-pointer"
                       >
                         <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Log out</span>
@@ -447,7 +479,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                       <button
                         type="button"
                         onClick={() => void connectSpotify()}
-                        className="min-h-[44px] inline-flex items-center justify-center rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
+                        className="min-h-[48px] inline-flex items-center justify-center rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-emerald-400 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         Log in with Spotify
                       </button>
@@ -461,7 +493,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
             {tracks.length > 1 && (
               <div className="space-y-2">
                 <p className="text-xs font-semibold text-[#A1A1AA]">Up Next ({tracks.length})</p>
-                <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+                <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
                   {tracks.map((item) => {
                     const active = item.id === currentTrack.id;
                     return (
@@ -469,7 +501,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                         key={item.id}
                         type="button"
                         onClick={() => void playTrack(item)}
-                        className={`flex w-full items-center justify-between gap-2.5 rounded-xl border p-2 text-left transition-colors cursor-pointer ${
+                        className={`flex min-h-[48px] w-full items-center justify-between gap-2.5 rounded-xl border p-2 text-left transition-colors cursor-pointer ${
                           active
                             ? 'border-[#E5A93B] bg-[#E5A93B]/10'
                             : 'border-[#27272A] bg-[#111114] hover:border-[#3F3F46]'

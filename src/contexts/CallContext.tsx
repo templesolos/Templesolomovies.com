@@ -43,11 +43,12 @@ import type {
 } from '../types/cinema';
 
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.relay.metered.ca:80' },
   { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
 ];
 
 const RING_TIMEOUT_MS = 30_000;
+const CONNECT_TIMEOUT_MS = 15_000;
 const LOW_DATA_VIDEO_MAX_BPS = 150_000;
 const PERMISSION_SEEN_KEY = 'temple_call_permission_prompt_seen_v1';
 
@@ -67,6 +68,7 @@ export interface ActiveCallSessionState {
   ringingRemote: boolean;
   audioOnlyFallback?: boolean;
   startedAtMs?: number;
+  errorMessage?: string;
 }
 
 export interface RemoteParticipantMedia {
@@ -120,6 +122,7 @@ interface CallContextValue {
   acceptIncomingCall: () => Promise<void>;
   declineIncomingCall: (reason?: 'declined' | 'privacy_blocked') => Promise<void>;
   endCurrentCall: (reason?: string) => Promise<void>;
+  retryCurrentCall: () => Promise<void>;
   blockAndDeclineIncoming: () => Promise<void>;
   toggleMute: () => void;
   toggleSpeaker: () => Promise<void>;
@@ -189,6 +192,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const iceRestartCountRef = useRef<Map<string, number>>(new Map());
   const iceServersRef = useRef<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
   const ringTimerRef = useRef<number | null>(null);
+  const connectWatchdogRef = useRef<number | null>(null);
+  const relayRetryUsedRef = useRef<boolean>(false);
+  const loggedCandidateTypesRef = useRef<Set<string>>(new Set());
+  const triggerRelayRetryOrFailRef = useRef<(callId: string) => Promise<void>>(async () => {});
+  const startConnectWatchdogRef = useRef<(callId: string) => void>(() => {});
   const toneIntervalRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const processedSignalsRef = useRef<Set<string>>(new Set());
@@ -282,17 +290,18 @@ export function CallProvider({ children }: { children: ReactNode }) {
     try {
       const token = await getIdToken();
       if (!token) return DEFAULT_ICE_SERVERS;
-      const res = await fetch(resolveApiUrl('/api/calls/ice-servers'), {
+      const res = await fetch(resolveApiUrl('/api/ice-servers'), {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) return DEFAULT_ICE_SERVERS;
       const data = (await res.json()) as { iceServers?: RTCIceServer[] };
       if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
         iceServersRef.current = data.iceServers;
+        console.info(`[WebRTC] ICE servers loaded (count=${data.iceServers.length})`);
         return data.iceServers;
       }
     } catch {
-      // Fallback to Google STUN
+      // Fallback to public STUN
     }
     return DEFAULT_ICE_SERVERS;
   }, [getIdToken]);
@@ -438,11 +447,67 @@ export function CallProvider({ children }: { children: ReactNode }) {
     []
   );
 
+  const clearConnectWatchdog = useCallback(() => {
+    if (connectWatchdogRef.current !== null) {
+      window.clearTimeout(connectWatchdogRef.current);
+      connectWatchdogRef.current = null;
+    }
+  }, []);
+
+  const logSelectedCandidateType = useCallback(
+    async (callId: string, remoteUid: string, pc: RTCPeerConnection) => {
+      const logKey = `${callId}:${remoteUid}`;
+      if (loggedCandidateTypesRef.current.has(logKey)) return;
+      try {
+        const stats = await pc.getStats();
+        let selectedPairId: string | null = null;
+        let localCandidateId: string | null = null;
+
+        stats.forEach((report) => {
+          if (report.type === 'transport' && typeof (report as { selectedCandidatePairId?: string }).selectedCandidatePairId === 'string') {
+            selectedPairId = (report as { selectedCandidatePairId?: string }).selectedCandidatePairId || null;
+          }
+        });
+
+        stats.forEach((report) => {
+          if (report.type === 'candidate-pair') {
+            const pair = report as { id: string; state?: string; nominated?: boolean; localCandidateId?: string };
+            if (
+              (selectedPairId && pair.id === selectedPairId) ||
+              (!selectedPairId && pair.state === 'succeeded' && pair.nominated)
+            ) {
+              localCandidateId = pair.localCandidateId || null;
+            }
+          }
+        });
+
+        if (localCandidateId) {
+          const localReport = stats.get(localCandidateId) as { candidateType?: string } | undefined;
+          const cType = localReport?.candidateType || 'unknown';
+          const normalized =
+            cType === 'relay'
+              ? 'relay (TURN)'
+              : cType === 'srflx' || cType === 'prflx'
+                ? 'srflx (STUN)'
+                : cType;
+          loggedCandidateTypesRef.current.add(logKey);
+          console.info(`[WebRTC] Call connected using candidate type: ${normalized}`);
+        }
+      } catch {
+        // Ignore stats errors
+      }
+    },
+    []
+  );
+
   const cleanupCallResources = useCallback(() => {
     if (ringTimerRef.current !== null) {
       window.clearTimeout(ringTimerRef.current);
       ringTimerRef.current = null;
     }
+    clearConnectWatchdog();
+    relayRetryUsedRef.current = false;
+    loggedCandidateTypesRef.current.clear();
     stopRingToneAndVibrate();
 
     peersRef.current.forEach((pc) => {
@@ -481,7 +546,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setWeakNetwork(false);
     setWeakNetworkDismissed(false);
     setCallState(null);
-  }, [stopRingToneAndVibrate]);
+  }, [clearConnectWatchdog, stopRingToneAndVibrate]);
 
   const applyVideoBitrateCap = useCallback(async (pc: RTCPeerConnection, lowData: boolean) => {
     for (const sender of pc.getSenders()) {
@@ -500,13 +565,22 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const createPeerConnection = useCallback(
-    (callId: string, remoteUid: string, remoteName: string, remoteAvatar: string): RTCPeerConnection => {
+    (
+      callId: string,
+      remoteUid: string,
+      remoteName: string,
+      remoteAvatar: string,
+      iceTransportPolicy: RTCIceTransportPolicy = 'all'
+    ): RTCPeerConnection => {
       const existing = peersRef.current.get(remoteUid);
       if (existing && existing.connectionState !== 'closed') {
         return existing;
       }
 
-      const pc = new RTCPeerConnection({ iceServers: iceServersRef.current });
+      const pc = new RTCPeerConnection({
+        iceServers: iceServersRef.current,
+        iceTransportPolicy,
+      });
       peersRef.current.set(remoteUid, pc);
 
       setRemoteMediaMap((prev) => ({
@@ -559,40 +633,39 @@ export function CallProvider({ children }: { children: ReactNode }) {
             },
           };
         });
-        stopRingToneAndVibrate();
-        setCallState((prev) => {
-          if (!prev || prev.callId !== callId) return prev;
-          if (prev.status === 'connected') return prev;
-          return {
-            ...prev,
-            status: 'connected',
-            startedAtMs: prev.startedAtMs || Date.now(),
-          };
-        });
       };
 
       pc.oniceconnectionstatechange = () => {
         const st = pc.iceConnectionState;
         if (st === 'connected' || st === 'completed') {
+          clearConnectWatchdog();
           iceRestartCountRef.current.set(remoteUid, 0);
           stopRingToneAndVibrate();
+          void logSelectedCandidateType(callId, remoteUid, pc);
           setCallState((prev) => {
             if (!prev || prev.callId !== callId) return prev;
             if (prev.status === 'connected') return prev;
             return {
               ...prev,
               status: 'connected',
+              errorMessage: undefined,
               startedAtMs: prev.startedAtMs || Date.now(),
             };
           });
-        } else if (st === 'disconnected' || st === 'failed') {
+        } else if (st === 'failed') {
+          const cur = callStateRef.current;
+          if (!cur || cur.callId !== callId) return;
+          if (cur.status !== 'connected') {
+            void triggerRelayRetryOrFailRef.current(callId);
+            return;
+          }
           const attempts = iceRestartCountRef.current.get(remoteUid) || 0;
-          if (attempts < 2 && callStateRef.current?.callId === callId) {
+          if (attempts < 2) {
             iceRestartCountRef.current.set(remoteUid, attempts + 1);
             try {
               pc.restartIce();
               const myUid = myIdentityRef.current.uid;
-              if (myUid && (callStateRef.current.callerUid === myUid || myUid < remoteUid)) {
+              if (myUid && (cur.callerUid === myUid || myUid < remoteUid)) {
                 void pc
                   .createOffer({ iceRestart: true })
                   .then((offer) => pc.setLocalDescription(offer).then(() => offer))
@@ -618,9 +691,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
             } catch {
               // Ignore restart error
             }
-          } else if (callStateRef.current?.callId === callId && !callStateRef.current.isGroup) {
+          } else if (!cur.isGroup) {
             socialRef.current.onNotify('Call connection dropped.');
-            void logFinalCallHistory(callStateRef.current, 'completed');
+            void logFinalCallHistory(cur, 'completed');
             cleanupCallResources();
           }
         }
@@ -631,11 +704,138 @@ export function CallProvider({ children }: { children: ReactNode }) {
     [
       applyVideoBitrateCap,
       cleanupCallResources,
+      clearConnectWatchdog,
       logFinalCallHistory,
+      logSelectedCandidateType,
       sendSignalToPeer,
       stopRingToneAndVibrate,
     ]
   );
+
+  const startConnectWatchdog = useCallback(
+    (callId: string) => {
+      clearConnectWatchdog();
+      connectWatchdogRef.current = window.setTimeout(() => {
+        const cur = callStateRef.current;
+        if (!cur || cur.callId !== callId) return;
+        if (cur.status === 'connected' || cur.status === 'ended' || cur.status === 'failed') {
+          return;
+        }
+        void triggerRelayRetryOrFailRef.current(callId);
+      }, CONNECT_TIMEOUT_MS);
+    },
+    [clearConnectWatchdog]
+  );
+  startConnectWatchdogRef.current = startConnectWatchdog;
+
+  const triggerRelayRetryOrFail = useCallback(
+    async (callId: string) => {
+      const current = callStateRef.current;
+      const me = myIdentityRef.current;
+      if (!current || current.callId !== callId || !me.uid) return;
+      if (current.status === 'connected' || current.status === 'ended' || current.status === 'failed') {
+        return;
+      }
+
+      clearConnectWatchdog();
+
+      if (relayRetryUsedRef.current) {
+        console.warn('[WebRTC] Relay TURN retry failed after 15s');
+        stopRingToneAndVibrate();
+        peersRef.current.forEach((pc) => {
+          try {
+            pc.onicecandidate = null;
+            pc.ontrack = null;
+            pc.oniceconnectionstatechange = null;
+            pc.close();
+          } catch {
+            // Ignore
+          }
+        });
+        peersRef.current.clear();
+        pendingIceRef.current.clear();
+        iceRestartCountRef.current.clear();
+        setCallState((prev) =>
+          prev && prev.callId === callId
+            ? {
+                ...prev,
+                status: 'failed',
+                errorMessage: "Couldn't connect. Check your network",
+              }
+            : prev
+        );
+        return;
+      }
+
+      relayRetryUsedRef.current = true;
+      console.info('[WebRTC] Connection timed out; retrying once with iceTransportPolicy: "relay"');
+
+      peersRef.current.forEach((pc) => {
+        try {
+          pc.onicecandidate = null;
+          pc.ontrack = null;
+          pc.oniceconnectionstatechange = null;
+          pc.close();
+        } catch {
+          // Ignore
+        }
+      });
+      peersRef.current.clear();
+      pendingIceRef.current.clear();
+      iceRestartCountRef.current.clear();
+
+      setCallState((prev) =>
+        prev && prev.callId === callId
+          ? { ...prev, status: 'reconnecting', errorMessage: undefined }
+          : prev
+      );
+
+      await fetchIceServers();
+
+      const remotes = current.participantUids.filter((u) => u !== me.uid);
+      for (const remoteUid of remotes) {
+        const pc = createPeerConnection(
+          callId,
+          remoteUid,
+          current.participantNames[remoteUid] || 'Member',
+          current.participantAvatars[remoteUid] || '',
+          'relay'
+        );
+        if (current.callerUid === me.uid || !current.isGroup || me.uid < remoteUid) {
+          try {
+            const offer = await pc.createOffer({ iceRestart: true });
+            await pc.setLocalDescription(offer);
+            sendSignalToPeer({
+              type: 'call-offer',
+              callId,
+              fromUid: me.uid,
+              fromName: me.displayName,
+              fromAvatar: me.avatarUrl,
+              toUid: remoteUid,
+              mode: current.mode,
+              isGroup: current.isGroup,
+              groupId: current.groupId,
+              groupName: current.groupName,
+              participantUids: current.participantUids,
+              sdp: offer,
+            });
+          } catch {
+            // Ignore offer retry error
+          }
+        }
+      }
+
+      startConnectWatchdogRef.current(callId);
+    },
+    [
+      clearConnectWatchdog,
+      createPeerConnection,
+      fetchIceServers,
+      sendSignalToPeer,
+      stopRingToneAndVibrate,
+    ]
+  );
+  triggerRelayRetryOrFailRef.current = triggerRelayRetryOrFail;
 
   const flushBufferedIce = useCallback(async (remoteUid: string, pc: RTCPeerConnection) => {
     const queue = pendingIceRef.current.get(remoteUid);
@@ -816,15 +1016,26 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
         const current = callStateRef.current;
 
-        // Already in the same group call -> establish mesh peer connection
-        if (current && current.callId === ev.callId && (current.status === 'connected' || current.status === 'connecting')) {
+        // Already in the same call -> handle mesh offer, re-offer, or relay retry offer
+        if (
+          current &&
+          current.callId === ev.callId &&
+          (current.status === 'connected' ||
+            current.status === 'connecting' ||
+            current.status === 'reconnecting' ||
+            current.status === 'failed')
+        ) {
           if (ev.sdp) {
             const pc = createPeerConnection(
               ev.callId,
               fromUid,
               current.participantNames[fromUid] || ev.fromName || 'Member',
-              current.participantAvatars[fromUid] || ev.fromAvatar || ''
+              current.participantAvatars[fromUid] || ev.fromAvatar || '',
+              relayRetryUsedRef.current ? 'relay' : 'all'
             );
+            if (pc.signalingState !== 'stable') {
+              await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+            }
             await pc.setRemoteDescription(new RTCSessionDescription(ev.sdp)).catch(() => {});
             await flushBufferedIce(fromUid, pc);
             if (ev.sdp.type === 'offer') {
@@ -917,11 +1128,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
           prev && prev.callId === ev.callId
             ? {
                 ...prev,
-                status: prev.status === 'connected' ? 'connected' : 'connecting',
+                status:
+                  prev.status === 'connected'
+                    ? 'connected'
+                    : prev.status === 'reconnecting'
+                      ? 'reconnecting'
+                      : 'connecting',
                 startedAtMs: prev.startedAtMs || Date.now(),
               }
             : prev
         );
+        startConnectWatchdog(ev.callId);
         return;
       }
 
@@ -1033,6 +1250,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       logFinalCallHistory,
       pauseAllAppMedia,
       sendSignalToPeer,
+      startConnectWatchdog,
       startRingTone,
       stopRingToneAndVibrate,
     ]
@@ -1698,6 +1916,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       updatedAtClientMs: Date.now(),
       updatedAt: serverTimestamp(),
     }).catch(() => {});
+
+    startConnectWatchdog(current.callId);
   }, [
     acquireLocalMedia,
     createPeerConnection,
@@ -1705,6 +1925,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     flushBufferedIce,
     pauseAllAppMedia,
     sendSignalToPeer,
+    startConnectWatchdog,
     stopRingToneAndVibrate,
   ]);
 
@@ -1797,6 +2018,71 @@ export function CallProvider({ children }: { children: ReactNode }) {
     },
     [cleanupCallResources, logFinalCallHistory, sendSignalToPeer]
   );
+
+  const retryCurrentCall = useCallback(async () => {
+    const current = callStateRef.current;
+    const me = myIdentityRef.current;
+    if (!current || !me.uid) return;
+
+    clearConnectWatchdog();
+    relayRetryUsedRef.current = false;
+    loggedCandidateTypesRef.current.clear();
+
+    peersRef.current.forEach((pc) => {
+      try {
+        pc.onicecandidate = null;
+        pc.ontrack = null;
+        pc.oniceconnectionstatechange = null;
+        pc.close();
+      } catch {
+        // Ignore
+      }
+    });
+    peersRef.current.clear();
+    pendingIceRef.current.clear();
+    iceRestartCountRef.current.clear();
+
+    setCallState((prev) =>
+      prev && prev.callId === current.callId
+        ? { ...prev, status: 'connecting', errorMessage: undefined }
+        : prev
+    );
+
+    await fetchIceServers();
+
+    const remotes = current.participantUids.filter((u) => u !== me.uid);
+    for (const remoteUid of remotes) {
+      const pc = createPeerConnection(
+        current.callId,
+        remoteUid,
+        current.participantNames[remoteUid] || 'Member',
+        current.participantAvatars[remoteUid] || '',
+        'all'
+      );
+      try {
+        const offer = await pc.createOffer({ iceRestart: true });
+        await pc.setLocalDescription(offer);
+        sendSignalToPeer({
+          type: 'call-offer',
+          callId: current.callId,
+          fromUid: me.uid,
+          fromName: me.displayName,
+          fromAvatar: me.avatarUrl,
+          toUid: remoteUid,
+          mode: current.mode,
+          isGroup: current.isGroup,
+          groupId: current.groupId,
+          groupName: current.groupName,
+          participantUids: current.participantUids,
+          sdp: offer,
+        });
+      } catch {
+        // Ignore offer retry error
+      }
+    }
+
+    startConnectWatchdog(current.callId);
+  }, [clearConnectWatchdog, createPeerConnection, fetchIceServers, sendSignalToPeer, startConnectWatchdog]);
 
   const broadcastMediaState = useCallback(
     (nextMuted: boolean, nextCameraOff: boolean) => {
@@ -1997,6 +2283,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       acceptIncomingCall,
       declineIncomingCall,
       endCurrentCall,
+      retryCurrentCall,
       blockAndDeclineIncoming,
       toggleMute,
       toggleSpeaker,
@@ -2026,6 +2313,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       acceptIncomingCall,
       declineIncomingCall,
       endCurrentCall,
+      retryCurrentCall,
       blockAndDeclineIncoming,
       toggleMute,
       toggleSpeaker,

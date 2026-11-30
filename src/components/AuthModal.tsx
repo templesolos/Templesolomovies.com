@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { X, Mail, Lock, User as UserIcon, ExternalLink, Loader2 } from 'lucide-react';
+import {
+  AtSign,
+  CheckCircle2,
+  ExternalLink,
+  Loader2,
+  Lock,
+  Mail,
+  User as UserIcon,
+  X,
+  XCircle,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { checkUsernameAvailability } from '../services/socialService';
+import { validateUsername } from '../utils/username';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 interface AuthModalProps {
@@ -114,6 +126,11 @@ export function AuthModal({
   } = useAuth();
   const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
   const [displayName, setDisplayName] = useState('');
+  const [username, setUsername] = useState('');
+  const [usernameChecking, setUsernameChecking] = useState(false);
+  const [usernameAvailable, setUsernameAvailable] = useState<boolean | null>(null);
+  const [usernameError, setUsernameError] = useState('');
+  const [usernameSuggestions, setUsernameSuggestions] = useState<string[]>([]);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -162,6 +179,10 @@ export function AuthModal({
       setMode(initialMode);
       setIsGoogleSubmitting(false);
       setGooglePopupStalled(false);
+      setUsernameChecking(false);
+      setUsernameAvailable(null);
+      setUsernameError('');
+      setUsernameSuggestions([]);
       if (!authRedirectError) {
         setError('');
         setGooglePopupFailed(false);
@@ -174,6 +195,47 @@ export function AuthModal({
       clearAuthRedirectError();
     }
   }, [isOpen, initialMode, authRedirectError, clearAuthRedirectError]);
+
+  // 400ms debounced username availability check in signup mode
+  useEffect(() => {
+    if (!isOpen || mode !== 'signup') return;
+    const trimmed = username.trim();
+    if (!trimmed) {
+      setUsernameAvailable(null);
+      setUsernameError('');
+      setUsernameSuggestions([]);
+      setUsernameChecking(false);
+      return;
+    }
+
+    const local = validateUsername(trimmed);
+    if (!local.valid) {
+      setUsernameAvailable(false);
+      setUsernameError(local.error || 'Invalid username.');
+      setUsernameChecking(false);
+      return;
+    }
+
+    let active = true;
+    setUsernameChecking(true);
+    const timer = window.setTimeout(() => {
+      void checkUsernameAvailability({
+        username: local.normalized,
+        displayName,
+      }).then((res) => {
+        if (!active) return;
+        setUsernameChecking(false);
+        setUsernameAvailable(res.available);
+        setUsernameError(res.error || '');
+        setUsernameSuggestions(res.suggestions);
+      });
+    }, 400);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, mode, username, displayName]);
 
   useEffect(() => {
     if (!isOpen || !user) {
@@ -386,6 +448,15 @@ export function AuthModal({
         setError('Please enter a display name.');
         return;
       }
+      const userCheck = validateUsername(username);
+      if (!userCheck.valid) {
+        setError(userCheck.error || 'Please choose a valid username.');
+        return;
+      }
+      if (usernameAvailable === false) {
+        setError(usernameError || 'This username is taken. Please pick another.');
+        return;
+      }
       if (password.length < 6) {
         setError('Password must be at least 6 characters.');
         return;
@@ -399,7 +470,7 @@ export function AuthModal({
     setIsSubmitting(true);
     try {
       if (mode === 'signup') {
-        await signUpWithEmail(email, password, displayName);
+        await signUpWithEmail(email, password, displayName, username);
         onSuccessRef.current?.(`Welcome to templesolosmovies.com, ${displayName.trim()}!`);
       } else {
         await logInWithEmail(email, password);
@@ -537,30 +608,93 @@ export function AuthModal({
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === 'signup' && (
-              <div>
-                <label
-                  htmlFor="auth-display-name"
-                  className="block text-xs font-medium text-[#D4D4D8] mb-1.5"
-                >
-                  Display Name
-                </label>
-                <div className="relative">
-                  <UserIcon
-                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]"
-                    aria-hidden="true"
-                  />
-                  <input
-                    id="auth-display-name"
-                    type="text"
-                    required
-                    maxLength={40}
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="e.g. TempleSolo"
-                    className="w-full rounded-lg border border-[#27272A] bg-[#09090B] py-2.5 pl-9 pr-3 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
-                  />
+              <>
+                <div>
+                  <label
+                    htmlFor="auth-display-name"
+                    className="block text-xs font-medium text-[#D4D4D8] mb-1.5"
+                  >
+                    Display Name
+                  </label>
+                  <div className="relative">
+                    <UserIcon
+                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="auth-display-name"
+                      type="text"
+                      required
+                      maxLength={40}
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder="e.g. TempleSolo"
+                      className="w-full rounded-lg border border-[#27272A] bg-[#09090B] py-2.5 pl-9 pr-3 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
+                    />
+                  </div>
                 </div>
-              </div>
+
+                <div>
+                  <label
+                    htmlFor="auth-username"
+                    className="block text-xs font-medium text-[#D4D4D8] mb-1.5"
+                  >
+                    Username
+                  </label>
+                  <div className="relative">
+                    <AtSign
+                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="auth-username"
+                      type="text"
+                      required
+                      maxLength={20}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      value={username}
+                      onChange={(e) =>
+                        setUsername(e.target.value.toLowerCase().replace(/\s+/g, ''))
+                      }
+                      placeholder="choose_username"
+                      className="w-full rounded-lg border border-[#27272A] bg-[#09090B] py-2.5 pl-9 pr-9 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
+                    />
+                    {usernameChecking && (
+                      <Loader2
+                        className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-[#A1A1AA]"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </div>
+                  {!usernameChecking && usernameAvailable === true && (
+                    <p className="mt-1.5 flex items-center gap-1.5 text-xs text-emerald-400">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Available</span>
+                    </p>
+                  )}
+                  {!usernameChecking && usernameAvailable === false && (
+                    <p className="mt-1.5 flex items-center gap-1.5 text-xs text-red-400">
+                      <XCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{usernameError || 'Taken'}</span>
+                    </p>
+                  )}
+                  {usernameSuggestions.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {usernameSuggestions.map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => setUsername(s)}
+                          className="min-h-[36px] rounded-lg border border-[#27272A] bg-[#18181B] px-2.5 py-1 text-xs text-[#E5A93B] hover:bg-[#27272A] cursor-pointer"
+                        >
+                          @{s}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
             )}
 
             <div>

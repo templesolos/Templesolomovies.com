@@ -139,7 +139,10 @@ export function AdminApprovalsView({
   );
 
   const pendingRequestCount = useMemo(
-    () => livePendingSubmissions.filter((s) => s.type === 'movie_request').length,
+    () =>
+      livePendingSubmissions.filter(
+        (s) => s.type === 'movie_request' || s.type === 'movie'
+      ).length,
     [livePendingSubmissions]
   );
 
@@ -151,13 +154,18 @@ export function AdminApprovalsView({
       return [...serverItems].sort((a, b) => b.created_at_ms - a.created_at_ms);
     }
 
-    const liveForTab = livePendingSubmissions.filter((s) => s.type === activeTab);
+    const matchesActiveTab = (item: SubmissionRecord) =>
+      activeTab === 'music'
+        ? item.type === 'music'
+        : item.type === 'movie_request' || item.type === 'movie';
+
+    const liveForTab = livePendingSubmissions.filter(matchesActiveTab);
     const byId = new Map<string, SubmissionRecord>();
     for (const item of liveForTab) {
       byId.set(item.id, item);
     }
     for (const item of serverItems) {
-      if (item.type === activeTab && item.status === 'pending' && !byId.has(item.id)) {
+      if (matchesActiveTab(item) && item.status === 'pending' && !byId.has(item.id)) {
         // Keep server-fetched older pending items beyond the realtime limit(100)
         // Only keep if it wasn't just moderated out of livePendingSubmissions when total live < 100
         if (livePendingSubmissions.length >= 100) {
@@ -176,7 +184,7 @@ export function AdminApprovalsView({
     const liveMatch = livePendingSubmissions.find((s) => s.id === focusedSubmissionId);
     if (liveMatch) {
       handledFocusRef.current = focusedSubmissionId;
-      setActiveTab(liveMatch.type === 'movie_request' ? 'movie_request' : 'music');
+      setActiveTab(liveMatch.type === 'music' ? 'music' : 'movie_request');
       setPreviewSubmission(liveMatch);
       window.setTimeout(() => {
         cardRefs.current[focusedSubmissionId]?.scrollIntoView({
@@ -193,7 +201,7 @@ export function AdminApprovalsView({
       if (serverMatch.status !== 'pending') {
         setActiveTab('history');
       } else {
-        setActiveTab(serverMatch.type === 'movie_request' ? 'movie_request' : 'music');
+        setActiveTab(serverMatch.type === 'music' ? 'music' : 'movie_request');
       }
       setPreviewSubmission(serverMatch);
       window.setTimeout(() => {
@@ -274,7 +282,9 @@ export function AdminApprovalsView({
       onNotify(
         submission.type === 'music'
           ? `Approved & published "${submission.title}" to Temple Music!`
-          : `Approved movie request "${submission.title}" and notified the requester.`
+          : submission.type === 'movie'
+            ? `Approved & published "${submission.title}" to Temple Cinema!`
+            : `Approved movie request "${submission.title}" and notified the requester.`
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to approve submission.');
@@ -503,6 +513,7 @@ export function AdminApprovalsView({
           ) : (
             displayedItems.map((sub) => {
               const isMusic = sub.type === 'music';
+              const isMovieUpload = sub.type === 'movie';
               const isFocused = focusedSubmissionId === sub.id;
               const isBusy = actingId === sub.id;
               const isRejectOpen = rejectDraftOpenId === sub.id;
@@ -522,7 +533,7 @@ export function AdminApprovalsView({
                   {/* Top Row: Uploader + Type + Time */}
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex items-start gap-3 min-w-0 flex-1">
-                      {isMusic ? (
+                      {isMusic || (isMovieUpload && sub.cover_url) ? (
                         <img
                           src={sub.cover_url || '/app-icon.jpg'}
                           alt={sub.title}
@@ -542,7 +553,9 @@ export function AdminApprovalsView({
                             ) : (
                               <Film className="h-3 w-3" />
                             )}
-                            <span>{isMusic ? 'Music' : 'Movie request'}</span>
+                            <span>
+                              {isMusic ? 'Music' : isMovieUpload ? 'Movie upload' : 'Movie request'}
+                            </span>
                           </span>
                           <span className="text-[11px] text-[#71717A]">
                             {formatTime(new Date(sub.created_at_ms).toISOString())}
@@ -609,7 +622,7 @@ export function AdminApprovalsView({
                     </p>
                   )}
 
-                  {/* Inline Music Play Preview */}
+                  {/* Inline Music / Video Play Preview */}
                   {isMusic && sub.file_url && (
                     <div className="rounded-xl border border-[#27272A] bg-[#0A0A0C] p-2.5">
                       <audio
@@ -621,26 +634,38 @@ export function AdminApprovalsView({
                     </div>
                   )}
 
+                  {isMovieUpload && sub.file_url && (
+                    <div className="rounded-xl border border-[#27272A] bg-[#0A0A0C] p-2.5">
+                      <video
+                        controls
+                        preload="metadata"
+                        poster={sub.cover_url || undefined}
+                        src={sub.file_url}
+                        className="w-full max-h-56 rounded-lg bg-black object-contain"
+                      />
+                    </div>
+                  )}
+
                   {/* Action Buttons */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setPreviewSubmission(sub)}
-                        className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#27272A] bg-[#0A0A0C] px-3.5 py-2 text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
+                        className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl border border-[#27272A] bg-[#0A0A0C] px-3.5 py-2 text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
                       >
                         <Eye className="h-3.5 w-3.5 text-[#E5A93B]" />
                         <span>Preview</span>
                       </button>
 
-                      {!isMusic && onOpenUploadMovieForRequest && (
+                      {!isMusic && !isMovieUpload && onOpenUploadMovieForRequest && (
                         <button
                           type="button"
                           onClick={() => {
                             onClose();
                             onOpenUploadMovieForRequest(sub);
                           }}
-                          className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#E5A93B]/40 bg-[#E5A93B]/10 px-3.5 py-2 text-xs font-semibold text-[#E5A93B] hover:bg-[#E5A93B]/20 cursor-pointer"
+                          className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl border border-[#E5A93B]/40 bg-[#E5A93B]/10 px-3.5 py-2 text-xs font-semibold text-[#E5A93B] hover:bg-[#E5A93B]/20 cursor-pointer"
                         >
                           <Upload className="h-3.5 w-3.5" />
                           <span>Upload Movie</span>
@@ -761,7 +786,11 @@ export function AdminApprovalsView({
             <div className="flex items-start justify-between gap-3 border-b border-[#27272A] pb-3">
               <div className="min-w-0">
                 <span className="inline-flex items-center gap-1 text-[11px] font-mono uppercase tracking-wider text-[#E5A93B]">
-                  {previewSubmission.type === 'music' ? 'Music Submission' : 'Movie Request'}
+                  {previewSubmission.type === 'music'
+                    ? 'Music Submission'
+                    : previewSubmission.type === 'movie'
+                      ? 'Movie Upload'
+                      : 'Movie Request'}
                 </span>
                 <h3 className="font-display text-lg font-bold text-[#FAFAFA] break-words mt-0.5">
                   {previewSubmission.title}
@@ -771,14 +800,15 @@ export function AdminApprovalsView({
                 type="button"
                 onClick={() => setPreviewSubmission(null)}
                 aria-label="Close preview"
-                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA] cursor-pointer"
+                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-xl text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA] cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
             <div className="flex items-center gap-3">
-              {previewSubmission.type === 'music' && (
+              {(previewSubmission.type === 'music' ||
+                (previewSubmission.type === 'movie' && previewSubmission.cover_url)) && (
                 <img
                   src={previewSubmission.cover_url || '/app-icon.jpg'}
                   alt={previewSubmission.title}
@@ -832,6 +862,19 @@ export function AdminApprovalsView({
                   preload="none"
                   src={previewSubmission.file_url}
                   className="w-full"
+                />
+              </div>
+            )}
+
+            {previewSubmission.type === 'movie' && previewSubmission.file_url && (
+              <div className="rounded-xl border border-[#27272A] bg-[#0A0A0C] p-3 space-y-1.5">
+                <p className="text-[11px] font-semibold text-[#A1A1AA]">Video Preview</p>
+                <video
+                  controls
+                  preload="metadata"
+                  poster={previewSubmission.cover_url || undefined}
+                  src={previewSubmission.file_url}
+                  className="w-full max-h-64 rounded-lg bg-black object-contain"
                 />
               </div>
             )}

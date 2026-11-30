@@ -244,11 +244,17 @@ export async function notifyAdminsOfNewSubmission(params: {
 
   const cleanHandle = submission.user_name.trim().replace(/^@+/, '') || 'member';
   const title =
-    submission.type === 'music' ? 'New music upload' : 'New movie request';
+    submission.type === 'music'
+      ? 'New music upload'
+      : submission.type === 'movie'
+        ? 'New movie upload'
+        : 'New movie request';
   const body =
     submission.type === 'music'
       ? `New music upload from @${cleanHandle}: ${submission.title}`
-      : `New movie request: ${submission.title}`;
+      : submission.type === 'movie'
+        ? `New movie upload from @${cleanHandle}: ${submission.title}`
+        : `New movie request: ${submission.title}`;
 
   if (adminUids.length > 0) {
     try {
@@ -297,16 +303,21 @@ export async function notifyUserOfSubmissionDecision(params: {
     params;
 
   const isMusic = submission.type === 'music';
-  const typeLabel = isMusic ? 'music upload' : 'movie request';
+  const isMovieUpload = submission.type === 'movie';
+  const typeLabel = isMusic ? 'music upload' : isMovieUpload ? 'movie upload' : 'movie request';
   const cleanReason = (rejectReason || '').trim();
   const title =
     decision === 'approved'
       ? isMusic
         ? 'Music approved!'
-        : 'Movie request approved!'
+        : isMovieUpload
+          ? 'Movie approved!'
+          : 'Movie request approved!'
       : isMusic
         ? 'Music upload declined'
-        : 'Movie request declined';
+        : isMovieUpload
+          ? 'Movie upload declined'
+          : 'Movie request declined';
 
   const previewText =
     decision === 'approved'

@@ -14,6 +14,9 @@ import {
   Smile,
   ArrowDown,
   Share2,
+  Trash2,
+  RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import {
@@ -26,19 +29,28 @@ import {
   type OnlineUser,
 } from '../types/cinema';
 import { formatTime } from '../utils/format';
+import { MentionInput } from './social/MentionInput';
+import { MentionText } from './social/MentionText';
 
 interface CommunityChatProps {
   messages: ChatMessage[];
   onlineUsers: OnlineUser[];
   isConnected: boolean;
+  chatError?: string | null;
   username: string;
+  authorUsername?: string;
   userId: string;
+  isAdmin?: boolean;
   activeRoom: ChatRoomId;
   pendingMovieRef: MovieChatReference | null;
   movies: Movie[];
   onSwitchRoom: (room: ChatRoomId) => void;
   onRenameUser: (nextName: string) => void;
   onSendMessage: (text: string, movieRef?: MovieChatReference) => void;
+  onDeleteMessage?: (messageId: string) => void;
+  onRetryMessage?: (msg: ChatMessage) => void;
+  onRetryChat?: () => void;
+  onOpenMentionProfile?: (handle: string) => void;
   onToggleLikeMessage: (messageId: string) => void;
   onToggleReaction: (messageId: string, emoji: string) => void;
   onClearPendingMovie: () => void;
@@ -107,14 +119,21 @@ export function CommunityChat({
   messages,
   onlineUsers,
   isConnected,
+  chatError = null,
   username,
+  authorUsername: _authorUsername,
   userId,
+  isAdmin = false,
   activeRoom,
   pendingMovieRef,
   movies,
   onSwitchRoom,
   onRenameUser,
   onSendMessage,
+  onDeleteMessage,
+  onRetryMessage,
+  onRetryChat,
+  onOpenMentionProfile,
   onToggleLikeMessage,
   onToggleReaction,
   onClearPendingMovie,
@@ -506,6 +525,25 @@ export function CommunityChat({
 
       {/* Messages Feed */}
       <div className="relative flex-1 min-h-0 flex flex-col">
+        {chatError && (
+          <div className="mx-3 mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
+            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+              <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" aria-hidden="true" />
+              <span className="truncate">{chatError}</span>
+            </span>
+            {onRetryChat && (
+              <button
+                type="button"
+                onClick={onRetryChat}
+                className="min-h-[48px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-[#09090B] text-xs font-semibold text-amber-300 hover:bg-amber-950/60 cursor-pointer shrink-0"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Retry</span>
+              </button>
+            )}
+          </div>
+        )}
+
         <div
           ref={listRef}
           onScroll={handleFeedScroll}
@@ -523,6 +561,9 @@ export function CommunityChat({
         ) : (
           roomMessages.map((msg) => {
             const isOwn = msg.userId === userId;
+            const canDelete = Boolean(
+              (isOwn || isAdmin) && !msg.deleted && !msg.isSystem && !msg.optimistic && onDeleteMessage
+            );
             const movieExists = msg.movieRef
               ? movies.some((m) => m.id === msg.movieRef?.id)
               : false;
@@ -536,10 +577,13 @@ export function CommunityChat({
             const isReactionExpanded = expandedReactionMsgId === msg.id;
 
             return (
-              <div key={msg.id} className="space-y-1.5">
+              <div
+                key={msg.id}
+                className={`space-y-1.5 ${msg.optimistic ? 'opacity-75' : ''}`}
+              >
                 <div className="flex items-baseline justify-between gap-2">
                   <span
-                    className={`text-xs font-semibold ${
+                    className={`text-xs font-semibold truncate min-w-0 ${
                       msg.isSystem
                         ? 'text-[#E5A93B]'
                         : isOwn
@@ -548,6 +592,11 @@ export function CommunityChat({
                     }`}
                   >
                     {msg.username}
+                    {msg.authorUsername && !msg.isSystem && (
+                      <span className="ml-1 font-normal font-mono text-[11px] text-[#71717A]">
+                        @{msg.authorUsername}
+                      </span>
+                    )}
                     {isOwn && !msg.isSystem ? ' (you)' : ''}
                   </span>
                   <div className="flex items-center gap-2 shrink-0">
@@ -563,15 +612,50 @@ export function CommunityChat({
                         <span>Share</span>
                       </button>
                     )}
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteMessage?.(msg.id)}
+                        aria-label="Delete message"
+                        title="Delete message"
+                        className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded text-[#71717A] hover:text-red-400 cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    )}
                     <span className="text-[11px] font-mono tabular-nums text-[#71717A] shrink-0">
-                      {formatTime(msg.timestamp)}
+                      {msg.optimistic
+                        ? 'Sending...'
+                        : msg.failed
+                          ? 'Failed'
+                          : formatTime(msg.timestamp)}
                     </span>
                   </div>
                 </div>
 
-                <p className="text-sm text-[#D4D4D8] leading-relaxed break-words">
-                  {msg.text}
-                </p>
+                {msg.deleted ? (
+                  <p className="text-sm italic text-[#71717A] leading-relaxed">
+                    [Message deleted]
+                  </p>
+                ) : (
+                  <p className="text-sm text-[#D4D4D8] leading-relaxed break-words">
+                    <MentionText
+                      text={msg.text}
+                      onSelectMention={onOpenMentionProfile}
+                    />
+                  </p>
+                )}
+
+                {msg.failed && onRetryMessage && (
+                  <button
+                    type="button"
+                    onClick={() => onRetryMessage(msg)}
+                    className="min-h-[36px] inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-950/30 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-950/60 cursor-pointer"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <span>Failed to send · Tap to retry</span>
+                  </button>
+                )}
 
                 {msg.movieRef && (
                   <div className="mt-2 flex items-center gap-2.5 rounded-lg border border-[#27272A] bg-[#09090B] p-2">
@@ -878,21 +962,20 @@ export function CommunityChat({
             <Smile className="h-4 w-4" aria-hidden="true" />
           </button>
 
-          <input
-            ref={inputRef}
-            type="text"
+          <MentionInput
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={setDraft}
             placeholder={t('messageRoomPlaceholder', { room: activeRoomMeta.label })}
-            aria-label={t('messageRoomPlaceholder', { room: activeRoomMeta.label })}
+            ariaLabel={t('messageRoomPlaceholder', { room: activeRoomMeta.label })}
             maxLength={1000}
-            className="min-h-[44px] flex-1 min-w-0 rounded-lg border border-[#27272A] bg-[#111114] px-3 py-2 text-base text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
+            placement="top"
+            className="w-full min-h-[48px] rounded-lg border border-[#27272A] bg-[#111114] px-3 py-2 text-base text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
           />
           <button
             type="submit"
             disabled={!draft.trim() && !pendingMovieRef}
             aria-label="Send message"
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg bg-[#E5A93B] p-2.5 text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer touch-manipulation shrink-0"
+            className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-lg bg-[#E5A93B] p-2.5 text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer touch-manipulation shrink-0"
           >
             <Send className="h-4 w-4" aria-hidden="true" />
           </button>

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AtSign,
   Bell,
   CheckCheck,
   CheckCircle2,
@@ -79,6 +80,14 @@ export function NotificationsView({
       }
     } else if (item.type === 'message') {
       onOpenChatFromNotification(item);
+    } else if (item.type === 'mention') {
+      if (item.targetId && item.previewText.toLowerCase().includes('reel')) {
+        onOpenReelId(item.targetId);
+      } else if (item.targetId) {
+        onOpenChatFromNotification(item);
+      } else {
+        onOpenProfile(item.actorUid);
+      }
     }
   };
 
@@ -110,6 +119,9 @@ export function NotificationsView({
     }
     if (type === 'submission_rejected') {
       return <XCircle className="h-3.5 w-3.5 text-red-400" />;
+    }
+    if (type === 'mention') {
+      return <AtSign className="h-3.5 w-3.5 text-[#E5A93B]" />;
     }
     return <MessageCircle className="h-3.5 w-3.5 text-sky-400" />;
   };
@@ -144,7 +156,7 @@ export function NotificationsView({
                 type="button"
                 disabled={markingAll}
                 onClick={() => void handleMarkAllRead()}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#27272A] px-2.5 py-1.5 text-[11px] font-medium text-[#E5A93B] hover:border-[#E5A93B] disabled:opacity-50 cursor-pointer"
+                className="min-h-[48px] inline-flex items-center gap-1 rounded-lg border border-[#27272A] px-3 py-1.5 text-[11px] font-medium text-[#E5A93B] hover:border-[#E5A93B] disabled:opacity-50 cursor-pointer"
               >
                 <CheckCheck className="h-3.5 w-3.5" />
                 <span>Mark all read</span>
@@ -154,7 +166,7 @@ export function NotificationsView({
               type="button"
               onClick={onClose}
               aria-label="Close notifications"
-              className="rounded-lg p-1.5 text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA] cursor-pointer"
+              className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-lg text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA] cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>

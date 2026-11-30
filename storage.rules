@@ -78,5 +78,22 @@ service firebase.storage {
         && (request.resource.contentType.matches('image/.*') || request.resource.contentType.matches('video/.*'));
       allow delete: if request.auth != null && request.auth.uid == userId;
     }
+
+    // Movie & music resumable uploads (max 2 GB, owner write/delete, signed-in/public read)
+    match /uploads/{userId}/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 2 * 1024 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('video/.*') ||
+          request.resource.contentType.matches('audio/.*') ||
+          request.resource.contentType.matches('image/.*') ||
+          request.resource.contentType == 'application/octet-stream'
+        );
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
   }
 }

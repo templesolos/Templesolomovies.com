@@ -1,14 +1,16 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, Film, RotateCcw, Send, Sparkles, Users } from 'lucide-react';
-import { resolveApiUrl } from '../../services/cloudinary';
-import { safeReadJson } from '../../utils/safeJson';
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowLeft, Film, RotateCcw, Send, Sparkles, Users, WifiOff } from 'lucide-react';
+import { streamGeminiChat } from '../../utils/geminiSse';
 
 interface GeminiMessage {
   id: string;
   role: 'user' | 'model';
   text: string;
   error?: boolean;
+  retryPrompt?: string;
 }
+
+type GeminiConnectionState = 'idle' | 'connecting' | 'thinking' | 'error';
 
 interface GeminiAIChatViewProps {
   onBack: () => void;
@@ -219,69 +221,178 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
     },
   ]);
   const [input, setInput] = useState('');
-  const [isTyping, setIsTyping] = useState(false);
+  const [connectionState, setConnectionState] = useState<GeminiConnectionState>('idle');
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
   const endRef = useRef<HTMLDivElement | null>(null);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const pendingReconnectPromptRef = useRef<string | null>(null);
+
+  const isBusy = connectionState === 'connecting' || connectionState === 'thinking';
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, isTyping]);
+  }, [messages.length, connectionState]);
 
-  const sendPrompt = async (promptText: string) => {
-    const clean = promptText.trim();
-    if (!clean || isTyping) return;
-
-    const userMsg: GeminiMessage = {
-      id: `u_${Date.now()}`,
-      role: 'user',
-      text: clean,
+  useEffect(() => {
+    return () => {
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
     };
+  }, []);
 
-    const historyPayload = messages
-      .filter((m) => m.id !== 'welcome' && !m.error)
-      .slice(-12)
-      .map((m) => ({ role: m.role, text: m.text }));
+  const sendPrompt = useCallback(
+    async (promptText: string, options?: { isRetry?: boolean; retryErrorMsgId?: string }) => {
+      const clean = promptText.trim();
+      if (!clean) return;
+      if (activeAbortRef.current) return;
 
-    setMessages((prev) => [...prev, userMsg]);
-    setInput('');
-    setIsTyping(true);
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setIsOnline(false);
+        setConnectionState('error');
+        pendingReconnectPromptRef.current = clean;
+        const offlineMsg = "You're offline. We'll reconnect automatically when you're back online.";
+        if (!options?.isRetry) {
+          setMessages((prev) => [
+            ...prev,
+            { id: `u_${Date.now()}`, role: 'user', text: clean },
+            {
+              id: `err_${Date.now()}`,
+              role: 'model',
+              text: offlineMsg,
+              error: true,
+              retryPrompt: clean,
+            },
+          ]);
+          setInput('');
+        }
+        return;
+      }
 
-    try {
-      const resp = await fetch(resolveApiUrl('/api/gemini/movie-chat'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const historyPayload = messagesRef.current
+        .filter((m) => m.id !== 'welcome' && !m.error)
+        .slice(-12)
+        .map((m) => ({ role: m.role, text: m.text }));
+
+      const modelMsgId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      if (options?.isRetry && options.retryErrorMsgId) {
+        setMessages((prev) => prev.filter((m) => m.id !== options.retryErrorMsgId));
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          { id: `u_${Date.now()}`, role: 'user', text: clean },
+        ]);
+        setInput('');
+      }
+
+      setConnectionState('connecting');
+      const controller = new AbortController();
+      activeAbortRef.current = controller;
+      pendingReconnectPromptRef.current = null;
+      let createdModelBubble = false;
+
+      try {
+        const result = await streamGeminiChat({
           message: clean,
           history: historyPayload,
-        }),
-      });
-      const data = await safeReadJson<{ reply?: string; error?: string }>(resp);
-      if (!resp.ok || !data?.reply) {
-        throw new Error(data?.error || 'Could not reach Gemini AI right now. Please try again.');
+          signal: controller.signal,
+          onConnecting: () => setConnectionState('connecting'),
+          onChunk: (fullText) => {
+            setConnectionState('thinking');
+            if (!createdModelBubble) {
+              createdModelBubble = true;
+              setMessages((prev) => [
+                ...prev,
+                { id: modelMsgId, role: 'model', text: fullText },
+              ]);
+            } else {
+              setMessages((prev) =>
+                prev.map((m) => (m.id === modelMsgId ? { ...m, text: fullText } : m))
+              );
+            }
+          },
+        });
+
+        if (!createdModelBubble) {
+          setMessages((prev) => [
+            ...prev,
+            { id: modelMsgId, role: 'model', text: result.reply },
+          ]);
+        } else {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === modelMsgId ? { ...m, text: result.reply } : m))
+          );
+        }
+        setConnectionState('idle');
+      } catch (err) {
+        if (controller.signal.aborted && !err) {
+          return;
+        }
+        const messageText =
+          err instanceof Error ? err.message : 'Something went wrong reaching Gemini AI.';
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setIsOnline(false);
+          pendingReconnectPromptRef.current = clean;
+        }
+        setConnectionState('error');
+        setMessages((prev) => {
+          const withoutPartial = createdModelBubble
+            ? prev.filter((m) => m.id !== modelMsgId)
+            : prev;
+          return [
+            ...withoutPartial,
+            {
+              id: `err_${Date.now()}`,
+              role: 'model',
+              text: messageText,
+              error: true,
+              retryPrompt: clean,
+            },
+          ];
+        });
+      } finally {
+        if (activeAbortRef.current === controller) {
+          activeAbortRef.current = null;
+        }
       }
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `m_${Date.now()}`,
-          role: 'model',
-          text: data.reply!,
-        },
-      ]);
-    } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `err_${Date.now()}`,
-          role: 'model',
-          text: err instanceof Error ? err.message : 'Something went wrong reaching Gemini AI.',
-          error: true,
-        },
-      ]);
-    } finally {
-      setIsTyping(false);
-    }
-  };
+    },
+    []
+  );
+
+  useEffect(() => {
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    const handleOnline = () => {
+      setIsOnline(true);
+      const pending = pendingReconnectPromptRef.current;
+      if (pending && !activeAbortRef.current) {
+        pendingReconnectPromptRef.current = null;
+        const errBubble = [...messagesRef.current].reverse().find((m) => m.error && m.retryPrompt);
+        void sendPrompt(pending, {
+          isRetry: true,
+          retryErrorMsgId: errBubble?.id,
+        });
+      } else {
+        setConnectionState((prev) => (prev === 'error' ? 'idle' : prev));
+      }
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [sendPrompt]);
 
   const handleReset = () => {
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = null;
+    pendingReconnectPromptRef.current = null;
+    setConnectionState('idle');
     setMessages([
       {
         id: 'welcome',
@@ -299,13 +410,13 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
         className="w-full max-w-[440px] min-h-[calc(100dvh-64px)] sm:my-4 sm:min-h-0 sm:h-[calc(100dvh-108px)] sm:rounded-3xl sm:border sm:border-black/10 sm:shadow-xl bg-[#F0F2F5] flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <header className="flex items-center justify-between gap-2 bg-white px-3 py-2.5 border-b border-black/10 shrink-0">
+        <header className="flex items-center justify-between gap-2 bg-white px-3 py-2 border-b border-black/10 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={onBack}
               aria-label="Back to Menu"
-              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#050505] hover:bg-[#F0F2F5] active:scale-95 transition-all cursor-pointer shrink-0"
+              className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-[#050505] hover:bg-[#F0F2F5] active:scale-95 transition-all cursor-pointer shrink-0"
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
@@ -317,7 +428,15 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
                 Gemini AI
               </h1>
               <p className="text-[11px] font-medium text-[#65676B] truncate">
-                Movie Assistant · Plots, Cast &amp; Picks
+                {!isOnline
+                  ? "You're offline"
+                  : connectionState === 'connecting'
+                    ? 'Connecting...'
+                    : connectionState === 'thinking'
+                      ? 'Gemini AI is thinking...'
+                      : connectionState === 'error'
+                        ? 'Connection interrupted'
+                        : 'Movie Assistant · Plots, Cast & Picks'}
               </p>
             </div>
           </div>
@@ -327,11 +446,21 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
             onClick={handleReset}
             title="New conversation"
             aria-label="Reset conversation"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full bg-[#F0F2F5] text-[#050505] hover:bg-[#E4E6EB] active:scale-95 transition-all cursor-pointer shrink-0"
+            className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full bg-[#F0F2F5] text-[#050505] hover:bg-[#E4E6EB] active:scale-95 transition-all cursor-pointer shrink-0"
           >
             <RotateCcw className="h-4 w-4" />
           </button>
         </header>
+
+        {!isOnline && (
+          <div
+            role="status"
+            className="flex items-center gap-2 bg-amber-50 border-b border-amber-200 px-3.5 py-2 text-xs font-semibold text-amber-800 shrink-0"
+          >
+            <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>You&apos;re offline — chat history is saved and will reconnect automatically.</span>
+          </div>
+        )}
 
         {/* Message List */}
         <div className="flex-1 overflow-y-auto px-3.5 py-4 space-y-3">
@@ -352,7 +481,7 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
                     isUser
                       ? 'rounded-br-md bg-[#0084FF] text-white'
                       : msg.error
-                        ? 'rounded-bl-md bg-red-50 border border-red-200 text-red-700'
+                        ? 'rounded-bl-md bg-red-50 border border-red-200 text-red-700 space-y-2'
                         : 'rounded-bl-md bg-white text-[#050505] border border-black/5'
                   }`}
                 >
@@ -361,7 +490,25 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
                       {msg.text}
                     </p>
                   ) : msg.error ? (
-                    <p className="text-xs font-medium">{msg.text}</p>
+                    <>
+                      <p className="text-xs font-medium">{msg.text}</p>
+                      {msg.retryPrompt && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void sendPrompt(msg.retryPrompt!, {
+                              isRetry: true,
+                              retryErrorMsgId: msg.id,
+                            })
+                          }
+                          className="min-h-[48px] inline-flex items-center gap-1.5 rounded-xl bg-white border border-red-300 px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 cursor-pointer"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Retry</span>
+                        </button>
+                      )}
+                    </>
                   ) : (
                     <MarkdownReply text={msg.text} />
                   )}
@@ -371,7 +518,7 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
           })}
 
           {/* Starter Suggestions */}
-          {messages.length <= 1 && !isTyping && (
+          {messages.length <= 1 && !isBusy && (
             <div className="pt-2 space-y-2">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[#65676B] px-1">
                 Try asking
@@ -382,7 +529,7 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
                     key={prompt}
                     type="button"
                     onClick={() => void sendPrompt(prompt)}
-                    className="flex items-center gap-2.5 rounded-2xl bg-white px-3.5 py-2.5 text-left text-xs font-semibold text-[#050505] shadow-[0_1px_2px_rgba(0,0,0,0.06)] hover:bg-[#F7F8FA] active:scale-[0.98] transition-all cursor-pointer"
+                    className="min-h-[48px] flex items-center gap-2.5 rounded-2xl bg-white px-3.5 py-2.5 text-left text-xs font-semibold text-[#050505] shadow-[0_1px_2px_rgba(0,0,0,0.06)] hover:bg-[#F7F8FA] active:scale-[0.98] transition-all cursor-pointer"
                   >
                     {idx % 2 === 0 ? (
                       <Film className="h-4 w-4 text-[#0084FF] shrink-0" />
@@ -398,8 +545,8 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
             </div>
           )}
 
-          {/* Typing Indicator */}
-          {isTyping && (
+          {/* Connecting / Thinking Indicator */}
+          {isBusy && (
             <div className="flex items-end gap-2">
               <div className="h-7 w-7 rounded-full bg-white border border-black/10 shadow-xs flex items-center justify-center shrink-0">
                 <GeminiSparkleIcon className="h-4.5 w-4.5 animate-pulse" />
@@ -409,7 +556,9 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
                 <span className="h-2 w-2 rounded-full bg-[#9B72CB] animate-bounce [animation-delay:120ms]" />
                 <span className="h-2 w-2 rounded-full bg-[#D96570] animate-bounce [animation-delay:240ms]" />
                 <span className="ml-1 text-xs font-medium text-[#65676B]">
-                  Gemini AI is thinking...
+                  {connectionState === 'connecting'
+                    ? 'Connecting to Gemini AI...'
+                    : 'Gemini AI is thinking...'}
                 </span>
               </div>
             </div>
@@ -433,13 +582,13 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask about movies, plots, cast..."
-              className="flex-1 min-h-[42px] rounded-full bg-[#F0F2F5] px-4 py-2 text-sm text-[#050505] placeholder:text-[#65676B] focus:outline-none focus:ring-2 focus:ring-[#0084FF]"
+              className="flex-1 min-h-[48px] rounded-full bg-[#F0F2F5] px-4 py-2 text-sm text-[#050505] placeholder:text-[#65676B] focus:outline-none focus:ring-2 focus:ring-[#0084FF]"
             />
             <button
               type="submit"
-              disabled={!input.trim() || isTyping}
+              disabled={!input.trim() || isBusy}
               aria-label="Send to Gemini AI"
-              className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full bg-[#0084FF] text-white hover:bg-[#0073E6] active:scale-95 disabled:opacity-45 transition-all cursor-pointer shrink-0"
+              className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full bg-[#0084FF] text-white hover:bg-[#0073E6] active:scale-95 disabled:opacity-45 transition-all cursor-pointer shrink-0"
             >
               <Send className="h-4.5 w-4.5" />
             </button>

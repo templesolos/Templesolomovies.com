@@ -71,6 +71,7 @@ declare global {
 }
 
 export type ActivePlaybackMode = 'preview' | 'spotify-sdk' | 'local-audio' | 'temple-upload';
+export type MusicPlaybackRate = 0.75 | 1 | 1.25 | 1.5 | 2;
 
 interface MusicPlayerContextValue {
   tracks: MusicTrack[];
@@ -82,6 +83,7 @@ interface MusicPlayerContextValue {
   searchQuery: string;
   selectedGenre: string;
   playbackMode: ActivePlaybackMode;
+  playbackRate: MusicPlaybackRate;
   isExpanded: boolean;
   isMiniDismissed: boolean;
   spotifyStatus: SpotifySessionStatus;
@@ -93,6 +95,7 @@ interface MusicPlayerContextValue {
   notificationPermission: MusicNotificationPermission;
   setVolumeBoost: (pct: number) => void;
   setBeatMode: (mode: BeatMode) => void;
+  setPlaybackRate: (rate: MusicPlaybackRate) => void;
   searchTracks: (query: string, genre?: string) => Promise<void>;
   selectGenre: (genre: string, query?: string) => Promise<void>;
   playTrack: (track: MusicTrack, nextQueue?: MusicTrack[]) => Promise<void>;
@@ -240,6 +243,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedGenre, setSelectedGenre] = useState('All');
   const [playbackMode, setPlaybackMode] = useState<ActivePlaybackMode>('preview');
+  const [playbackRate, setPlaybackRateState] = useState<MusicPlaybackRate>(1);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [durationSec, setDurationSec] = useState(PREVIEW_MAX_SECONDS);
   const [isExpanded, setExpanded] = useState(false);
@@ -272,6 +276,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const spotifyPlayerRef = useRef<SpotifySdkPlayer | null>(null);
   const isPlayingRef = useRef(isPlaying);
   const playbackModeRef = useRef(playbackMode);
+  const playbackRateRef = useRef<MusicPlaybackRate>(playbackRate);
   const currentTrackRef = useRef(currentTrack);
   const tracksRef = useRef(tracks);
   const spotifySidRef = useRef(spotifySid);
@@ -297,6 +302,15 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     playbackModeRef.current = playbackMode;
   }, [playbackMode]);
+  useEffect(() => {
+    playbackRateRef.current = playbackRate;
+    if (corsAudioRef.current) {
+      corsAudioRef.current.playbackRate = playbackRate;
+    }
+    if (plainAudioRef.current) {
+      plainAudioRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate]);
   useEffect(() => {
     currentTrackRef.current = currentTrack;
   }, [currentTrack]);
@@ -374,6 +388,17 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       } else {
         applyAudioBoostToElement(activeEl, next);
       }
+    }
+  }, []);
+
+  const setPlaybackRate = useCallback((rate: MusicPlaybackRate) => {
+    playbackRateRef.current = rate;
+    setPlaybackRateState(rate);
+    if (corsAudioRef.current) {
+      corsAudioRef.current.playbackRate = rate;
+    }
+    if (plainAudioRef.current) {
+      plainAudioRef.current.playbackRate = rate;
     }
   }, []);
 
@@ -534,6 +559,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
           audioRef.current = fallbackEl;
           setActiveAudioElement(fallbackEl);
           fallbackEl.src = failedSrc;
+          fallbackEl.playbackRate = playbackRateRef.current;
           try {
             fallbackEl.volume = Math.min(1, Math.max(0, boostSettingsRef.current.volumePct / 100));
           } catch {
@@ -951,6 +977,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     if (!targetAudio) return null;
     audioRef.current = targetAudio;
     setActiveAudioElement(targetAudio);
+    targetAudio.playbackRate = playbackRateRef.current;
 
     if (corsSafe) {
       targetAudio.crossOrigin = needsAnonymousCorsAttribute(url) ? 'anonymous' : null;
@@ -1432,13 +1459,13 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     try {
       navigator.mediaSession.setPositionState({
         duration: durationSec,
-        playbackRate: isPlaying ? 1 : 0,
+        playbackRate: isPlaying ? playbackRate : 0,
         position: Math.max(0, Math.min(currentTimeSec, durationSec)),
       });
     } catch {
       // Ignore position state clamping issues on certain browsers
     }
-  }, [currentTrack, isMiniDismissed, isPlaying, currentTimeSec, durationSec]);
+  }, [currentTrack, isMiniDismissed, isPlaying, playbackRate, currentTimeSec, durationSec]);
 
   // Listen to notification tray Pause / Next / Prev actions from Service Worker
   useEffect(() => {
@@ -1593,6 +1620,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       searchQuery,
       selectedGenre,
       playbackMode,
+      playbackRate,
       isExpanded,
       isMiniDismissed,
       volumePct: boostSettings.volumePct,
@@ -1612,6 +1640,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       seekTo,
       setVolumeBoost,
       setBeatMode,
+      setPlaybackRate,
       setExpanded,
       dismissMiniPlayer,
       toggleMusicNotifications,
@@ -1629,6 +1658,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       searchQuery,
       selectedGenre,
       playbackMode,
+      playbackRate,
       isExpanded,
       isMiniDismissed,
       boostSettings.volumePct,
@@ -1648,6 +1678,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       seekTo,
       setVolumeBoost,
       setBeatMode,
+      setPlaybackRate,
       dismissMiniPlayer,
       toggleMusicNotifications,
       requestMusicNotificationAccess,

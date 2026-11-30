@@ -36,6 +36,12 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../lib/firebase';
+import {
+  checkUsernameAvailability,
+  claimOrUpdateUsernameTransaction,
+  ensureMemberProfileWithUsername,
+} from '../services/socialService';
+import { validateUsername } from '../utils/username';
 import type { Movie, MovieGenre } from '../types/cinema';
 
 export interface UserProfile {
@@ -49,6 +55,9 @@ export interface UserProfile {
   followingCount?: number;
   reelsCount?: number;
   role?: 'user' | 'admin';
+  usernameConfirmed?: boolean;
+  usernameChangedAtMs?: number;
+  isPrivate?: boolean;
 }
 
 export interface SavedMovieEntry {
@@ -65,6 +74,7 @@ export interface ProfileSocialPatch {
   username?: string;
   bio?: string;
   avatarUrl?: string;
+  isPrivate?: boolean;
 }
 
 interface AuthContextValue {
@@ -77,7 +87,12 @@ interface AuthContextValue {
   redirectSignInSucceeded: boolean;
   clearAuthRedirectError: () => void;
   clearRedirectSignInSucceeded: () => void;
-  signUpWithEmail: (email: string, password: string, displayName: string) => Promise<void>;
+  signUpWithEmail: (
+    email: string,
+    password: string,
+    displayName: string,
+    preferredUsername?: string
+  ) => Promise<void>;
   logInWithEmail: (email: string, password: string) => Promise<void>;
   logInWithGoogle: (options?: { preferRedirect?: boolean }) => Promise<'popup' | 'redirect'>;
   logInWithGoogleCredential: (
@@ -118,7 +133,11 @@ export function sanitizeUsername(raw: string, uid: string, fallbackName?: string
   return `temple_${suffix}`.slice(0, 30);
 }
 
-function ensureUserDocuments(user: User, preferredName?: string): Promise<void> {
+function ensureUserDocuments(
+  user: User,
+  preferredName?: string,
+  preferredUsername?: string
+): Promise<void> {
   const existingPromise = pendingUserInit.get(user.uid);
   if (existingPromise) {
     return existingPromise;
@@ -129,11 +148,13 @@ function ensureUserDocuments(user: User, preferredName?: string): Promise<void> 
       preferredName || user.displayName || '',
       user.email
     );
-    const defaultUsername = sanitizeUsername('', user.uid, displayName);
     const defaultAvatarUrl = (user.photoURL || '').slice(0, 1000);
+    const isBootstrapAdmin = Boolean(
+      user.emailVerified && user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL
+    );
 
     let existingBio = '';
-    let existingUsername = defaultUsername;
+    let existingUsername = preferredUsername || '';
     let existingAvatarUrl = defaultAvatarUrl;
     let existingFavoriteGenre: string | undefined;
 
@@ -141,57 +162,33 @@ function ensureUserDocuments(user: User, preferredName?: string): Promise<void> 
     const publicRef = doc(db, 'users', user.uid, 'public', 'profile');
     try {
       const snap = await getDocFromServer(publicRef);
-      if (!snap.exists()) {
-        await setDoc(publicRef, {
-          uid: user.uid,
-          displayName,
-          username: defaultUsername,
-          bio: '',
-          avatarUrl: defaultAvatarUrl,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
+      if (snap.exists()) {
         const d = snap.data() as Record<string, unknown>;
         if (typeof d.bio === 'string') existingBio = d.bio.slice(0, 240);
-        if (typeof d.username === 'string' && d.username.length >= 3) {
+        if (!existingUsername && typeof d.username === 'string' && d.username.length >= 3) {
           existingUsername = d.username.slice(0, 30);
         }
         if (typeof d.avatarUrl === 'string') existingAvatarUrl = d.avatarUrl.slice(0, 1000);
         if (typeof d.favoriteGenre === 'string') existingFavoriteGenre = d.favoriteGenre.slice(0, 32);
       }
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, publicPath);
+      handleFirestoreError(err, OperationType.GET, publicPath);
     }
 
-    const isBootstrapAdmin = Boolean(
-      user.emailVerified && user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL
-    );
+    let resolvedRole: 'user' | 'admin' = isBootstrapAdmin ? 'admin' : 'user';
+    const ensuredMember = await ensureMemberProfileWithUsername({
+      uid: user.uid,
+      displayName,
+      avatarUrl: existingAvatarUrl,
+      preferredUsername: existingUsername || undefined,
+      role: resolvedRole,
+    });
 
     const memberProfilePath = `profiles/${user.uid}`;
     const memberProfileRef = doc(db, 'profiles', user.uid);
-    let resolvedRole: 'user' | 'admin' = isBootstrapAdmin ? 'admin' : 'user';
     try {
       const memberSnap = await getDocFromServer(memberProfileRef);
-      if (!memberSnap.exists()) {
-        const payload: Record<string, unknown> = {
-          uid: user.uid,
-          displayName,
-          username: sanitizeUsername(existingUsername, user.uid, displayName),
-          bio: existingBio,
-          avatarUrl: existingAvatarUrl,
-          role: resolvedRole,
-          followersCount: 0,
-          followingCount: 0,
-          reelsCount: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-        if (existingFavoriteGenre) {
-          payload.favoriteGenre = existingFavoriteGenre;
-        }
-        await setDoc(memberProfileRef, payload);
-      } else {
+      if (memberSnap.exists()) {
         const memberData = memberSnap.data() as { role?: unknown };
         if (memberData.role === 'admin') {
           resolvedRole = 'admin';
@@ -210,6 +207,25 @@ function ensureUserDocuments(user: User, preferredName?: string): Promise<void> 
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, memberProfilePath);
+    }
+
+    const syncedUsername = ensuredMember.username || sanitizeUsername(existingUsername, user.uid, displayName);
+    try {
+      await setDoc(
+        publicRef,
+        {
+          uid: user.uid,
+          displayName,
+          username: syncedUsername,
+          bio: existingBio,
+          avatarUrl: existingAvatarUrl,
+          ...(existingFavoriteGenre ? { favoriteGenre: existingFavoriteGenre } : {}),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, publicPath);
     }
 
     if (isBootstrapAdmin && user.email) {
@@ -477,6 +493,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             followingCount?: number;
             reelsCount?: number;
             role?: 'user' | 'admin';
+            usernameConfirmed?: boolean;
+            usernameChangedAt?: { toMillis?: () => number };
+            isPrivate?: boolean;
           };
           const isBootstrap = Boolean(
             user.emailVerified && user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL
@@ -490,6 +509,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               { merge: true }
             ).catch(() => {});
           }
+          const changedAtMs =
+            data.usernameChangedAt && typeof data.usernameChangedAt.toMillis === 'function'
+              ? data.usernameChangedAt.toMillis()
+              : undefined;
           setProfile((prev) => ({
             uid: data.uid || user.uid,
             displayName: data.displayName || prev?.displayName || user.displayName || 'Member',
@@ -501,6 +524,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             followingCount: Number(data.followingCount) || 0,
             reelsCount: Number(data.reelsCount) || 0,
             role,
+            usernameConfirmed: data.usernameConfirmed !== false,
+            usernameChangedAtMs: changedAtMs ?? prev?.usernameChangedAtMs,
+            isPrivate: Boolean(data.isPrivate),
           }));
         }
       },
@@ -541,22 +567,56 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [authReady, user]);
 
   const signUpWithEmail = useCallback(
-    async (email: string, password: string, displayName: string) => {
-      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+    async (
+      email: string,
+      password: string,
+      displayName: string,
+      preferredUsername?: string
+    ) => {
       const cleanName = sanitizeDisplayName(displayName, email);
-      await updateProfile(cred.user, { displayName: cleanName });
-      await ensureUserDocuments(cred.user, cleanName);
-
-      const profilePath = `users/${cred.user.uid}/public/profile`;
-      const profileRef = doc(db, 'users', cred.user.uid, 'public', 'profile');
-      try {
-        await updateDoc(profileRef, {
+      let validatedUsername: string | undefined;
+      if (preferredUsername !== undefined) {
+        const check = validateUsername(preferredUsername);
+        if (!check.valid) {
+          throw new Error(check.error || 'Please choose a valid username.');
+        }
+        const avail = await checkUsernameAvailability({
+          username: check.normalized,
           displayName: cleanName,
-          updatedAt: serverTimestamp(),
         });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, profilePath);
+        if (!avail.available) {
+          throw new Error(avail.error || `@${check.normalized} is already taken.`);
+        }
+        validatedUsername = check.normalized;
       }
+
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      await updateProfile(cred.user, { displayName: cleanName });
+
+      if (validatedUsername) {
+        try {
+          const claimed = await claimOrUpdateUsernameTransaction({
+            uid: cred.user.uid,
+            displayName: cleanName,
+            avatarUrl: cred.user.photoURL || '',
+            rawUsername: validatedUsername,
+          });
+          await ensureUserDocuments(cred.user, cleanName, claimed.username);
+          setProfile({
+            uid: cred.user.uid,
+            displayName: cleanName,
+            username: claimed.username,
+            usernameConfirmed: true,
+          });
+          return;
+        } catch (err) {
+          // If taken at the exact instant of signup, still complete account doc creation or bubble clearly
+          await ensureUserDocuments(cred.user, cleanName);
+          throw err;
+        }
+      }
+
+      await ensureUserDocuments(cred.user, cleanName);
       setProfile({ uid: cred.user.uid, displayName: cleanName });
     },
     []
@@ -650,11 +710,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }).catch(() => {});
       await ensureUserDocuments(user, cleanName);
 
-      const cleanUsername = socialPatch?.username !== undefined
-        ? sanitizeUsername(socialPatch.username, user.uid, cleanName)
-        : undefined;
       const cleanBio = socialPatch?.bio !== undefined ? socialPatch.bio.trim().slice(0, 240) : undefined;
       const cleanAvatar = socialPatch?.avatarUrl !== undefined ? socialPatch.avatarUrl.trim().slice(0, 1000) : undefined;
+      let resolvedUsername = profile?.username;
+
+      if (socialPatch?.username !== undefined) {
+        const updatedMember = await claimOrUpdateUsernameTransaction({
+          uid: user.uid,
+          displayName: cleanName,
+          avatarUrl: cleanAvatar ?? profile?.avatarUrl,
+          rawUsername: socialPatch.username,
+          extraProfileFields: {
+            ...(cleanBio !== undefined ? { bio: cleanBio } : {}),
+            ...(favoriteGenre ? { favoriteGenre } : {}),
+            ...(socialPatch.isPrivate !== undefined ? { isPrivate: socialPatch.isPrivate } : {}),
+          },
+        });
+        resolvedUsername = updatedMember.username;
+      } else {
+        const memberPath = `profiles/${user.uid}`;
+        const memberRef = doc(db, 'profiles', user.uid);
+        try {
+          const memberPayload: Record<string, unknown> = {
+            displayName: cleanName,
+            updatedAt: serverTimestamp(),
+          };
+          if (favoriteGenre) memberPayload.favoriteGenre = favoriteGenre;
+          if (cleanBio !== undefined) memberPayload.bio = cleanBio;
+          if (cleanAvatar !== undefined) memberPayload.avatarUrl = cleanAvatar;
+          if (socialPatch?.isPrivate !== undefined) memberPayload.isPrivate = socialPatch.isPrivate;
+          await updateDoc(memberRef, memberPayload);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, memberPath);
+        }
+      }
 
       const profilePath = `users/${user.uid}/public/profile`;
       const profileRef = doc(db, 'users', user.uid, 'public', 'profile');
@@ -664,28 +753,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           updatedAt: serverTimestamp(),
         };
         if (favoriteGenre) payload.favoriteGenre = favoriteGenre;
-        if (cleanUsername !== undefined) payload.username = cleanUsername;
+        if (resolvedUsername) payload.username = resolvedUsername;
         if (cleanBio !== undefined) payload.bio = cleanBio;
         if (cleanAvatar !== undefined) payload.avatarUrl = cleanAvatar;
         await updateDoc(profileRef, payload);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, profilePath);
-      }
-
-      const memberPath = `profiles/${user.uid}`;
-      const memberRef = doc(db, 'profiles', user.uid);
-      try {
-        const memberPayload: Record<string, unknown> = {
-          displayName: cleanName,
-          updatedAt: serverTimestamp(),
-        };
-        if (favoriteGenre) memberPayload.favoriteGenre = favoriteGenre;
-        if (cleanUsername !== undefined) memberPayload.username = cleanUsername;
-        if (cleanBio !== undefined) memberPayload.bio = cleanBio;
-        if (cleanAvatar !== undefined) memberPayload.avatarUrl = cleanAvatar;
-        await updateDoc(memberRef, memberPayload);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, memberPath);
       }
 
       const messengerPayload: Record<string, unknown> = {
@@ -695,7 +768,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (cleanAvatar !== undefined) messengerPayload.avatar = cleanAvatar;
       await updateDoc(doc(db, 'users', user.uid), messengerPayload).catch(() => {});
     },
-    [user]
+    [user, profile?.username, profile?.avatarUrl]
   );
 
   const isMovieSaved = useCallback(

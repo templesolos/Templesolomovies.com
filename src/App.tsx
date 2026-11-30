@@ -12,6 +12,7 @@ import {
   Play,
   Sparkles,
   Upload,
+  X,
 } from 'lucide-react';
 import { useAuth } from './contexts/AuthContext';
 import { useLanguage } from './contexts/LanguageContext';
@@ -92,9 +93,19 @@ import { MusicPlayerBar } from './components/MusicPlayerBar';
 import { TempleLogoIcon } from './components/TempleLogo';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
+  createMentionNotifications,
+  resolveProfileByHandleClient,
   subscribeMyBlocks,
   subscribeNotifications,
 } from './services/socialService';
+import {
+  mergeCommunitySnapshots,
+  sendCommunityMessageToFirestore,
+  softDeleteCommunityMessage,
+  subscribeCommunityMessages,
+  toggleCommunityMessageLikeFirestore,
+  toggleCommunityMessageReactionFirestore,
+} from './services/communityChatService';
 import {
   buildPairId,
   startMessengerPresence,
@@ -215,6 +226,21 @@ const NotificationsView = lazy(() =>
 const ShareToPrivateChatModal = lazy(() =>
   import('./components/ShareToPrivateChatModal').then((m) => ({
     default: m.ShareToPrivateChatModal,
+  }))
+);
+const PublicProfileView = lazy(() =>
+  import('./components/social/PublicProfileView').then((m) => ({
+    default: m.PublicProfileView,
+  }))
+);
+const UsernameConfirmModal = lazy(() =>
+  import('./components/social/UsernameConfirmModal').then((m) => ({
+    default: m.UsernameConfirmModal,
+  }))
+);
+const FloatingBubbles = lazy(() =>
+  import('./components/FloatingBubbles').then((m) => ({
+    default: m.FloatingBubbles,
   }))
 );
 
@@ -403,6 +429,33 @@ function toMobileNavTab(view: AppMainView): MobileNavTab {
   return view;
 }
 
+function parsePublicOrReelPath(pathnameRaw?: string): {
+  publicHandle: string | null;
+  reelId: string | null;
+} {
+  if (typeof window === 'undefined' && !pathnameRaw) {
+    return { publicHandle: null, reelId: null };
+  }
+  const pathname = (pathnameRaw ?? window.location.pathname).replace(/\/+$/, '');
+  const atMatch = pathname.match(/^\/@([a-zA-Z0-9_.]{3,20})$/);
+  if (atMatch) {
+    return { publicHandle: atMatch[1].toLowerCase(), reelId: null };
+  }
+  const uMatch = pathname.match(/^\/u\/([a-zA-Z0-9_.]{3,20})$/i);
+  if (uMatch) {
+    return { publicHandle: uMatch[1].toLowerCase(), reelId: null };
+  }
+  const reelMatch = pathname.match(/^\/reel\/([^/]+)$/i);
+  if (reelMatch) {
+    try {
+      return { publicHandle: null, reelId: decodeURIComponent(reelMatch[1]) };
+    } catch {
+      return { publicHandle: null, reelId: reelMatch[1] };
+    }
+  }
+  return { publicHandle: null, reelId: null };
+}
+
 function getInitialMainView(): AppMainView {
   if (typeof window === 'undefined') return 'home';
   const params = new URLSearchParams(window.location.search);
@@ -423,7 +476,7 @@ function getInitialMainView(): AppMainView {
   ) {
     return viewParam;
   }
-  if (params.get('reel')) return 'reels';
+  if (params.get('reel') || parsePublicOrReelPath().reelId) return 'reels';
   const pathname = window.location.pathname.replace(/\/+$/, '').toLowerCase();
   if (pathname === '/reels') return 'reels';
   if (pathname === '/chat') return 'chat';
@@ -444,6 +497,10 @@ function syncMainViewInUrl(view: AppMainView) {
   if (typeof window === 'undefined') return;
   try {
     const url = new URL(window.location.href);
+    const parsedRoute = parsePublicOrReelPath(url.pathname);
+    if (parsedRoute.publicHandle || parsedRoute.reelId) {
+      url.pathname = '/';
+    }
     const legalPaths = new Set(['/terms', '/terms-of-service', '/disclaimer', '/dmca', '/dmca-policy']);
     const appPaths = new Set([
       '/reels',
@@ -561,6 +618,10 @@ export default function App() {
 
   const [movies, setMovies] = useState<Movie[]>(() => loadCachedMovies());
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [firestoreCommunityMessages, setFirestoreCommunityMessages] = useState<ChatMessage[]>([]);
+  const [optimisticCommunityMessages, setOptimisticCommunityMessages] = useState<ChatMessage[]>([]);
+  const [communityChatError, setCommunityChatError] = useState<string | null>(null);
+  const [communityChatRetryTick, setCommunityChatRetryTick] = useState(0);
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
   const [isConnected, setIsConnected] = useState(false);
   const [isLoading, setIsLoading] = useState(() => loadCachedMovies().length === 0);
@@ -628,6 +689,11 @@ export default function App() {
   const [friendPresenceMap, setFriendPresenceMap] = useState<Record<string, MessengerUser>>({});
   const [notifications, setNotifications] = useState<UserNotificationItem[]>([]);
   const [viewedProfileUid, setViewedProfileUid] = useState<string | null>(null);
+  const [publicProfileHandle, setPublicProfileHandle] = useState<string | null>(
+    () => parsePublicOrReelPath().publicHandle
+  );
+  const [usernameConfirmDismissed, setUsernameConfirmDismissed] = useState(false);
+  const [lowDataBannerDismissed, setLowDataBannerDismissed] = useState(false);
   const [activeMessengerPartner, setActiveMessengerPartner] = useState<ActiveMessengerPartner | null>(null);
   const [messengerInitialTab, setMessengerInitialTab] = useState<'inbox' | 'friends'>('inbox');
   const [chatNotificationsEnabled, setChatNotificationsEnabled] = useState<boolean>(() => {
@@ -640,7 +706,10 @@ export default function App() {
   });
   const [focusReelId, setFocusReelId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
-    return new URLSearchParams(window.location.search).get('reel');
+    return (
+      new URLSearchParams(window.location.search).get('reel') ||
+      parsePublicOrReelPath().reelId
+    );
   });
   const [shareToChatTarget, setShareToChatTarget] = useState<{
     reel?: ReelPost | null;
@@ -1112,10 +1181,8 @@ export default function App() {
     }
     if (!user && isUploadOpen) {
       setIsUploadOpen(false);
-    } else if (!isAdmin && uploadInitialMediaKind !== 'music' && isUploadOpen) {
-      setIsUploadOpen(false);
     }
-  }, [user, isAdmin, collectionView, isUploadOpen, isAdminApprovalsOpen, isAdminPanelOpen, uploadInitialMediaKind]);
+  }, [user, isAdmin, collectionView, isUploadOpen, isAdminApprovalsOpen, isAdminPanelOpen]);
 
   const buildCombinedCatalog = useCallback(
     (baseMovies: Movie[], fallbackToStatic = true): Movie[] => {
@@ -1838,67 +1905,215 @@ export default function App() {
     sendWs({ type: 'user:rename', username: nextName });
   };
 
-  const handleSwitchRoom = (room: ChatRoomId) => {
-    setActiveRoom(room);
-    sendWs({ type: 'room:switch', room });
-  };
+  const handleSwitchRoom = useCallback(
+    (room: ChatRoomId) => {
+      setActiveRoom(room);
+      sendWs({ type: 'room:switch', room });
+    },
+    [sendWs]
+  );
+
+  useEffect(() => {
+    if (mainView !== 'lounge') return;
+    setCommunityChatError(null);
+    const unsub = subscribeCommunityMessages(
+      activeRoom,
+      (items) => {
+        setCommunityChatError(null);
+        setFirestoreCommunityMessages(items);
+        setOptimisticCommunityMessages((prev) => {
+          if (prev.length === 0) return prev;
+          const confirmedIds = new Set(items.map((m) => m.id));
+          return prev.filter((opt) => !confirmedIds.has(opt.id));
+        });
+      },
+      () => {
+        setCommunityChatError('Connection lost, retrying');
+      }
+    );
+    return () => unsub();
+  }, [mainView, activeRoom, communityChatRetryTick]);
+
+  const mergedCommunityMessages = useMemo(
+    () =>
+      mergeCommunitySnapshots({
+        room: activeRoom,
+        firestoreMessages: firestoreCommunityMessages,
+        wsMessages: messages,
+        optimisticMessages: optimisticCommunityMessages,
+      }),
+    [activeRoom, firestoreCommunityMessages, messages, optimisticCommunityMessages]
+  );
+
+  const dispatchCommunityMessage = useCallback(
+    async (payload: {
+      id: string;
+      room: ChatRoomId;
+      text: string;
+      movieRef?: MovieChatReference;
+    }) => {
+      const cleanText = payload.text.trim() || `Shared ${payload.movieRef?.title ?? 'a movie'}`;
+      const fsPromise = sendCommunityMessageToFirestore({
+        id: payload.id,
+        room: payload.room,
+        userId: activeUserId,
+        username: activeUsername,
+        authorUsername: profile?.username,
+        text: cleanText,
+      })
+        .then(() => true)
+        .catch(() => false);
+
+      let transportPromise: Promise<boolean>;
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        sendWs({
+          type: 'chat:send',
+          id: payload.id,
+          room: payload.room,
+          userId: activeUserId,
+          username: activeUsername,
+          text: cleanText,
+          movieRef: payload.movieRef,
+        });
+        transportPromise = Promise.resolve(true);
+      } else {
+        transportPromise = fetch(resolveApiUrl('/api/chat/messages'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: payload.id,
+            room: payload.room,
+            userId: activeUserId,
+            username: activeUsername,
+            text: cleanText,
+            movieRef: payload.movieRef,
+          }),
+        })
+          .then(async (res) => {
+            const data = await safeReadJson<{ message?: ChatMessage }>(res);
+            if (!res.ok) return false;
+            if (data?.message) {
+              setMessages((prev) =>
+                prev.some((m) => m.id === payload.id)
+                  ? prev.map((m) => (m.id === payload.id ? data.message! : m))
+                  : [...prev, data.message!]
+              );
+            }
+            return true;
+          })
+          .catch(() => false);
+      }
+
+      const [fsOk, netOk] = await Promise.all([fsPromise, transportPromise]);
+      if (fsOk || netOk) {
+        if (user) {
+          void createMentionNotifications({
+            text: cleanText,
+            actorUid: user.uid,
+            actorName: activeUsername,
+            actorAvatarUrl: profile?.avatarUrl || user.photoURL || '',
+            targetId: `room:${payload.room}`,
+            contextLabel: `mentioned you in #${payload.room}`,
+          });
+        }
+        setOptimisticCommunityMessages((prev) =>
+          prev.filter((m) => m.id !== payload.id || !m.failed)
+        );
+      } else {
+        setOptimisticCommunityMessages((prev) =>
+          prev.map((m) =>
+            m.id === payload.id ? { ...m, optimistic: false, failed: true } : m
+          )
+        );
+        showNotice('Could not send message. Tap retry on the message.');
+      }
+    },
+    [activeUserId, activeUsername, profile?.username, profile?.avatarUrl, user, sendWs, showNotice]
+  );
 
   const handleSendMessage = (text: string, movieRef?: MovieChatReference) => {
     const id = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const cleanText = text.trim() || `Shared ${movieRef?.title ?? 'a movie'}`;
     const optimistic: ChatMessage = {
       id,
       room: activeRoom,
       userId: activeUserId,
       username: activeUsername,
-      text: text.trim() || `Shared ${movieRef?.title ?? 'a movie'}`,
+      authorUsername: profile?.username,
+      text: cleanText,
       timestamp: new Date().toISOString(),
       movieRef,
       likedBy: [],
+      optimistic: true,
+      clientId: id,
     };
 
-    setMessages((prev) => (prev.some((m) => m.id === id) ? prev : [...prev, optimistic]));
+    setOptimisticCommunityMessages((prev) =>
+      prev.some((m) => m.id === id) ? prev : [...prev, optimistic]
+    );
 
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      sendWs({
-        type: 'chat:send',
-        id,
-        room: activeRoom,
-        userId: activeUserId,
-        username: activeUsername,
-        text,
-        movieRef,
-      });
-    } else {
-      void fetch(resolveApiUrl('/api/chat/messages'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id,
-          room: activeRoom,
-          userId: activeUserId,
-          username: activeUsername,
-          text,
-          movieRef,
-        }),
-      })
-        .then(async (res) => {
-          const data = await safeReadJson<{ message?: ChatMessage }>(res);
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          if (data?.message) {
-            setMessages((prev) =>
-              prev.map((m) => (m.id === id ? data.message! : m))
-            );
-          }
-        })
-        .catch(() => {
-          showNotice('Could not reach the chat server. Message queued locally.');
-        });
-    }
+    void dispatchCommunityMessage({
+      id,
+      room: activeRoom,
+      text: cleanText,
+      movieRef,
+    });
   };
 
+  const handleRetryCommunityMessage = useCallback(
+    (msg: ChatMessage) => {
+      setOptimisticCommunityMessages((prev) =>
+        prev.map((m) =>
+          m.id === msg.id ? { ...m, optimistic: true, failed: false } : m
+        )
+      );
+      void dispatchCommunityMessage({
+        id: msg.id,
+        room: msg.room,
+        text: msg.text,
+        movieRef: msg.movieRef,
+      });
+    },
+    [dispatchCommunityMessage]
+  );
+
+  const handleDeleteCommunityMessage = useCallback(
+    (messageId: string) => {
+      setOptimisticCommunityMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId ? { ...m, deleted: true, text: '[Message deleted]' } : m
+        )
+      );
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId ? { ...m, deleted: true, text: '[Message deleted]' } : m
+        )
+      );
+      void softDeleteCommunityMessage(messageId).catch(() => {
+        showNotice('Could not delete message.');
+      });
+    },
+    [showNotice]
+  );
+
+  const handleOpenMentionProfile = useCallback(
+    (handle: string) => {
+      void resolveProfileByHandleClient(handle).then(({ profile: found }) => {
+        if (found) {
+          setViewedProfileUid(found.uid);
+        } else {
+          setPublicProfileHandle(handle.replace(/^@+/, '').toLowerCase());
+        }
+      });
+    },
+    []
+  );
+
   const handleToggleLikeMessage = (messageId: string) => {
-    const target = messages.find((m) => m.id === messageId);
+    const target = mergedCommunityMessages.find((m) => m.id === messageId);
     if (!target || target.userId === activeUserId) return;
+
+    void toggleCommunityMessageLikeFirestore(target, activeUserId).catch(() => {});
 
     setMessages((prev) =>
       prev.map((m) => {
@@ -1944,6 +2159,11 @@ export default function App() {
     (messageId: string, emoji: string) => {
       const cleanEmoji = emoji.trim();
       if (!cleanEmoji) return;
+
+      const target = mergedCommunityMessages.find((m) => m.id === messageId);
+      if (target) {
+        void toggleCommunityMessageReactionFirestore(target, activeUserId, cleanEmoji).catch(() => {});
+      }
 
       setMessages((prev) =>
         prev.map((m) => {
@@ -1995,7 +2215,7 @@ export default function App() {
           .catch(() => {});
       }
     },
-    [activeUserId, sendWs]
+    [activeUserId, mergedCommunityMessages, sendWs]
   );
 
   // Open intended movie modal directly when arriving via ?movie=<id> across online, offline, or cached loads
@@ -2138,16 +2358,12 @@ export default function App() {
   const handleOpenUpload = useCallback(() => {
     if (!user) {
       setAuthModalState({ open: true, mode: 'login' });
-      showNotice('Log in with the administrator account to upload movies.');
-      return;
-    }
-    if (!isAdmin) {
-      showNotice('Only the site administrator can upload movies.');
+      showNotice('Log in or sign up to upload a movie or music track.');
       return;
     }
     setUploadInitialMediaKind('video');
     setIsUploadOpen(true);
-  }, [user, isAdmin, showNotice]);
+  }, [user, showNotice]);
 
   const handleOpenMusicUpload = useCallback(() => {
     if (!user) {
@@ -2482,10 +2698,14 @@ export default function App() {
 
   useEffect(() => {
     const handlePopState = () => {
+      const parsed = parsePublicOrReelPath();
+      setPublicProfileHandle(parsed.publicHandle);
       const next = getInitialMainView();
       setMainView(next);
       setMobileNavTab(toMobileNavTab(next));
-      setFocusReelId(new URLSearchParams(window.location.search).get('reel'));
+      setFocusReelId(
+        new URLSearchParams(window.location.search).get('reel') || parsed.reelId
+      );
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -2577,6 +2797,16 @@ export default function App() {
         handleRequireSocialAuth();
         return;
       }
+      if (item.targetId?.startsWith('room:')) {
+        const rawRoom = item.targetId.slice('room:'.length);
+        const roomId: ChatRoomId =
+          rawRoom === 'requests' || rawRoom === 'drops' || rawRoom === 'general'
+            ? rawRoom
+            : 'general';
+        handleSwitchRoom(roomId);
+        navigateToView('lounge', 'community-chat');
+        return;
+      }
       const pairId = item.targetId || buildPairId(user.uid, item.actorUid).pairId;
       const existing = conversations.find((c) => c.id === pairId);
       const partnerUid =
@@ -2589,7 +2819,7 @@ export default function App() {
       });
       navigateToView('chat');
     },
-    [user, conversations, handleRequireSocialAuth, navigateToView]
+    [user, conversations, handleRequireSocialAuth, handleSwitchRoom, navigateToView]
   );
 
   const handleGlobalSearchChange = useCallback((nextQuery: string) => {
@@ -2979,20 +3209,20 @@ export default function App() {
         </div>
       )}
 
-      {!isOffline && isLowNetwork && !isMicBusy && (
+      {!isOffline && isLowNetwork && !isMicBusy && !lowDataBannerDismissed && (
         <div
           role="status"
-          className="border-b border-[#27272A] bg-[#111114] px-4 py-1.5 text-[11px] font-medium text-[#A1A1AA]"
+          className="border-b border-[#27272A] bg-[#111114] px-3 text-[11px] font-medium text-[#A1A1AA]"
         >
-          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center">
-            <span>
-              <strong className="text-[#E5A93B]">Low Data Mode</strong> ({connectionLabel}): 360p streams, compressed posters &amp; paused background preloads.
-            </span>
-            <span className="inline-flex items-center gap-2">
+          <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2">
+            <p className="truncate py-1.5">
+              <strong className="text-[#E5A93B]">Low Data Mode</strong> ({connectionLabel}): 360p streams &amp; compressed posters
+            </p>
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setIsSettingsOpen(true)}
-                className="underline decoration-[#E5A93B]/60 text-[#FAFAFA] hover:text-[#E5A93B] cursor-pointer"
+                className="min-h-[48px] px-2 underline decoration-[#E5A93B]/60 text-[#FAFAFA] hover:text-[#E5A93B] cursor-pointer whitespace-nowrap"
               >
                 Data Settings
               </button>
@@ -3006,11 +3236,21 @@ export default function App() {
                       : 'Low Data Mode paused for this device.'
                   );
                 }}
-                className="rounded border border-[#27272A] bg-[#09090B] px-2 py-0.5 text-[10px] font-semibold text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#FAFAFA] cursor-pointer"
+                className="min-h-[48px] inline-flex items-center px-2 text-[10px] font-semibold text-[#D4D4D8] hover:text-[#FAFAFA] cursor-pointer whitespace-nowrap"
               >
-                {lowDataPreference === 'on' ? 'Set Auto' : 'Pause'}
+                <span className="rounded border border-[#27272A] bg-[#09090B] px-2 py-1">
+                  {lowDataPreference === 'on' ? 'Set Auto' : 'Pause'}
+                </span>
               </button>
-            </span>
+              <button
+                type="button"
+                onClick={() => setLowDataBannerDismissed(true)}
+                aria-label="Dismiss Low Data Mode strip"
+                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center text-[#71717A] hover:text-[#FAFAFA] cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -3029,7 +3269,13 @@ export default function App() {
           mainView === 'menu' || mainView === 'gemini-ai' || mainView === 'chat'
             ? 'bg-[#F0F2F5]'
             : ''
-        } ${isMicBusy ? 'pb-6' : 'pb-20 lg:pb-6'}`}
+        } ${
+          isMicBusy || mainView === 'reels' || isFullScreenCall
+            ? 'pb-6'
+            : currentTrack && !isMiniDismissed && !selectedMovie && !isWatchPartyOpen
+              ? 'pb-36 lg:pb-24'
+              : 'pb-20 lg:pb-6'
+        }`}
       >
         {mainView === 'home' && (
           <>
@@ -3458,6 +3704,7 @@ export default function App() {
                   setIsNotificationsOpen(true);
                 }}
                 onOpenAppSettings={() => setIsSettingsOpen(true)}
+                onSelectLanguage={updateLanguagePreference}
                 onOpenAdminApprovals={
                   isAdmin
                     ? () => {
@@ -3592,17 +3839,27 @@ export default function App() {
                   <ErrorBoundary sectionName="Community Chat" compact>
                     <Suspense fallback={null}>
                       <CommunityChat
-                        messages={messages}
+                        messages={mergedCommunityMessages}
                         onlineUsers={onlineUsers}
                         isConnected={isConnected}
+                        chatError={communityChatError}
                         username={activeUsername}
+                        authorUsername={profile?.username}
                         userId={activeUserId}
+                        isAdmin={isAdmin}
                         activeRoom={activeRoom}
                         pendingMovieRef={pendingMovieRef}
                         movies={movies}
                         onSwitchRoom={handleSwitchRoom}
                         onRenameUser={handleRenameUser}
                         onSendMessage={handleSendMessage}
+                        onDeleteMessage={handleDeleteCommunityMessage}
+                        onRetryMessage={handleRetryCommunityMessage}
+                        onRetryChat={() => {
+                          setCommunityChatError(null);
+                          setCommunityChatRetryTick((v) => v + 1);
+                        }}
+                        onOpenMentionProfile={handleOpenMentionProfile}
                         onToggleLikeMessage={handleToggleLikeMessage}
                         onToggleReaction={handleToggleReaction}
                         onClearPendingMovie={() => setPendingMovieRef(null)}
@@ -3987,7 +4244,7 @@ export default function App() {
           />
         )}
 
-        {isUploadOpen && (isAdmin || (Boolean(user) && uploadInitialMediaKind === 'music')) && (
+        {isUploadOpen && (isAdmin || Boolean(user)) && (
           <UploadMovieModal
             isOpen={isUploadOpen}
             defaultUploader={activeUsername}
@@ -3996,6 +4253,9 @@ export default function App() {
             onClose={() => setIsUploadOpen(false)}
             onUploaded={handleUploadedMovie}
             onSubmittedPendingMusic={(sub) =>
+              showNotice(`"${sub.title}" — Submitted, waiting for admin approval.`)
+            }
+            onSubmittedPendingSubmission={(sub) =>
               showNotice(`"${sub.title}" — Submitted, waiting for admin approval.`)
             }
           />
@@ -4286,12 +4546,57 @@ export default function App() {
             onClose={() => setIsWatchPartyOpen(false)}
           />
         )}
+
+        {publicProfileHandle && (
+          <div className="fixed inset-0 z-[58] overflow-y-auto bg-[#09090B]">
+            <PublicProfileView
+              handle={publicProfileHandle}
+              onBackToApp={() => {
+                setPublicProfileHandle(null);
+                syncMainViewInUrl(mainView);
+              }}
+              onOpenAuth={(mode = 'login') => setAuthModalState({ open: true, mode })}
+              onOpenReel={(reelId) => {
+                setPublicProfileHandle(null);
+                handleOpenReelId(reelId);
+              }}
+            />
+          </div>
+        )}
+
+        {user && profile && profile.usernameConfirmed === false && !usernameConfirmDismissed && !publicProfileHandle && (
+          <UsernameConfirmModal
+            isOpen
+            uid={user.uid}
+            displayName={profile.displayName || user.displayName || 'Member'}
+            avatarUrl={profile.avatarUrl || user.photoURL || ''}
+            initialUsername={profile.username || ''}
+            onConfirmed={(nextUsername) => {
+              setUsernameConfirmDismissed(true);
+              showNotice(`Username @${nextUsername} confirmed!`);
+            }}
+            onClose={() => setUsernameConfirmDismissed(true)}
+          />
+        )}
       </Suspense>
       </ErrorBoundary>
 
+      {mainView !== 'reels' && mainView !== 'chat' && !isFullScreenCall && !isMicBusy && !publicProfileHandle && (
+        <Suspense fallback={null}>
+          <FloatingBubbles
+            onOpenChat={() => {
+              setMessengerInitialTab('inbox');
+              setActiveMessengerPartner(null);
+              navigateToView('chat');
+            }}
+            onSelectLanguage={updateLanguagePreference}
+          />
+        </Suspense>
+      )}
+
       {mainView !== 'reels' && !isFullScreenCall && (
         <>
-          <MusicPlayerBar />
+          {!selectedMovie && !isWatchPartyOpen && <MusicPlayerBar />}
 
           <BottomNavBar
             activeTab={mobileNavTab}

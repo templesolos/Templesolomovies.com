@@ -8,7 +8,9 @@ import {
   Music2,
   Pause,
   Play,
+  RotateCcw,
   Upload,
+  Wifi,
   X,
 } from 'lucide-react';
 import {
@@ -35,9 +37,22 @@ import {
   uploadToCloudinaryUnsigned,
   validateMediaFile,
 } from '../services/cloudinary';
-import { createPendingMusicSubmission } from '../services/musicSubmissionsService';
-import type { Movie, MovieGenre, MovieQuality, MusicSubmission } from '../types/cinema';
+import {
+  MAX_MOVIE_UPLOAD_BYTES,
+  startResumableMovieUpload,
+  type ResumableUploadController,
+  type ResumableUploadProgress,
+} from '../services/firebaseUploadService';
+import { createSubmission } from '../services/submissionsService';
+import type {
+  Movie,
+  MovieGenre,
+  MovieQuality,
+  MusicSubmission,
+  SubmissionRecord,
+} from '../types/cinema';
 import { formatDurationSeconds, formatFileSize } from '../utils/format';
+import { useLowDataMode } from '../utils/lowDataMode';
 import { safeReadJson } from '../utils/safeJson';
 import {
   discardSavedVaultUpload,
@@ -54,6 +69,51 @@ import {
 } from '../utils/videoCompressor';
 import { VideoCompressPanel } from './VideoCompressPanel';
 
+const UPLOAD_DRAFT_STORAGE_KEY = 'temple_upload_draft_v1';
+
+interface UploadDraftState {
+  uploadMediaKind: 'video' | 'music';
+  title: string;
+  artist: string;
+  musicSubGenre: string;
+  genre: MovieGenre;
+  year: string;
+  quality: MovieQuality;
+  duration: string;
+  director: string;
+  country: string;
+  category: 'Movies' | 'Series' | 'Music' | 'Anime' | 'Nollywood' | 'K-Drama';
+  trailerUrl: string;
+  synopsis: string;
+}
+
+function readUploadDraft(): Partial<UploadDraftState> | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(UPLOAD_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UploadDraftState>;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearUploadDraft(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(UPLOAD_DRAFT_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+function isCellularNetworkConnection(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const conn = (navigator as Navigator & { connection?: { type?: string } }).connection;
+  return conn?.type === 'cellular';
+}
+
 interface UploadMovieModalProps {
   isOpen: boolean;
   defaultUploader: string;
@@ -62,6 +122,7 @@ interface UploadMovieModalProps {
   onClose: () => void;
   onUploaded: (movie: Movie) => void;
   onSubmittedPendingMusic?: (submission: MusicSubmission) => void;
+  onSubmittedPendingSubmission?: (submission: SubmissionRecord) => void;
 }
 
 const GENRES: MovieGenre[] = [
@@ -120,40 +181,44 @@ export function UploadMovieModal({
   onClose,
   onUploaded,
   onSubmittedPendingMusic,
+  onSubmittedPendingSubmission,
 }: UploadMovieModalProps) {
   const { user, profile, getIdToken } = useAuth();
-  const [uploadMediaKind, setUploadMediaKind] = useState<'video' | 'music'>(() =>
-    !isAdmin ? 'music' : initialMediaKind
+  const { isLowDataActive, connectionLabel } = useLowDataMode();
+  const initialDraft = readUploadDraft();
+  const [uploadMediaKind, setUploadMediaKind] = useState<'video' | 'music'>(
+    () => initialDraft?.uploadMediaKind || initialMediaKind
   );
-  const [uploadTarget, setUploadTarget] = useState<'server' | 'cloudinary'>(() =>
-    !isAdmin || getCloudinaryConfig().isConfigured ? 'cloudinary' : 'server'
-  );
+  const [uploadTarget, setUploadTarget] = useState<'firebase' | 'server' | 'cloudinary'>('firebase');
+  const [wifiOnlyUpload, setWifiOnlyUpload] = useState<boolean>(false);
+  const [isCellular, setIsCellular] = useState<boolean>(() => isCellularNetworkConnection());
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoDurationSec, setVideoDurationSec] = useState(0);
   const [posterFile, setPosterFile] = useState<File | null>(null);
   const [posterPreviewUrl, setPosterPreviewUrl] = useState<string>('');
-  const [title, setTitle] = useState('');
-  const [artist, setArtist] = useState('');
-  const [musicSubGenre, setMusicSubGenre] = useState<string>('Afrobeats');
+  const [title, setTitle] = useState(() => initialDraft?.title || '');
+  const [artist, setArtist] = useState(() => initialDraft?.artist || '');
+  const [musicSubGenre, setMusicSubGenre] = useState<string>(() => initialDraft?.musicSubGenre || 'Afrobeats');
   const [genre, setGenre] = useState<MovieGenre>(() =>
-    initialMediaKind === 'music' ? 'Temple Music' : 'Action'
+    initialDraft?.genre || (initialMediaKind === 'music' ? 'Temple Music' : 'Action')
   );
-  const [year, setYear] = useState(String(new Date().getFullYear()));
-  const [quality, setQuality] = useState<MovieQuality>('1080p HD');
-  const [duration, setDuration] = useState('');
-  const [director, setDirector] = useState('');
+  const [year, setYear] = useState(() => initialDraft?.year || String(new Date().getFullYear()));
+  const [quality, setQuality] = useState<MovieQuality>(() => initialDraft?.quality || '1080p HD');
+  const [duration, setDuration] = useState(() => initialDraft?.duration || '');
+  const [director, setDirector] = useState(() => initialDraft?.director || '');
   const [uploader, setUploader] = useState(defaultUploader || 'TempleSolo');
   const [imdbRating, setImdbRating] = useState('7.8');
-  const [country, setCountry] = useState('Nigeria');
+  const [country, setCountry] = useState(() => initialDraft?.country || 'Nigeria');
   const [category, setCategory] = useState<
     'Movies' | 'Series' | 'Music' | 'Anime' | 'Nollywood' | 'K-Drama'
-  >(() => (initialMediaKind === 'music' ? 'Music' : 'Movies'));
-  const [trailerUrl, setTrailerUrl] = useState('');
-  const [synopsis, setSynopsis] = useState('');
+  >(() => initialDraft?.category || (initialMediaKind === 'music' ? 'Music' : 'Movies'));
+  const [trailerUrl, setTrailerUrl] = useState(() => initialDraft?.trailerUrl || '');
+  const [synopsis, setSynopsis] = useState(() => initialDraft?.synopsis || '');
 
   const [isDragging, setIsDragging] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [isStalled, setIsStalled] = useState(false);
   const [hasSavedResume, setHasSavedResume] = useState(false);
   const [isQuickCompressing, setIsQuickCompressing] = useState(false);
   const [quickCompressPct, setQuickCompressPct] = useState(0);
@@ -171,6 +236,7 @@ export function UploadMovieModal({
   const abortControllerRef = useRef<AbortController | null>(null);
   const pauseControllerRef = useRef<AbortController | null>(null);
   const compressAbortRef = useRef<AbortController | null>(null);
+  const firebaseUploadRef = useRef<ResumableUploadController | null>(null);
 
   useEffect(() => {
     if (defaultUploader) {
@@ -179,17 +245,72 @@ export function UploadMovieModal({
   }, [defaultUploader]);
 
   useEffect(() => {
+    const syncConn = () => {
+      const cellular = isCellularNetworkConnection();
+      setIsCellular(cellular);
+      if (wifiOnlyUpload && cellular && firebaseUploadRef.current && isUploading) {
+        firebaseUploadRef.current.pause();
+        setIsPaused(true);
+        setIsUploading(false);
+        setUploadStatusText('Paused on cellular network (Wi-Fi only enabled).');
+      }
+    };
+    const conn = (navigator as Navigator & { connection?: EventTarget }).connection;
+    conn?.addEventListener?.('change', syncConn);
+    window.addEventListener('online', syncConn);
+    return () => {
+      conn?.removeEventListener?.('change', syncConn);
+      window.removeEventListener('online', syncConn);
+    };
+  }, [wifiOnlyUpload, isUploading]);
+
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+    if (!title && !synopsis && !artist && !director && !trailerUrl) return;
+    try {
+      const draft: UploadDraftState = {
+        uploadMediaKind,
+        title,
+        artist,
+        musicSubGenre,
+        genre,
+        year,
+        quality,
+        duration,
+        director,
+        country,
+        category,
+        trailerUrl,
+        synopsis,
+      };
+      window.localStorage.setItem(UPLOAD_DRAFT_STORAGE_KEY, JSON.stringify(draft));
+    } catch {
+      // Ignore draft persistence errors
+    }
+  }, [
+    isOpen,
+    uploadMediaKind,
+    title,
+    artist,
+    musicSubGenre,
+    genre,
+    year,
+    quality,
+    duration,
+    director,
+    country,
+    category,
+    trailerUrl,
+    synopsis,
+  ]);
+
+  useEffect(() => {
     if (!isOpen) return;
-    if (!isAdmin) {
+    if (initialMediaKind === 'music') {
       setUploadMediaKind('music');
       setCategory('Music');
       setGenre('Temple Music');
-      setUploadTarget('cloudinary');
-    } else if (initialMediaKind === 'music') {
-      setUploadMediaKind('music');
-      setCategory('Music');
-      setGenre('Temple Music');
-    } else {
+    } else if (!initialDraft?.uploadMediaKind) {
       setUploadMediaKind('video');
       setCategory((prev) => (prev === 'Music' ? 'Movies' : prev));
       setGenre((prev) => (prev === 'Temple Music' || prev === 'Music' ? 'Action' : prev));
@@ -202,7 +323,7 @@ export function UploadMovieModal({
         setNeedsCloudSetup(false);
       }
     });
-  }, [isOpen, initialMediaKind, isAdmin]);
+  }, [isOpen, initialMediaKind]);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -385,10 +506,9 @@ export function UploadMovieModal({
 
   const resetForm = () => {
     if (posterPreviewUrl) URL.revokeObjectURL(posterPreviewUrl);
-    setUploadMediaKind(isAdmin ? 'video' : 'music');
-    if (!isAdmin) {
-      setUploadTarget('cloudinary');
-    }
+    clearUploadDraft();
+    setUploadMediaKind(initialMediaKind);
+    setUploadTarget('firebase');
     setVideoFile(null);
     setVideoDurationSec(0);
     setPosterFile(null);
@@ -396,18 +516,19 @@ export function UploadMovieModal({
     setTitle('');
     setArtist('');
     setMusicSubGenre('Afrobeats');
-    setGenre(isAdmin ? 'Action' : 'Temple Music');
+    setGenre(initialMediaKind === 'music' ? 'Temple Music' : 'Action');
     setYear(String(new Date().getFullYear()));
     setQuality('1080p HD');
     setDuration('');
     setDirector('');
     setImdbRating('7.8');
     setCountry('Nigeria');
-    setCategory(isAdmin ? 'Movies' : 'Music');
+    setCategory(initialMediaKind === 'music' ? 'Music' : 'Movies');
     setTrailerUrl('');
     setSynopsis('');
     setUploadProgress(0);
     setIsPaused(false);
+    setIsStalled(false);
     setHasSavedResume(false);
     setUploadStatusText('');
     setUploadSpeedText('');
@@ -415,6 +536,16 @@ export function UploadMovieModal({
   };
 
   const handlePauseUpload = () => {
+    if (firebaseUploadRef.current) {
+      firebaseUploadRef.current.pause();
+      setIsPaused(true);
+      setIsStalled(false);
+      setHasSavedResume(true);
+      setIsUploading(false);
+      setUploadSpeedText('');
+      setUploadStatusText('Upload paused — tap Resume Upload anytime.');
+      return;
+    }
     pauseControllerRef.current?.abort();
     setIsPaused(true);
     setHasSavedResume(true);
@@ -423,7 +554,28 @@ export function UploadMovieModal({
     setUploadStatusText('Upload paused — saved progress ready to resume anytime.');
   };
 
+  const handleResumeOrRetryUpload = () => {
+    if (wifiOnlyUpload && isCellularNetworkConnection()) {
+      setError('Upload on Wi-Fi only is enabled. Connect to Wi-Fi or turn off the toggle to resume.');
+      return;
+    }
+    if (firebaseUploadRef.current) {
+      setError('');
+      setIsStalled(false);
+      setIsPaused(false);
+      setIsUploading(true);
+      setUploadStatusText('Resuming upload...');
+      firebaseUploadRef.current.resume();
+      return;
+    }
+    void startMovieUpload();
+  };
+
   const handleCancelUpload = () => {
+    if (firebaseUploadRef.current) {
+      firebaseUploadRef.current.cancel();
+      firebaseUploadRef.current = null;
+    }
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     pauseControllerRef.current = null;
@@ -431,6 +583,7 @@ export function UploadMovieModal({
     compressAbortRef.current = null;
     setIsUploading(false);
     setIsPaused(false);
+    setIsStalled(false);
     setIsQuickCompressing(false);
     setQuickCompressPct(0);
     setHasSavedResume(false);
@@ -628,79 +781,6 @@ export function UploadMovieModal({
     return draftMovie;
   };
 
-  const uploadPendingMusicViaCloudinary = async (
-    signal: AbortSignal,
-    pauseSignal: AbortSignal,
-    fileToUpload: File,
-    preparedPoster: File | null,
-    overrideQuality?: MovieQuality
-  ): Promise<MusicSubmission> => {
-    if (!user) {
-      throw new Error('Please sign in to submit music for admin approval.');
-    }
-    const cleanTitle = title.trim();
-    const parsedYear = Math.min(2035, Math.max(1900, Number(year) || new Date().getFullYear()));
-    const cleanDuration = duration.trim() || '3m 30s';
-    const cleanArtist = artist.trim() || uploader.trim() || profile?.displayName || user.displayName || 'Artist';
-    const cleanDirector = director.trim() || cleanArtist;
-    const cleanUploader = uploader.trim() || profile?.displayName || user.displayName || defaultUploader || 'Member';
-    const cleanSubGenre = musicSubGenre.trim() || 'Afrobeats';
-
-    setUploadStatusText('Uploading cover art and song for admin review...');
-    const posterPromise = preparedPoster
-      ? uploadToCloudinaryUnsigned(preparedPoster, {
-          folder: 'temple-cinema/music-covers',
-          signal,
-          pauseSignal,
-          onStatus: setUploadStatusText,
-          getAuthToken: (force = false) => getIdToken(force),
-        })
-      : Promise.resolve(null);
-
-    const audioPromise = uploadToCloudinaryUnsigned(fileToUpload, {
-      folder: 'temple-cinema/music',
-      signal,
-      pauseSignal,
-      getAuthToken: (force = false) => getIdToken(force),
-      onProgress: (pct) => setUploadProgress(Math.min(99, pct)),
-      onStatus: setUploadStatusText,
-      onStats: (stats) => setUploadSpeedText(formatUploadTelemetry(stats)),
-    });
-
-    const [pRes, vRes] = await Promise.all([posterPromise, audioPromise]);
-    const posterUrl = pRes?.secure_url || '/app-icon.jpg';
-    const finalDuration =
-      duration.trim() ||
-      (vRes.duration && Number.isFinite(vRes.duration)
-        ? formatDurationSeconds(vRes.duration)
-        : cleanDuration);
-
-    setUploadStatusText('Submitting track for admin approval (Pending)...');
-    return createPendingMusicSubmission({
-      submitterUid: user.uid,
-      submitterName: cleanUploader,
-      submitterAvatarUrl: profile?.avatarUrl || user.photoURL || '',
-      title: cleanTitle,
-      artist: cleanArtist,
-      musicGenre: cleanSubGenre,
-      director: cleanDirector,
-      year: parsedYear,
-      duration: finalDuration,
-      quality: overrideQuality || quality,
-      country: country.trim() || undefined,
-      synopsis:
-        synopsis.trim() ||
-        `${cleanTitle} by ${cleanArtist} (${cleanSubGenre}) — submitted for admin approval.`,
-      posterUrl,
-      audioUrl: vRes.secure_url,
-      fileName: fileToUpload.name || `${cleanTitle}.mp3`,
-      fileSizeBytes: vRes.bytes || fileToUpload.size,
-      mimeType: inferMediaMimeType(fileToUpload),
-      cloudinaryPublicId: vRes.public_id,
-      posterPublicId: pRes?.public_id,
-    });
-  };
-
   const handleSaveCloudSetup = () => {
     const cleanCloud = normalizeCloudName(cloudNameInput);
     const cleanPreset = cloudPresetInput.trim();
@@ -715,13 +795,230 @@ export function UploadMovieModal({
     setError('');
   };
 
-  const startMovieUpload = async (overrideVideo?: File, overrideQuality?: MovieQuality) => {
-    const activeVideo = overrideVideo || videoFile;
-    const isMusicMode = !isAdmin || uploadMediaKind === 'music';
-    if (!isAdmin && !isMusicMode) {
-      setError('Only administrators can publish movies directly.');
+  const uploadViaFirebaseStorage = async (
+    fileToUpload: File,
+    preparedPoster: File | null,
+    overrideQuality?: MovieQuality,
+    token?: string
+  ): Promise<void> => {
+    if (!user) {
+      throw new Error('Please sign in before uploading.');
+    }
+    const isMusicMode = uploadMediaKind === 'music';
+    const cleanTitle = title.trim();
+    const parsedYear = Math.min(2035, Math.max(1900, Number(year) || new Date().getFullYear()));
+    const cleanDuration =
+      duration.trim() ||
+      (videoDurationSec > 0
+        ? formatDurationSeconds(videoDurationSec)
+        : isMusicMode
+          ? '3m 30s'
+          : '1h 45m');
+    const cleanArtist =
+      artist.trim() || uploader.trim() || profile?.displayName || user.displayName || 'Artist';
+    const cleanDirector = (isMusicMode ? cleanArtist : '') || director.trim() || 'TempleSolo';
+    const cleanUploader =
+      uploader.trim() || profile?.displayName || user.displayName || defaultUploader || 'Member';
+    const cleanSubGenre = musicSubGenre.trim() || 'Afrobeats';
+
+    let posterUrl = isMusicMode
+      ? '/app-icon.jpg'
+      : '/storage/posters/midnight_meridian_poster.jpg';
+
+    if (preparedPoster) {
+      setUploadStatusText(isMusicMode ? 'Uploading cover art...' : 'Uploading poster image...');
+      const posterTask = startResumableMovieUpload({
+        uid: user.uid,
+        file: preparedPoster,
+        folderPrefix: 'uploads/posters',
+        onProgress: () => {},
+      });
+      const posterResult = await posterTask.promise;
+      posterUrl = posterResult.downloadUrl;
+    }
+
+    setUploadStatusText(
+      isMusicMode
+        ? 'Uploading music track to cloud storage...'
+        : 'Uploading movie to cloud storage...'
+    );
+
+    const handleProgress = (prog: ResumableUploadProgress) => {
+      setUploadProgress(prog.pct);
+      const byteLabel = `${formatFileSize(prog.bytesTransferred)} / ${formatFileSize(prog.totalBytes)}`;
+      const speedLabel = prog.speedBps > 0 ? ` · ${formatFileSize(prog.speedBps)}/s` : '';
+      const etaLabel =
+        prog.etaSeconds !== null && prog.etaSeconds > 0 ? ` · ~${prog.etaSeconds}s left` : '';
+      setUploadSpeedText(`${byteLabel}${speedLabel}${etaLabel}`);
+
+      if (prog.status === 'stalled') {
+        setIsStalled(true);
+        setIsPaused(true);
+        setIsUploading(false);
+        setUploadStatusText('Upload stalled. Tap to retry.');
+      } else if (prog.status === 'paused') {
+        setIsPaused(true);
+        setIsUploading(false);
+        setUploadStatusText(prog.errorMessage || 'Upload paused — tap Resume Upload anytime.');
+      } else if (prog.status === 'running') {
+        setIsStalled(false);
+        setIsPaused(false);
+        setIsUploading(true);
+      }
+    };
+
+    const controller = startResumableMovieUpload({
+      uid: user.uid,
+      file: fileToUpload,
+      folderPrefix: isMusicMode ? 'uploads/music' : 'uploads/movies',
+      onProgress: handleProgress,
+    });
+    firebaseUploadRef.current = controller;
+
+    const uploadRes = await controller.promise;
+    firebaseUploadRef.current = null;
+    setIsStalled(false);
+
+    if (!isAdmin) {
+      setUploadStatusText('Submitting for admin approval...');
+      const sub = await createSubmission(
+        {
+          type: isMusicMode ? 'music' : 'movie',
+          user_id: user.uid,
+          user_name: cleanUploader,
+          user_avatar: profile?.avatarUrl || user.photoURL || '',
+          title: cleanTitle,
+          artist_or_year: isMusicMode ? cleanArtist : String(parsedYear),
+          description:
+            synopsis.trim() ||
+            (isMusicMode
+              ? `${cleanTitle} by ${cleanArtist} (${cleanSubGenre}) — submitted for admin approval.`
+              : `${cleanTitle} (${parsedYear}) — uploaded by ${cleanUploader} for admin approval.`),
+          file_url: uploadRes.downloadUrl,
+          cover_url: posterUrl,
+          storage_path: uploadRes.storagePath,
+          music_genre: isMusicMode ? cleanSubGenre : genre,
+          duration: cleanDuration,
+          quality: overrideQuality || quality,
+          country: country.trim() || undefined,
+          file_name: fileToUpload.name || `${cleanTitle}.${isMusicMode ? 'mp3' : 'mp4'}`,
+          file_size_bytes: uploadRes.bytes || fileToUpload.size,
+          mime_type: inferMediaMimeType(fileToUpload),
+        },
+        () => getIdToken()
+      );
+      setUploadProgress(100);
+      setUploadStatusText('Submitted, waiting for admin approval.');
+      if (isMusicMode) {
+        onSubmittedPendingMusic?.({
+          submissionId: sub.id,
+          submitterUid: sub.user_id,
+          submitterName: sub.user_name,
+          submitterAvatarUrl: sub.user_avatar,
+          title: sub.title,
+          artist: cleanArtist,
+          musicGenre: cleanSubGenre,
+          director: cleanDirector,
+          year: parsedYear,
+          duration: cleanDuration,
+          quality: overrideQuality || quality,
+          country: sub.country,
+          synopsis: sub.description,
+          posterUrl,
+          audioUrl: uploadRes.downloadUrl,
+          fileName: sub.file_name || fileToUpload.name,
+          fileSizeBytes: uploadRes.bytes,
+          mimeType: sub.mime_type || inferMediaMimeType(fileToUpload),
+          status: 'pending',
+          createdAtMs: sub.created_at_ms,
+          updatedAtMs: sub.updated_at_ms,
+        });
+      }
+      onSubmittedPendingSubmission?.(sub);
+      resetForm();
+      onClose();
       return;
     }
+
+    const draftMovie: Movie = {
+      id: `movie-fb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: cleanTitle,
+      genre: isMusicMode ? 'Temple Music' : genre,
+      category: isMusicMode ? 'Music' : category,
+      mediaKind: isMusicMode ? 'music' : 'video',
+      ...(isMusicMode && artist.trim() ? { artist: artist.trim() } : {}),
+      ...(isMusicMode && musicSubGenre.trim() ? { musicGenre: musicSubGenre.trim() } : {}),
+      country: country.trim() || undefined,
+      year: parsedYear,
+      duration: cleanDuration,
+      quality: overrideQuality || quality,
+      director: cleanDirector,
+      uploader: cleanUploader,
+      synopsis:
+        synopsis.trim() ||
+        (isMusicMode
+          ? `${cleanTitle} by ${cleanDirector} — uploaded to Temple Music vault.`
+          : `${cleanTitle} (${parsedYear}) — uploaded to Temple Cinema vault.`),
+      imdbRating: Number.isFinite(Number(imdbRating))
+        ? Math.round(Math.min(10, Math.max(1, Number(imdbRating))) * 10) / 10
+        : 7.8,
+      ageRating: '16+',
+      posterUrl,
+      backdropUrl: posterUrl,
+      ...(trailerUrl.trim() ? { trailerUrl: trailerUrl.trim() } : {}),
+      videoUrl: uploadRes.downloadUrl,
+      fileName: fileToUpload.name || `${cleanTitle}.${isMusicMode ? 'mp3' : 'mp4'}`,
+      fileSizeBytes: uploadRes.bytes || fileToUpload.size,
+      mimeType: inferMediaMimeType(fileToUpload),
+      downloads: 0,
+      featured: false,
+      isSeeded: false,
+      ...(user?.uid ? { ownerUid: user.uid } : {}),
+      createdAt: new Date().toISOString(),
+    };
+
+    let publishedMovie = draftMovie;
+    try {
+      const activeToken = token || (await getIdToken());
+      if (activeToken) {
+        const regRes = await fetch(resolveApiUrl('/api/movies/cloudinary'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${activeToken}`,
+          },
+          body: JSON.stringify(draftMovie),
+        });
+        if (regRes.ok) {
+          const regData = await safeReadJson<{ movie?: Movie }>(regRes);
+          if (regData?.movie) {
+            publishedMovie = {
+              ...regData.movie,
+              ownerUid: regData.movie.ownerUid || draftMovie.ownerUid,
+            };
+          }
+        }
+      }
+    } catch {
+      // Static deploy persists movie directly via Firestore
+    }
+
+    setUploadProgress(100);
+    setUploadStatusText('Upload complete!');
+    onUploaded(publishedMovie);
+    resetForm();
+    onClose();
+  };
+
+  const startMovieUpload = async (overrideVideo?: File, overrideQuality?: MovieQuality) => {
+    const activeVideo = overrideVideo || videoFile;
+    const isMusicMode = uploadMediaKind === 'music';
+
+    if (wifiOnlyUpload && isCellularNetworkConnection()) {
+      setError('Upload on Wi-Fi only is enabled while you are on cellular data. Connect to Wi-Fi or turn off Wi-Fi only.');
+      return;
+    }
+
     if (!activeVideo) {
       setError(
         isMusicMode
@@ -730,16 +1027,8 @@ export function UploadMovieModal({
       );
       return;
     }
-    if (!isAdmin && !isAudioMediaFile(activeVideo.type, activeVideo.name) && activeVideo.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES) {
-      setError(
-        `Community music uploads support up to ${formatFileSize(CLOUDINARY_FREE_VIDEO_LIMIT_BYTES)} per track. Please pick a smaller file.`
-      );
-      return;
-    }
-    if (!isAdmin && activeVideo.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES) {
-      setError(
-        `Community music uploads support up to ${formatFileSize(CLOUDINARY_FREE_VIDEO_LIMIT_BYTES)} per track. Please compress or pick a smaller audio file.`
-      );
+    if (activeVideo.size > MAX_MOVIE_UPLOAD_BYTES) {
+      setError(`Selected file exceeds the ${formatFileSize(MAX_MOVIE_UPLOAD_BYTES)} maximum limit.`);
       return;
     }
     const videoValidationErr = validateSelectedVideoFile(activeVideo);
@@ -758,17 +1047,14 @@ export function UploadMovieModal({
 
     const token = await getIdToken();
     if (!user || !token) {
-      setError(
-        isAdmin
-          ? 'Please sign in with the administrator account to upload.'
-          : 'Please sign in to submit music for admin approval.'
-      );
+      setError('Please sign in to upload movies or music.');
       return;
     }
 
     const resuming = !overrideVideo && (isPaused || hasSavedResume);
     const savedCldResume = !overrideVideo ? readCloudinaryResumeState(activeVideo) : null;
     setError('');
+    setIsStalled(false);
     setIsUploading(true);
     setIsPaused(false);
     if (!resuming) {
@@ -808,8 +1094,13 @@ export function UploadMovieModal({
         ? await compressPosterIfNeeded(posterFile, 280 * 1024, true)
         : null;
 
+      if (uploadTarget === 'firebase' || !isAdmin) {
+        await uploadViaFirebaseStorage(activeVideo, preparedPoster, overrideQuality, token);
+        return;
+      }
+
       const isOverCloudinaryLimit = activeVideo.size > CLOUDINARY_FREE_VIDEO_LIMIT_BYTES;
-      const preferCloudinary = !isAdmin || (uploadTarget === 'cloudinary' && !isOverCloudinaryLimit);
+      const preferCloudinary = uploadTarget === 'cloudinary' && !isOverCloudinaryLimit;
 
       if (preferCloudinary) {
         const refreshedCloud = await hydrateCloudinaryConfigFromServer();
@@ -817,29 +1108,11 @@ export function UploadMovieModal({
         if (!refreshedCloud.isConfigured) {
           setNeedsCloudSetup(true);
           setError(
-            isAdmin
-              ? 'Enter your public Cloudinary Cloud Name and Unsigned Upload Preset below, or switch Upload Destination to Temple Vault Server.'
-              : 'Music uploads require Cloudinary preset setup. Enter the Cloud Name and Unsigned Upload Preset below or contact the admin.'
+            'Enter your public Cloudinary Cloud Name and Unsigned Upload Preset below, or switch Upload Destination to Cloud Storage (2 GB).'
           );
           return;
         }
         try {
-          if (!isAdmin) {
-            const pendingSubmission = await uploadPendingMusicViaCloudinary(
-              controller.signal,
-              pauseController.signal,
-              activeVideo,
-              preparedPoster,
-              overrideQuality
-            );
-            setUploadProgress(100);
-            setUploadStatusText('Submitted, waiting for admin approval');
-            onSubmittedPendingMusic?.(pendingSubmission);
-            resetForm();
-            onClose();
-            return;
-          }
-
           const cloudMovie = await uploadViaCloudinaryChunked(
             controller.signal,
             pauseController.signal,
@@ -867,12 +1140,14 @@ export function UploadMovieModal({
             );
             return;
           }
-          if (!isAdmin || !(cloudErr instanceof CloudinaryStorageRejectedError)) {
+          if (!(cloudErr instanceof CloudinaryStorageRejectedError)) {
             throw cloudErr;
           }
           setUploadStatusText(
-            'Cloudinary limit reached — switching automatically to Temple Vault Server...'
+            'Cloudinary limit reached — switching automatically to Cloud Storage...'
           );
+          await uploadViaFirebaseStorage(activeVideo, preparedPoster, overrideQuality, token);
+          return;
         }
       }
 
@@ -1038,14 +1313,16 @@ export function UploadMovieModal({
               className="font-display text-lg font-semibold text-[#FAFAFA]"
             >
               {!isAdmin
-                ? 'Upload Music (Admin Approval Required)'
+                ? uploadMediaKind === 'music'
+                  ? 'Upload Music (Admin Approval Required)'
+                  : 'Upload Movie (Admin Approval Required)'
                 : uploadMediaKind === 'music'
                   ? 'Upload Temple Music to templesolosmovies.com'
                   : 'Upload Movie to templesolosmovies.com'}
             </h2>
             <p className="text-xs text-[#A1A1AA] mt-0.5">
               {!isAdmin
-                ? 'Submit songs or music videos (MP3, M4A, WAV, FLAC, MP4). Status stays Pending until approved by an admin.'
+                ? 'Submit movies or music up to 2 GB via resumable cloud upload. Status stays Pending until approved by an admin.'
                 : uploadMediaKind === 'music'
                   ? 'Upload full songs or music videos (MP3, M4A, WAV, FLAC, MP4) into your Temple Music genre.'
                   : 'Add a movie file (MP4, WEBM, MKV, MOV up to 2 GB) for streaming and download.'}
@@ -1057,7 +1334,7 @@ export function UploadMovieModal({
             disabled={isUploading}
             onClick={onClose}
             aria-label="Close upload modal"
-            className="rounded-lg p-2 text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA] disabled:opacity-40 cursor-pointer"
+            className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-lg text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA] disabled:opacity-40 cursor-pointer"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -1066,7 +1343,29 @@ export function UploadMovieModal({
         <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[82vh] overflow-y-auto">
           {!isAdmin && (
             <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-100">
-              <strong className="text-[#E5A93B]">Admin Approval Queue:</strong> Reels go live right away, while community music uploads remain <strong>Pending</strong> until reviewed and approved by an admin.
+              <strong className="text-[#E5A93B]">Admin Approval Queue:</strong> Movie and music uploads go into your <strong>Pending</strong> queue until reviewed and approved by an admin.
+            </div>
+          )}
+
+          {(isLowDataActive || isCellular) && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5A93B]/35 bg-[#E5A93B]/10 px-4 py-3 text-xs">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <Wifi className="h-4 w-4 text-[#E5A93B] shrink-0 mt-0.5" aria-hidden="true" />
+                <span className="text-[#F5C563]">
+                  {isLowDataActive
+                    ? `Low Data Mode active (${connectionLabel}). Large video uploads use significant data.`
+                    : 'Cellular connection detected. Large movie uploads may incur carrier data charges.'}
+                </span>
+              </div>
+              <label className="min-h-[48px] inline-flex items-center gap-2 rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs font-medium text-[#FAFAFA] cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={wifiOnlyUpload}
+                  onChange={(e) => setWifiOnlyUpload(e.target.checked)}
+                  className="h-4 w-4 accent-[#E5A93B]"
+                />
+                <span>Upload on Wi-Fi only</span>
+              </label>
             </div>
           )}
 
@@ -1115,49 +1414,59 @@ export function UploadMovieModal({
             </div>
           )}
 
-          {/* Upload Type Selector: Movie / Video vs Temple Music (Admin only; members submit Music) */}
-          {isAdmin && (
-            <div>
-              <span className="block text-xs font-medium text-[#D4D4D8] mb-2">
-                Upload Type
-              </span>
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  disabled={isUploading}
-                  onClick={() => handleSelectUploadMediaKind('video')}
-                  className={`min-h-[44px] flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
-                    uploadMediaKind === 'video'
-                      ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
-                      : 'border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:border-[#E5A93B]/60'
-                  }`}
-                >
-                  <Film className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Movie / Video</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isUploading}
-                  onClick={() => handleSelectUploadMediaKind('music')}
-                  className={`min-h-[44px] flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
-                    uploadMediaKind === 'music'
-                      ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
-                      : 'border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:border-[#E5A93B]/60'
-                  }`}
-                >
-                  <Music2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Temple Music</span>
-                </button>
-              </div>
+          {/* Upload Type Selector: Movie / Video vs Temple Music */}
+          <div>
+            <span className="block text-xs font-medium text-[#D4D4D8] mb-2">
+              Upload Type
+            </span>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={isUploading}
+                onClick={() => handleSelectUploadMediaKind('video')}
+                className={`min-h-[48px] flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                  uploadMediaKind === 'video'
+                    ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
+                    : 'border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:border-[#E5A93B]/60'
+                }`}
+              >
+                <Film className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Movie / Video</span>
+              </button>
+              <button
+                type="button"
+                disabled={isUploading}
+                onClick={() => handleSelectUploadMediaKind('music')}
+                className={`min-h-[48px] flex items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                  uploadMediaKind === 'music'
+                    ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
+                    : 'border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:border-[#E5A93B]/60'
+                }`}
+              >
+                <Music2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Temple Music</span>
+              </button>
             </div>
-          )}
+          </div>
 
-          {/* Destination Selector: Admin can pick Cloudinary vs Temple Vault Server */}
+          {/* Destination Selector: Admin can pick Cloud Storage vs Cloudinary vs Vault Server */}
           {isAdmin && (
             <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[#D4D4D8]">Upload Destination</span>
-                <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#27272A] bg-[#111114] p-1">
+                <div className="grid grid-cols-3 gap-2 rounded-lg border border-[#27272A] bg-[#111114] p-1">
+                  <button
+                    type="button"
+                    disabled={isUploading}
+                    onClick={() => setUploadTarget('firebase')}
+                    className={`min-h-[48px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                      uploadTarget === 'firebase'
+                        ? 'bg-[#E5A93B] text-[#09090B] font-semibold'
+                        : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
+                    }`}
+                  >
+                    Cloud Storage (2 GB)
+                  </button>
                   <button
                     type="button"
                     disabled={isUploading}
@@ -1165,25 +1474,25 @@ export function UploadMovieModal({
                       setUploadTarget('cloudinary');
                       if (!cloudConfig.isConfigured) setNeedsCloudSetup(true);
                     }}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    className={`min-h-[48px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                       uploadTarget === 'cloudinary'
                         ? 'bg-[#E5A93B] text-[#09090B] font-semibold'
                         : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
                     }`}
                   >
-                    Cloudinary Chunked (Up to 100 MB)
+                    Cloudinary (100 MB)
                   </button>
                   <button
                     type="button"
                     disabled={isUploading}
                     onClick={() => setUploadTarget('server')}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    className={`min-h-[48px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                       uploadTarget === 'server'
                         ? 'bg-[#E5A93B] text-[#09090B] font-semibold'
                         : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
                     }`}
                   >
-                    Temple Vault Server
+                    Vault Server
                   </button>
                 </div>
               </div>
@@ -1673,10 +1982,10 @@ export function UploadMovieModal({
           </div>
 
           {/* Upload Progress */}
-          {(isUploading || isPaused || isQuickCompressing) && (
+          {(isUploading || isPaused || isStalled || isQuickCompressing) && (
             <div className="rounded-lg border border-[#E5A93B]/30 bg-[#09090B] p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums text-[#FAFAFA]">
-                <span>{uploadStatusText || 'Uploading movie file to vault...'}</span>
+                <span>{uploadStatusText || 'Uploading file to cloud storage...'}</span>
                 <span className="text-[#E5A93B] font-bold">
                   {isQuickCompressing
                     ? `${quickCompressPct}%`
@@ -1689,37 +1998,52 @@ export function UploadMovieModal({
                   style={{ width: `${isQuickCompressing ? quickCompressPct : uploadProgress}%` }}
                 />
               </div>
+              {isStalled && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+                  <span>Upload stalled. Tap to retry.</span>
+                  <button
+                    type="button"
+                    onClick={handleResumeOrRetryUpload}
+                    className="min-h-[48px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
+                  >
+                    <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                    <span>Retry Upload</span>
+                  </button>
+                </div>
+              )}
               <p className="text-[11px] text-[#A1A1AA]">
                 {isQuickCompressing
                   ? 'Compressing movie right in your browser — upload will restart automatically once smaller.'
-                  : isPaused
-                    ? 'Upload paused safely — tap Resume Upload anytime, or compress below to upload faster.'
-                    : 'Adaptive resumable chunks active — you can Pause, Resume, or Compress to upload faster anytime.'}
+                  : isStalled
+                    ? 'No byte progress for 30 seconds — tap Retry Upload to resume from your uploaded bytes.'
+                    : isPaused
+                      ? 'Upload paused safely — tap Resume Upload anytime, or compress below to upload faster.'
+                      : 'Resumable cloud transfer active — automatically pauses offline and resumes when reconnected.'}
               </p>
               {isBrowserVideoCompressionSupported() && videoFile && !isAudioSelected && !isQuickCompressing && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#27272A]/80">
                   <span className="text-[11px] text-[#A1A1AA]">
                     Upload slow? Compress movie to speed up:
                   </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => void handleQuickCompressAndReupload('360p')}
-                      className="rounded-lg border border-[#E5A93B]/45 bg-[#E5A93B]/10 px-2.5 py-1 text-[11px] font-semibold text-[#F0B84F] hover:bg-[#E5A93B]/20 cursor-pointer"
+                      className="min-h-[48px] rounded-lg border border-[#E5A93B]/45 bg-[#E5A93B]/10 px-3 py-1.5 text-xs font-semibold text-[#F0B84F] hover:bg-[#E5A93B]/20 cursor-pointer"
                     >
                       360p Fastest
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleQuickCompressAndReupload('480p')}
-                      className="rounded-lg border border-[#27272A] bg-[#111114] px-2.5 py-1 text-[11px] font-medium text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#FAFAFA] cursor-pointer"
+                      className="min-h-[48px] rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs font-medium text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#FAFAFA] cursor-pointer"
                     >
                       480p HD
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleQuickCompressAndReupload('fit-100mb')}
-                      className="rounded-lg border border-[#27272A] bg-[#111114] px-2.5 py-1 text-[11px] font-medium text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#FAFAFA] cursor-pointer"
+                      className="min-h-[48px] rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs font-medium text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#FAFAFA] cursor-pointer"
                     >
                       Fit &lt; 95 MB
                     </button>
@@ -1736,7 +2060,7 @@ export function UploadMovieModal({
                 <button
                   type="button"
                   onClick={handlePauseUpload}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#E5A93B]/45 bg-[#E5A93B]/10 px-4 py-2 text-sm font-medium text-[#F5C563] hover:bg-[#E5A93B]/20 cursor-pointer"
+                  className="min-h-[48px] inline-flex items-center gap-1.5 rounded-lg border border-[#E5A93B]/45 bg-[#E5A93B]/10 px-4 py-2 text-sm font-medium text-[#F5C563] hover:bg-[#E5A93B]/20 cursor-pointer"
                 >
                   <Pause className="h-4 w-4" aria-hidden="true" />
                   <span>Pause</span>
@@ -1744,7 +2068,7 @@ export function UploadMovieModal({
                 <button
                   type="button"
                   onClick={handleCancelUpload}
-                  className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm font-medium text-red-200 hover:bg-red-500/20 cursor-pointer"
+                  className="min-h-[48px] rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm font-medium text-red-200 hover:bg-red-500/20 cursor-pointer"
                 >
                   Cancel Upload
                 </button>
@@ -1753,33 +2077,36 @@ export function UploadMovieModal({
               <button
                 type="button"
                 onClick={handleCancelUpload}
-                className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm font-medium text-red-200 hover:bg-red-500/20 cursor-pointer"
+                className="min-h-[48px] rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm font-medium text-red-200 hover:bg-red-500/20 cursor-pointer"
               >
                 Stop Compressing
               </button>
-            ) : isPaused ? (
+            ) : isPaused || isStalled ? (
               <button
                 type="button"
                 onClick={handleCancelUpload}
-                className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm font-medium text-red-200 hover:bg-red-500/20 cursor-pointer"
+                className="min-h-[48px] rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-sm font-medium text-red-200 hover:bg-red-500/20 cursor-pointer"
               >
-                Discard Saved Parts
+                Discard Upload
               </button>
             ) : (
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg border border-[#27272A] bg-[#18181B] px-4 py-2 text-sm font-medium text-[#FAFAFA] hover:bg-[#27272A] cursor-pointer"
+                className="min-h-[48px] rounded-lg border border-[#27272A] bg-[#18181B] px-4 py-2 text-sm font-medium text-[#FAFAFA] hover:bg-[#27272A] cursor-pointer"
               >
                 Cancel
               </button>
             )}
             <button
-              type="submit"
+              type={isPaused || isStalled ? 'button' : 'submit'}
+              onClick={isPaused || isStalled ? handleResumeOrRetryUpload : undefined}
               disabled={isUploading || isQuickCompressing}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#E5A93B] px-5 py-2 text-sm font-semibold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-50 cursor-pointer"
+              className="min-h-[48px] inline-flex items-center gap-2 rounded-lg bg-[#E5A93B] px-5 py-2 text-sm font-semibold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-50 cursor-pointer"
             >
-              {isPaused || hasSavedResume ? (
+              {isStalled ? (
+                <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              ) : isPaused || hasSavedResume ? (
                 <Play className="h-4 w-4" aria-hidden="true" />
               ) : uploadMediaKind === 'music' ? (
                 <Music2 className="h-4 w-4" aria-hidden="true" />
@@ -1791,15 +2118,19 @@ export function UploadMovieModal({
                   ? `Compressing (${quickCompressPct}%)...`
                   : isUploading
                     ? `Uploading (${uploadProgress}%)...`
-                    : isPaused
-                      ? `Resume Upload (${uploadProgress}%)`
-                      : hasSavedResume
-                        ? 'Resume Upload'
-                        : uploadMediaKind === 'music'
-                          ? isAdmin
-                            ? 'Publish Temple Music'
-                            : 'Submit Music for Approval'
-                          : 'Publish Movie'}
+                    : isStalled
+                      ? `Retry Upload (${uploadProgress}%)`
+                      : isPaused
+                        ? `Resume Upload (${uploadProgress}%)`
+                        : hasSavedResume
+                          ? 'Resume Upload'
+                          : uploadMediaKind === 'music'
+                            ? isAdmin
+                              ? 'Publish Temple Music'
+                              : 'Submit Music for Approval'
+                            : isAdmin
+                              ? 'Publish Movie'
+                              : 'Submit Movie for Approval'}
               </span>
             </button>
           </div>

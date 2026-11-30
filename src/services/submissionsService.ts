@@ -47,31 +47,21 @@ function toMs(val: unknown): number {
 }
 
 function makeSubmissionId(type: SubmissionType): string {
-  const prefix = type === 'music' ? 'subm' : 'subr';
+  const prefix = type === 'music' ? 'subm' : type === 'movie' ? 'subv' : 'subr';
   const rand = Math.random().toString(36).slice(2, 9);
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
-export function assertValidCloudMediaUrl(url: string, required: boolean): string {
-  const trimmed = (url || '').trim();
-  if (!trimmed) {
-    if (required) {
-      throw new Error('Uploaded file URL is missing. Please upload the file to cloud storage first.');
-    }
-    return '';
-  }
-  if (/^(blob:|file:|data:)/i.test(trimmed)) {
-    throw new Error('Local or blob URLs cannot be saved. Please upload the file to cloud storage first.');
-  }
-  if (required && !/^https?:\/\//i.test(trimmed)) {
-    throw new Error('File URL must be a valid public cloud URL.');
-  }
-  return trimmed.slice(0, 1200);
-}
+export { assertValidCloudMediaUrl, buildApprovedMovieFromSubmissionRecord } from '../utils/submissionHelpers';
+import {
+  assertValidCloudMediaUrl,
+  buildApprovedMovieFromSubmissionRecord,
+} from '../utils/submissionHelpers';
 
 export function mapSubmissionDoc(id: string, d: Record<string, unknown>): SubmissionRecord {
   const rawType = String(d.type || 'music');
-  const type: SubmissionType = rawType === 'movie_request' ? 'movie_request' : 'music';
+  const type: SubmissionType =
+    rawType === 'movie_request' ? 'movie_request' : rawType === 'movie' ? 'movie' : 'music';
   const rawStatus = String(d.status || 'pending');
   const status: SubmissionStatus =
     rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
@@ -87,6 +77,7 @@ export function mapSubmissionDoc(id: string, d: Record<string, unknown>): Submis
     description: String(d.description || '').slice(0, 1200),
     file_url: String(d.file_url || '').slice(0, 1200),
     cover_url: String(d.cover_url || '').slice(0, 1200),
+    storage_path: typeof d.storage_path === 'string' ? d.storage_path.slice(0, 400) : undefined,
     status,
     reviewed_by: typeof d.reviewed_by === 'string' ? d.reviewed_by : undefined,
     reviewed_at_ms: d.reviewed_at ? toMs(d.reviewed_at) : undefined,
@@ -145,45 +136,6 @@ export function submissionToMusicSubmission(item: SubmissionRecord): MusicSubmis
   };
 }
 
-export function buildApprovedMovieFromSubmissionRecord(submission: SubmissionRecord): Movie {
-  const movieId = `movie-music-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  return {
-    id: movieId,
-    title: submission.title,
-    genre: 'Temple Music',
-    category: 'Music',
-    mediaKind: 'music',
-    artist: submission.artist_or_year || submission.user_name,
-    musicGenre: submission.music_genre || 'Afrobeats',
-    country: submission.country,
-    year: new Date(submission.created_at_ms || Date.now()).getFullYear(),
-    duration: submission.duration || '3m 30s',
-    quality: submission.quality || '1080p HD',
-    director: submission.user_name || 'Independent',
-    uploader: submission.user_name,
-    synopsis:
-      submission.description ||
-      `${submission.title} by ${submission.artist_or_year || submission.user_name}`,
-    imdbRating: 8.0,
-    ageRating: 'G',
-    posterUrl: submission.cover_url || '/app-icon.jpg',
-    backdropUrl: submission.cover_url || '/app-icon.jpg',
-    videoUrl: submission.file_url,
-    fileName: submission.file_name || 'track.mp3',
-    fileSizeBytes: submission.file_size_bytes || 0,
-    mimeType: submission.mime_type || 'audio/mpeg',
-    downloads: 0,
-    featured: false,
-    isSeeded: false,
-    ownerUid: submission.user_id,
-    cloudinaryPublicId: submission.cloudinary_public_id,
-    posterPublicId: submission.poster_public_id,
-    videoPublicId: submission.cloudinary_public_id,
-    cloudinaryUploaded: Boolean(submission.cloudinary_public_id),
-    createdAt: new Date().toISOString(),
-  };
-}
-
 export interface CreateSubmissionInput {
   type: SubmissionType;
   user_id: string;
@@ -194,6 +146,7 @@ export interface CreateSubmissionInput {
   description: string;
   file_url?: string;
   cover_url?: string;
+  storage_path?: string;
   music_genre?: string;
   duration?: string;
   quality?: MovieQuality;
@@ -215,13 +168,14 @@ export async function createSubmission(
     throw new Error('Title is required.');
   }
 
+  const requiresMediaFile = input.type === 'music' || input.type === 'movie';
   const cleanFileUrl = assertValidCloudMediaUrl(
     input.file_url || '',
-    input.type === 'music'
+    requiresMediaFile
   );
   const cleanCoverUrl = assertValidCloudMediaUrl(input.cover_url || '', false);
   const finalCoverUrl =
-    cleanCoverUrl || (input.type === 'music' ? '/app-icon.jpg' : '');
+    cleanCoverUrl || (requiresMediaFile ? '/app-icon.jpg' : '');
 
   const payload: Record<string, unknown> = {
     id,
@@ -235,6 +189,9 @@ export async function createSubmission(
     file_url: cleanFileUrl,
     cover_url: finalCoverUrl,
     status: 'pending',
+    ...(input.storage_path?.trim()
+      ? { storage_path: input.storage_path.trim().slice(0, 400) }
+      : {}),
     ...(input.music_genre?.trim()
       ? { music_genre: input.music_genre.trim().slice(0, 60) }
       : {}),
@@ -405,7 +362,7 @@ export async function fetchAdminQueuePage(params: {
       constraints.push(where('type', '==', 'music'));
       constraints.push(where('status', '==', 'pending'));
     } else if (tab === 'movie_request') {
-      constraints.push(where('type', '==', 'movie_request'));
+      constraints.push(where('type', 'in', ['movie_request', 'movie']));
       constraints.push(where('status', '==', 'pending'));
     } else {
       constraints.push(where('status', 'in', ['approved', 'rejected']));
@@ -450,7 +407,7 @@ export async function fetchAdminQueuePage(params: {
           .filter((item) => {
             if (tab === 'music') return item.type === 'music' && item.status === 'pending';
             if (tab === 'movie_request') {
-              return item.type === 'movie_request' && item.status === 'pending';
+              return (item.type === 'movie_request' || item.type === 'movie') && item.status === 'pending';
             }
             return item.status === 'approved' || item.status === 'rejected';
           })
@@ -515,7 +472,7 @@ export async function approveSubmissionRecord(params: {
 
   let approvedMovieId: string | undefined;
 
-  if (submission.type === 'music') {
+  if (submission.type === 'music' || submission.type === 'movie') {
     const newMovie = buildApprovedMovieFromSubmissionRecord(submission);
     approvedMovieId = newMovie.id;
 
@@ -532,7 +489,7 @@ export async function approveSubmissionRecord(params: {
         });
       }
     } catch {
-      // Static host or offline — Firestore persists the published track
+      // Static host or offline — Firestore persists the published item
     }
 
     onPublishMusicMovie?.(newMovie);

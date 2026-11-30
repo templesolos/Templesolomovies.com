@@ -16,13 +16,15 @@ import {
   Check,
   Radio,
   AlertTriangle,
+  WifiOff,
+  RotateCcw,
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useMusicPlayer } from '../contexts/MusicPlayerContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { resolveApiUrl, resolveWsUrl } from '../services/cloudinary';
 import { downsampleFloat32, float32ToPcmBase64, pcmBase64ToFloat32 } from '../utils/liveAudio';
-import { extractApiErrorMessage, safeReadJson } from '../utils/safeJson';
+import { streamGeminiChat } from '../utils/geminiSse';
 
 type StudioTab = 'chat' | 'voice' | 'transcribe';
 
@@ -111,84 +113,168 @@ export function CinemaAIStudio() {
     },
   ]);
   const [chatInput, setChatInput] = useState('');
-  const [chatLoading, setChatLoading] = useState(false);
+  const [chatStatus, setChatStatus] = useState<'idle' | 'connecting' | 'thinking' | 'error'>('idle');
   const [chatError, setChatError] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
   const chatFeedRef = useRef<HTMLDivElement | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const chatHistoryRef = useRef(chatHistory);
+  chatHistoryRef.current = chatHistory;
+  const pendingChatRetryRef = useRef<{ prompt: string; failedUserId?: string } | null>(null);
+  const chatLoading = chatStatus === 'connecting' || chatStatus === 'thinking';
 
   useEffect(() => {
     if (chatFeedRef.current) {
       chatFeedRef.current.scrollTop = chatFeedRef.current.scrollHeight;
     }
-  }, [chatHistory.length, chatLoading]);
+  }, [chatHistory.length, chatStatus]);
 
-  const sendSearchChat = async (promptText: string) => {
-    const trimmed = promptText.trim();
-    if (!trimmed || chatLoading) return;
-
-    const userMsgId = `u-${Date.now()}`;
-    const userMsg: GeminiChatEntry = {
-      id: userMsgId,
-      role: 'user',
-      text: trimmed,
+  useEffect(() => {
+    return () => {
+      chatAbortRef.current?.abort();
+      chatAbortRef.current = null;
     };
-    const nextHistory = [...chatHistory, userMsg];
-    setChatHistory(nextHistory);
-    setChatInput('');
-    setChatLoading(true);
-    setChatError(null);
+  }, []);
 
-    try {
-      const apiHistory = chatHistory
+  const sendSearchChat = useCallback(
+    async (promptText: string, retryFailedUserId?: string) => {
+      const trimmed = promptText.trim();
+      if (!trimmed || chatAbortRef.current) return;
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setIsOnline(false);
+        const failUserId = retryFailedUserId || `u-${Date.now()}`;
+        if (!retryFailedUserId) {
+          setChatHistory((prev) => [
+            ...prev,
+            { id: failUserId, role: 'user', text: trimmed, failed: true },
+          ]);
+          setChatInput('');
+        }
+        pendingChatRetryRef.current = { prompt: trimmed, failedUserId: failUserId };
+        setChatStatus('error');
+        setChatError("You're offline. We'll reconnect automatically when your network returns.");
+        return;
+      }
+
+      const userMsgId = retryFailedUserId || `u-${Date.now()}`;
+      const apiHistory = chatHistoryRef.current
         .filter((m) => m.id !== 'welcome' && !m.failed)
+        .slice(-12)
         .map((m) => ({ role: m.role, text: m.text }));
 
-      const res = await fetch(resolveApiUrl('/api/ai/chat'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: trimmed, history: apiHistory }),
-      });
-      const contentType = (res.headers.get('content-type') || '').toLowerCase();
-      if (!contentType.includes('application/json')) {
-        const preview = await res.text().catch(() => '');
-        const looksHtml =
-          contentType.includes('text/html') ||
-          preview.includes('<!doctype html') ||
-          preview.includes('<div id="root">');
-        if (looksHtml) {
-          throw new Error(
-            'The live AI server is unreachable from this static CDN host. Open the full Temple Cinema backend URL or configure VITE_API_BASE_URL.'
+      if (retryFailedUserId) {
+        setChatHistory((prev) =>
+          prev.map((m) => (m.id === retryFailedUserId ? { ...m, failed: false } : m))
+        );
+      } else {
+        setChatHistory((prev) => [
+          ...prev,
+          { id: userMsgId, role: 'user', text: trimmed },
+        ]);
+        setChatInput('');
+      }
+
+      setChatStatus('connecting');
+      setChatError(null);
+      pendingChatRetryRef.current = null;
+
+      const controller = new AbortController();
+      chatAbortRef.current = controller;
+      const modelMsgId = `m-${Date.now()}`;
+      let createdModel = false;
+
+      try {
+        const result = await streamGeminiChat({
+          message: trimmed,
+          history: apiHistory,
+          mode: 'concierge',
+          signal: controller.signal,
+          onConnecting: () => setChatStatus('connecting'),
+          onChunk: (fullText) => {
+            setChatStatus('thinking');
+            if (!createdModel) {
+              createdModel = true;
+              setChatHistory((prev) => [
+                ...prev,
+                { id: modelMsgId, role: 'model', text: fullText },
+              ]);
+            } else {
+              setChatHistory((prev) =>
+                prev.map((m) => (m.id === modelMsgId ? { ...m, text: fullText } : m))
+              );
+            }
+          },
+        });
+
+        if (!createdModel) {
+          setChatHistory((prev) => [
+            ...prev,
+            {
+              id: modelMsgId,
+              role: 'model',
+              text: result.reply,
+              sources: result.sources,
+            },
+          ]);
+        } else {
+          setChatHistory((prev) =>
+            prev.map((m) =>
+              m.id === modelMsgId
+                ? { ...m, text: result.reply, sources: result.sources }
+                : m
+            )
           );
         }
+        setChatStatus('idle');
+      } catch (err) {
+        if (controller.signal.aborted && !err) {
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setIsOnline(false);
+          pendingChatRetryRef.current = { prompt: trimmed, failedUserId: userMsgId };
+        }
+        setChatStatus('error');
+        setChatHistory((prev) => {
+          const withoutPartial = createdModel
+            ? prev.filter((m) => m.id !== modelMsgId)
+            : prev;
+          return withoutPartial.map((m) =>
+            m.id === userMsgId ? { ...m, failed: true } : m
+          );
+        });
+        setChatError(err instanceof Error ? err.message : 'Unable to reach AI chat service.');
+      } finally {
+        if (chatAbortRef.current === controller) {
+          chatAbortRef.current = null;
+        }
       }
-      const data = await safeReadJson<{
-        reply?: string;
-        sources?: ChatSource[];
-        error?: string;
-      }>(res);
-      if (!res.ok) {
-        throw new Error(extractApiErrorMessage(res, data, 'Failed to get AI response.'));
+    },
+    []
+  );
+
+  useEffect(() => {
+    const onOffline = () => setIsOnline(false);
+    const onOnline = () => {
+      setIsOnline(true);
+      const pending = pendingChatRetryRef.current;
+      if (pending && !chatAbortRef.current) {
+        pendingChatRetryRef.current = null;
+        void sendSearchChat(pending.prompt, pending.failedUserId);
+      } else {
+        setChatStatus((prev) => (prev === 'error' ? 'idle' : prev));
       }
-      if (!data || !data.reply) {
-        throw new Error('The concierge server returned an empty response. Please try again.');
-      }
-      setChatHistory((prev) => [
-        ...prev,
-        {
-          id: `m-${Date.now()}`,
-          role: 'model',
-          text: data.reply || '',
-          sources: Array.isArray(data.sources) ? data.sources : [],
-        },
-      ]);
-    } catch (err) {
-      setChatHistory((prev) =>
-        prev.map((m) => (m.id === userMsgId ? { ...m, failed: true } : m))
-      );
-      setChatError(err instanceof Error ? err.message : 'Unable to reach AI chat service.');
-    } finally {
-      setChatLoading(false);
-    }
-  };
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [sendSearchChat]);
 
   // --- Tab 2: Live Voice Conversation (16kHz input PCM -> 24kHz output PCM) ---
   const [selectedVoice, setSelectedVoice] = useState<string>('Zephyr');
@@ -743,6 +829,16 @@ export function CinemaAIStudio() {
         {/* Panel 1: Gemini Search Grounded Chat Bot */}
         {activeTab === 'chat' && (
           <div className="p-5 space-y-4">
+            {!isOnline && (
+              <div
+                role="status"
+                className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-amber-200"
+              >
+                <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>You&apos;re offline — chat history is preserved and will reconnect automatically.</span>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2">
               {[
                 'Best Sci-Fi films releasing in 2026',
@@ -753,7 +849,7 @@ export function CinemaAIStudio() {
                   key={presetQ}
                   type="button"
                   onClick={() => void sendSearchChat(presetQ)}
-                  className="rounded-lg border border-[#27272A] bg-[#18181B] px-3 py-1.5 text-xs text-[#D4D4D8] hover:border-[#E5A93B]/60 hover:text-[#FAFAFA] transition-colors cursor-pointer"
+                  className="min-h-[48px] rounded-lg border border-[#27272A] bg-[#18181B] px-3 py-1.5 text-xs text-[#D4D4D8] hover:border-[#E5A93B]/60 hover:text-[#FAFAFA] transition-colors cursor-pointer"
                 >
                   <Search className="inline h-3 w-3 text-[#E5A93B] mr-1.5" aria-hidden="true" />
                   {presetQ}
@@ -787,15 +883,16 @@ export function CinemaAIStudio() {
                     <button
                       type="button"
                       disabled={chatLoading}
-                      onClick={() => void sendSearchChat(entry.text)}
-                      className="mt-1 text-[11px] font-semibold text-[#E5A93B] hover:underline cursor-pointer"
+                      onClick={() => void sendSearchChat(entry.text, entry.id)}
+                      className="mt-2 min-h-[48px] inline-flex items-center gap-1.5 rounded-lg border border-[#E5A93B]/50 bg-[#18181B] px-3.5 py-2 text-xs font-semibold text-[#E5A93B] hover:bg-[#27272A] disabled:opacity-50 cursor-pointer"
                     >
-                      Retry prompt
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Retry</span>
                     </button>
                   )}
 
                   {entry.sources && entry.sources.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1.5 max-w-[85%]">
+                    <div className="mt-2 flex flex-wrap gap-2 max-w-[85%]">
                       {entry.sources.slice(0, 5).map((src) => (
                         <a
                           key={src.uri}
@@ -816,7 +913,9 @@ export function CinemaAIStudio() {
 
               {chatLoading && (
                 <div className="text-xs text-[#A1A1AA] font-mono">
-                  Searching Google & generating response...
+                  {chatStatus === 'connecting'
+                    ? 'Connecting to Gemini AI...'
+                    : 'Searching Google & generating response...'}
                 </div>
               )}
             </div>
@@ -824,9 +923,24 @@ export function CinemaAIStudio() {
             {chatError && (
               <div
                 role="alert"
-                className="rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200"
               >
-                {chatError}
+                <span>{chatError}</span>
+                {(() => {
+                  const lastFailed = [...chatHistory].reverse().find((m) => m.failed);
+                  if (!lastFailed) return null;
+                  return (
+                    <button
+                      type="button"
+                      disabled={chatLoading}
+                      onClick={() => void sendSearchChat(lastFailed.text, lastFailed.id)}
+                      className="min-h-[48px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Retry</span>
+                    </button>
+                  );
+                })()}
               </div>
             )}
 
@@ -842,12 +956,12 @@ export function CinemaAIStudio() {
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
                 placeholder="Ask anything — grounded with live Google Search data..."
-                className="flex-1 rounded-lg border border-[#27272A] bg-[#09090B] px-3.5 py-2.5 text-base sm:text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
+                className="flex-1 min-h-[48px] rounded-lg border border-[#27272A] bg-[#09090B] px-3.5 py-2.5 text-base sm:text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={chatLoading || !chatInput.trim()}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#E5A93B] px-4 py-2.5 text-xs font-semibold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-40 whitespace-nowrap cursor-pointer"
+                className="min-h-[48px] inline-flex items-center gap-2 rounded-lg bg-[#E5A93B] px-4 py-2.5 text-xs font-semibold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-40 whitespace-nowrap cursor-pointer"
               >
                 <Send className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Ask AI</span>

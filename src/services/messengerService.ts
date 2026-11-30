@@ -4,7 +4,9 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -26,6 +28,7 @@ import {
   storage,
 } from '../lib/firebase';
 import { uploadToCloudinaryUnsigned } from './cloudinary';
+import { createMentionNotifications } from './socialService';
 import type {
   CallHistoryLog,
   CallPrivacySetting,
@@ -235,6 +238,7 @@ function mapConversationMessage(id: string, d: Record<string, unknown>): Convers
   const voiceWaveform = Array.isArray(d.voiceWaveform)
     ? d.voiceWaveform.map((n) => Math.max(0.05, Math.min(1, Number(n) || 0.2))).slice(0, 64)
     : undefined;
+  const deleted = d.deleted === true;
   return {
     id: typeof d.id === 'string' ? d.id : id,
     conversationId: String(d.conversationId || ''),
@@ -243,8 +247,14 @@ function mapConversationMessage(id: string, d: Record<string, unknown>): Convers
     participants: Array.isArray(d.participants) ? d.participants.map(String) : [],
     senderId: String(d.senderId || ''),
     senderName: String(d.senderName || 'Member'),
+    senderUsername:
+      typeof d.senderUsername === 'string' && d.senderUsername.trim()
+        ? d.senderUsername.trim().slice(0, 30)
+        : undefined,
     type: msgType,
-    content: typeof d.content === 'string' ? d.content : '',
+    content: deleted ? '[Message deleted]' : typeof d.content === 'string' ? d.content : '',
+    deleted,
+    deletedAtMs: d.deletedAt ? toMs(d.deletedAt) : undefined,
     mediaUrl: typeof d.mediaUrl === 'string' && d.mediaUrl ? d.mediaUrl : undefined,
     attachmentName: typeof d.attachmentName === 'string' && d.attachmentName ? d.attachmentName : undefined,
     voiceDurationSec: typeof d.voiceDurationSec === 'number' ? d.voiceDurationSec : undefined,
@@ -686,12 +696,15 @@ export function subscribeMyConversations(
 export function subscribeConversationMessages(
   conversationId: string,
   myUid: string,
-  onChange: (messages: ConversationMessage[]) => void
+  onChange: (messages: ConversationMessage[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
   const path = `conversations/${conversationId}/messages`;
+  // Query strictly by conversation subcollection ordered by timestamp (NO sender/participant UID filter!)
   const q = query(
     collection(db, 'conversations', conversationId, 'messages'),
-    where('participants', 'array-contains', myUid)
+    orderBy('timestamp', 'asc'),
+    limit(200)
   );
   return onSnapshot(
     q,
@@ -699,10 +712,15 @@ export function subscribeConversationMessages(
       const items = snap.docs
         .map((d) => mapConversationMessage(d.id, d.data() as Record<string, unknown>))
         .sort((a, b) => a.timestampMs - b.timestampMs);
+      const fromOtherUsers = items.filter((m) => m.senderId !== myUid).length;
+      console.info(
+        `[MessengerConv listener] path=${path} totalDocs=${items.length} fromOtherUsers=${fromOtherUsers}`
+      );
       onChange(items);
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
+      console.error(`[MessengerConv listener] Error on ${path}:`, err);
+      onError?.(err);
     }
   );
 }
@@ -837,7 +855,7 @@ export async function uploadMessengerMedia(params: {
 }
 
 export async function sendConversationMessage(params: {
-  sender: { uid: string; displayName: string; avatarUrl?: string };
+  sender: { uid: string; displayName: string; username?: string; avatarUrl?: string };
   recipient: { uid: string; displayName: string; avatarUrl?: string };
   type: ConversationMessageType;
   content: string;
@@ -959,6 +977,9 @@ export async function sendConversationMessage(params: {
       timestamp: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (sender.username && sender.username.trim().length >= 3) {
+      msgPayload.senderUsername = sender.username.trim().slice(0, 30);
+    }
     if (mediaUrl) msgPayload.mediaUrl = mediaUrl.slice(0, 1200);
     if (attachmentName) msgPayload.attachmentName = attachmentName.slice(0, 200);
     if (typeof voiceDurationSec === 'number') {
@@ -995,9 +1016,38 @@ export async function sendConversationMessage(params: {
     }
 
     await batch.commit();
+
+    if (type === 'text' && cleanContent) {
+      void createMentionNotifications({
+        text: cleanContent,
+        actorUid: sender.uid,
+        actorName: sender.displayName,
+        actorAvatarUrl: sender.avatarUrl,
+        targetId: conversationId,
+        contextLabel: 'mentioned you in a message',
+      });
+    }
+
     return conversationId;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `conversations/${conversationId}/messages/${messageId}`);
+  }
+}
+
+export async function softDeleteConversationMessage(
+  conversationId: string,
+  messageId: string
+): Promise<void> {
+  const path = `conversations/${conversationId}/messages/${messageId}`;
+  try {
+    await updateDoc(doc(db, 'conversations', conversationId, 'messages', messageId), {
+      deleted: true,
+      deletedAt: serverTimestamp(),
+      content: '[Message deleted]',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -1285,15 +1335,22 @@ function mapGroupMessage(id: string, d: Record<string, unknown>): GroupMessage {
     ? d.voiceWaveform.map((n) => Math.max(0.05, Math.min(1, Number(n) || 0.2))).slice(0, 64)
     : undefined;
 
+  const deleted = d.deleted === true;
   return {
     id: typeof d.id === 'string' ? d.id : id,
     groupId: String(d.groupId || ''),
     participantUids: Array.isArray(d.participantUids) ? d.participantUids.map(String) : [],
     senderId: String(d.senderId || ''),
     senderName: String(d.senderName || 'Member'),
+    senderUsername:
+      typeof d.senderUsername === 'string' && d.senderUsername.trim()
+        ? d.senderUsername.trim().slice(0, 30)
+        : undefined,
     senderAvatar: typeof d.senderAvatar === 'string' ? d.senderAvatar : '',
     type: msgType,
-    content: typeof d.content === 'string' ? d.content : '',
+    content: deleted ? '[Message deleted]' : typeof d.content === 'string' ? d.content : '',
+    deleted,
+    deletedAtMs: d.deletedAt ? toMs(d.deletedAt) : undefined,
     mediaUrl: typeof d.mediaUrl === 'string' && d.mediaUrl ? d.mediaUrl : undefined,
     attachmentName: typeof d.attachmentName === 'string' && d.attachmentName ? d.attachmentName : undefined,
     voiceDurationSec: typeof d.voiceDurationSec === 'number' ? d.voiceDurationSec : undefined,
@@ -1330,12 +1387,15 @@ export function subscribeMyGroupConversations(
 export function subscribeGroupMessages(
   groupId: string,
   myUid: string,
-  onChange: (messages: GroupMessage[]) => void
+  onChange: (messages: GroupMessage[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
   const path = `groupConversations/${groupId}/messages`;
+  // Query strictly by group subcollection ordered by timestamp (NO sender/participant UID filter!)
   const q = query(
     collection(db, 'groupConversations', groupId, 'messages'),
-    where('participantUids', 'array-contains', myUid)
+    orderBy('timestamp', 'asc'),
+    limit(200)
   );
   return onSnapshot(
     q,
@@ -1343,10 +1403,15 @@ export function subscribeGroupMessages(
       const items = snap.docs
         .map((d) => mapGroupMessage(d.id, d.data() as Record<string, unknown>))
         .sort((a, b) => a.timestampMs - b.timestampMs);
+      const fromOtherUsers = items.filter((m) => m.senderId !== myUid).length;
+      console.info(
+        `[GroupChat listener] path=${path} totalDocs=${items.length} fromOtherUsers=${fromOtherUsers}`
+      );
       onChange(items);
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
+      console.error(`[GroupChat listener] Error on ${path}:`, err);
+      onError?.(err);
     }
   );
 }
@@ -1427,7 +1492,7 @@ export async function createGroupConversation(params: {
 
 export async function sendGroupMessage(params: {
   group: GroupConversation;
-  sender: { uid: string; displayName: string; avatarUrl?: string };
+  sender: { uid: string; displayName: string; username?: string; avatarUrl?: string };
   type: ConversationMessageType;
   content: string;
   mediaUrl?: string;
@@ -1487,6 +1552,9 @@ export async function sendGroupMessage(params: {
     timestamp: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (sender.username && sender.username.trim().length >= 3) {
+    payload.senderUsername = sender.username.trim().slice(0, 30);
+  }
   if (mediaUrl) payload.mediaUrl = mediaUrl.slice(0, 1200);
   if (attachmentName) payload.attachmentName = attachmentName.slice(0, 200);
   if (typeof voiceDurationSec === 'number') {
@@ -1505,8 +1573,35 @@ export async function sendGroupMessage(params: {
 
   try {
     await batch.commit();
+    if (type === 'text' && cleanContent) {
+      void createMentionNotifications({
+        text: cleanContent,
+        actorUid: sender.uid,
+        actorName: sender.displayName,
+        actorAvatarUrl: sender.avatarUrl,
+        targetId: group.id,
+        contextLabel: `mentioned you in ${group.name}`,
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `groupConversations/${group.id}/messages/${messageId}`);
+  }
+}
+
+export async function softDeleteGroupMessage(
+  groupId: string,
+  messageId: string
+): Promise<void> {
+  const path = `groupConversations/${groupId}/messages/${messageId}`;
+  try {
+    await updateDoc(doc(db, 'groupConversations', groupId, 'messages', messageId), {
+      deleted: true,
+      deletedAt: serverTimestamp(),
+      content: '[Message deleted]',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 

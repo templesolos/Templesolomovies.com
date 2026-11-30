@@ -7,6 +7,7 @@ import {
   Minimize2,
   Phone,
   PhoneOff,
+  RotateCcw,
   ShieldBan,
   SwitchCamera,
   Users,
@@ -108,6 +109,7 @@ export function CallOverlay() {
     acceptIncomingCall,
     declineIncomingCall,
     endCurrentCall,
+    retryCurrentCall,
     blockAndDeclineIncoming,
     toggleMute,
     toggleSpeaker,
@@ -399,11 +401,15 @@ export function CallOverlay() {
                         <span>
                           {callState.status === 'connected'
                             ? 'Call in progress'
-                            : callState.status === 'connecting'
-                              ? 'Connecting'
-                              : callState.ringingRemote
-                                ? 'Ringing...'
-                                : 'Calling...'}
+                            : callState.status === 'reconnecting'
+                              ? 'Reconnecting (relay)...'
+                              : callState.status === 'failed'
+                                ? 'Connection failed'
+                                : callState.status === 'connecting'
+                                  ? 'Connecting'
+                                  : callState.ringingRemote
+                                    ? 'Ringing...'
+                                    : 'Calling...'}
                         </span>
                       </span>
                       {callState.status === 'connected' && (
@@ -462,9 +468,43 @@ export function CallOverlay() {
                 </div>
               )}
 
-              {/* Center Video Grid OR Audio Stage */}
+              {/* Center Video Grid OR Audio Stage OR Failed Screen */}
               <div className="relative flex-1 min-h-0 overflow-hidden bg-[#09090B] p-2">
-                {callState.mode === 'video' ? (
+                {callState.status === 'failed' ? (
+                  <div className="flex h-full flex-col items-center justify-center px-6 text-center">
+                    <div className="w-full max-w-sm rounded-2xl border border-red-500/35 bg-[#111114] p-6 space-y-5 shadow-2xl">
+                      <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-red-500/15 text-red-400">
+                        <WifiOff className="h-7 w-7" aria-hidden="true" />
+                      </div>
+                      <div className="space-y-1.5">
+                        <h3 className="font-display text-lg font-bold text-[#FAFAFA]">
+                          {callState.errorMessage || "Couldn't connect. Check your network"}
+                        </h3>
+                        <p className="text-xs text-[#A1A1AA]">
+                          Direct and relay TURN connections timed out after 15 seconds.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => void retryCurrentCall()}
+                          className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] px-5 py-2.5 text-sm font-bold text-[#09090B] hover:bg-[#F5C563] cursor-pointer"
+                        >
+                          <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                          <span>Retry</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void endCurrentCall('failed')}
+                          className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-5 py-2.5 text-sm font-semibold text-red-200 hover:bg-red-500/25 cursor-pointer"
+                        >
+                          <PhoneOff className="h-4 w-4" aria-hidden="true" />
+                          <span>End Call</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : callState.mode === 'video' ? (
                   <div
                     className={`grid h-full w-full gap-2 ${gridClassForCount(
                       Math.max(1, remoteStreams.length)
@@ -637,11 +677,13 @@ export function CallOverlay() {
                           <p className="font-mono text-base font-bold text-[#0084FF] tabular-nums">
                             {callState.status === 'connected'
                               ? formatCallTimer(elapsedSec)
-                              : callState.status === 'connecting'
-                                ? 'Connecting...'
-                                : callState.ringingRemote
-                                  ? 'Ringing...'
-                                  : 'Calling...'}
+                              : callState.status === 'reconnecting'
+                                ? 'Reconnecting (relay)...'
+                                : callState.status === 'connecting'
+                                  ? 'Connecting...'
+                                  : callState.ringingRemote
+                                    ? 'Ringing...'
+                                    : 'Calling...'}
                           </p>
                           {callState.audioOnlyFallback && (
                             <p className="text-[11px] font-medium text-[#E5A93B]">

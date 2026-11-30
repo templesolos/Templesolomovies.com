@@ -219,9 +219,14 @@ export interface ChatMessage {
   room: ChatRoomId;
   userId: string;
   username: string;
+  authorUsername?: string;
   text: string;
   timestamp: string;
   isSystem?: boolean;
+  deleted?: boolean;
+  optimistic?: boolean;
+  failed?: boolean;
+  clientId?: string;
   movieRef?: MovieChatReference;
   likedBy?: string[];
   reactions?: Record<string, string[]>;
@@ -697,6 +702,9 @@ export interface MemberProfile {
   followingCount: number;
   reelsCount: number;
   role?: 'user' | 'admin';
+  usernameChangedAtMs?: number;
+  usernameConfirmed?: boolean;
+  isPrivate?: boolean;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -750,8 +758,15 @@ export interface ReelComment {
   reelId: string;
   authorUid: string;
   authorName: string;
+  authorUsername?: string;
   authorAvatarUrl: string;
+  parentId?: string;
   text: string;
+  deleted?: boolean;
+  deletedAtMs?: number;
+  optimistic?: boolean;
+  failed?: boolean;
+  clientId?: string;
   createdAtMs: number;
 }
 
@@ -796,7 +811,13 @@ export interface PrivateChatMessage {
   participants: string[];
   senderUid: string;
   senderName: string;
+  senderUsername?: string;
   text: string;
+  deleted?: boolean;
+  deletedAtMs?: number;
+  optimistic?: boolean;
+  failed?: boolean;
+  clientId?: string;
   messageType: 'text' | 'reel' | 'movie';
   sharedReel?: SharedReelCard;
   sharedMovie?: SharedMovieCard;
@@ -810,6 +831,7 @@ export type NotificationType =
   | 'like'
   | 'comment'
   | 'message'
+  | 'mention'
   | 'submission_new'
   | 'submission_approved'
   | 'submission_rejected';
@@ -827,7 +849,7 @@ export interface UserNotificationItem {
   createdAtMs: number;
 }
 
-export type SubmissionType = 'music' | 'movie_request';
+export type SubmissionType = 'music' | 'movie_request' | 'movie';
 export type SubmissionStatus = 'pending' | 'approved' | 'rejected';
 
 export interface SubmissionRecord {
@@ -841,6 +863,7 @@ export interface SubmissionRecord {
   description: string;
   file_url: string;
   cover_url: string;
+  storage_path?: string;
   status: SubmissionStatus;
   reviewed_by?: string;
   reviewed_at_ms?: number;
@@ -983,6 +1006,7 @@ export interface GroupMessage {
   participantUids: string[];
   senderId: string;
   senderName: string;
+  senderUsername?: string;
   senderAvatar: string;
   type: ConversationMessageType;
   content: string;
@@ -993,6 +1017,9 @@ export interface GroupMessage {
   callHistory?: CallHistoryLog;
   sharedMovie?: SharedMovieCard;
   sharedReel?: SharedReelCard;
+  deleted?: boolean;
+  deletedAtMs?: number;
+  clientId?: string;
   reactions: Record<string, string>;
   timestampMs: number;
   updatedAtMs: number;
@@ -1009,6 +1036,7 @@ export type CallSessionStatus =
   | 'connecting'
   | 'connected'
   | 'reconnecting'
+  | 'failed'
   | 'ended';
 
 export interface CallParticipantInfo {
@@ -1030,6 +1058,7 @@ export interface CallSession {
   participantUids: string[];
   participants: CallParticipantInfo[];
   status: CallSessionStatus;
+  iceTransportPolicy?: 'all' | 'relay';
   startedAtMs?: number;
   endedAtMs?: number;
   endReason?: 'completed' | 'missed' | 'declined' | 'cancelled' | 'busy' | 'failed';
@@ -1049,6 +1078,7 @@ export interface ConversationMessage {
   participants: string[];
   senderId: string;
   senderName: string;
+  senderUsername?: string;
   type: ConversationMessageType;
   content: string;
   mediaUrl?: string;
@@ -1059,6 +1089,9 @@ export interface ConversationMessage {
   sharedMovie?: SharedMovieCard;
   sharedReel?: SharedReelCard;
   statusReplyRef?: StatusReplyRef;
+  deleted?: boolean;
+  deletedAtMs?: number;
+  clientId?: string;
   timestampMs: number;
   seen: boolean;
   reactions: Record<string, string>;

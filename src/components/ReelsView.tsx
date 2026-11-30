@@ -20,6 +20,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Share2,
@@ -29,6 +30,7 @@ import {
   Volume2,
   VolumeX,
   X,
+  AlertTriangle,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -52,8 +54,18 @@ import {
 import type { Movie, ReelComment, ReelPost } from '../types/cinema';
 import { buildPublicShareUrl } from '../utils/appUpdater';
 import { formatTime } from '../utils/format';
+import { useLowDataMode } from '../utils/lowDataMode';
+import {
+  cleanReelCaption,
+  getReelPosterUrl,
+  getReelVideoUrlForQuality,
+  resolveEffectiveReelQuality,
+  type ReelVideoQuality,
+} from '../utils/reelMedia';
 import { ReelUploadModal } from './ReelUploadModal';
 import { SafetyReportModal } from './SafetyReportModal';
+import { MentionInput } from './social/MentionInput';
+import { MentionText } from './social/MentionText';
 import { UserAvatar } from './UserAvatar';
 
 interface ReelsViewProps {
@@ -101,6 +113,7 @@ export function ReelsView({
   onNotify,
 }: ReelsViewProps) {
   const { user, profile, isAdmin } = useAuth();
+  const { isLowDataActive } = useLowDataMode();
   const [reels, setReels] = useState<ReelPost[]>([]);
   const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [hasMore, setHasMore] = useState(true);
@@ -109,7 +122,13 @@ export function ReelsView({
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [muted, setMuted] = useState(true);
+  const [reelQuality, setReelQuality] = useState<ReelVideoQuality>('auto');
   const [pausedReelIds, setPausedReelIds] = useState<Set<string>>(() => new Set());
+  const [readyVideoIds, setReadyVideoIds] = useState<Set<string>>(() => new Set());
+  const [slowBufferingIds, setSlowBufferingIds] = useState<Set<string>>(() => new Set());
+  const [failedVideoIds, setFailedVideoIds] = useState<Set<string>>(() => new Set());
+  const [retryVersionMap, setRetryVersionMap] = useState<Record<string, number>>({});
+
   const [likedReelIds, setLikedReelIds] = useState<Set<string>>(() => new Set());
   const [savedReelIds, setSavedReelIds] = useState<Set<string>>(() => new Set());
   const [followedUids, setFollowedUids] = useState<Set<string>>(() => new Set());
@@ -120,7 +139,12 @@ export function ReelsView({
   const [uploadOpen, setUploadOpen] = useState(false);
   const [commentReel, setCommentReel] = useState<ReelPost | null>(null);
   const [comments, setComments] = useState<ReelComment[]>([]);
-  const [promoCommentsMap, setPromoCommentsMap] = useState<Record<string, ReelComment[]>>({});
+  const [optimisticComments, setOptimisticComments] = useState<ReelComment[]>([]);
+  const [loadingComments, setLoadingComments] = useState(false);
+  const [commentsError, setCommentsError] = useState<string | null>(null);
+  const [commentsRetryTick, setCommentsRetryTick] = useState(0);
+  const [replyToComment, setReplyToComment] = useState<ReelComment | null>(null);
+
   const [promoLikeDeltas, setPromoLikeDeltas] = useState<Record<string, number>>({});
   const [promoShareDeltas, setPromoShareDeltas] = useState<Record<string, number>>({});
   const [commentText, setCommentText] = useState('');
@@ -140,6 +164,7 @@ export function ReelsView({
   const lastTapRef = useRef<{ reelId: string; time: number; xPct: number; yPct: number } | null>(null);
   const singleTapTimerRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
+  const bufferingTimersRef = useRef<Map<string, number>>(new Map());
 
   // Build real catalog-powered movie promo reels (only real movies with playable videos)
   const catalogPromoReels = useMemo<ReelPost[]>(() => {
@@ -153,7 +178,7 @@ export function ReelsView({
       )
       .slice(0, 6);
 
-    return playableMovies.map((m, idx) => {
+    return playableMovies.map((m) => {
       const id = `promo_${m.id}`;
       const baseLikes = Math.max(120, Math.round((m.downloads || 12) * 34 + (m.imdbRating || 7.5) * 380));
       const baseComments = Math.max(18, Math.round((m.downloads || 8) * 6 + 42));
@@ -165,30 +190,31 @@ export function ReelsView({
         authorUsername: (m.uploader || m.director || 'templecinema')
           .toLowerCase()
           .replace(/[^a-z0-9_.]/g, '')
-          .slice(0, 24) || 'templecinema',
+          .slice(0, 20) || 'templecinema',
         authorAvatarUrl: m.posterUrl || '/app-icon.jpg',
         videoUrl: m.videoUrl,
         storagePath: `catalog/${m.id}`,
         caption:
           m.synopsis?.trim() ||
           `${m.title} (${m.year}) — ${m.genre} · ${m.quality}. Tap Watch full movie to stream or download in HD.`,
+        thumbnailUrl: m.posterUrl,
         movieId: m.id,
         movieTitle: m.title,
         moviePosterUrl: m.posterUrl,
         durationSec: 30,
         fileSizeBytes: m.fileSizeBytes || 10_000_000,
         likesCount: baseLikes + (promoLikeDeltas[id] || 0),
-        commentsCount: baseComments + (promoCommentsMap[id]?.length || 0),
+        commentsCount: baseComments,
         viewsCount: baseLikes * 4,
         sharesCount: baseShares + (promoShareDeltas[id] || 0),
-        isSponsored: idx === 0,
+        isAd: false,
         isVerified: true,
         isCatalogReel: true,
         createdAtMs: m.createdAt ? new Date(m.createdAt).getTime() || Date.now() : Date.now(),
         updatedAtMs: Date.now(),
       };
     });
-  }, [movies, promoLikeDeltas, promoCommentsMap, promoShareDeltas]);
+  }, [movies, promoLikeDeltas, promoShareDeltas]);
 
   const visibleReels = useMemo(() => {
     const userReels = reels
@@ -216,11 +242,14 @@ export function ReelsView({
     commentReel || shareReel || uploadOpen || reportTarget || menuOpenReelId
   );
 
-  // Clean up tap timers
+  // Clean up tap & buffering timers
   useEffect(() => {
+    const timersMap = bufferingTimersRef.current;
     return () => {
       if (singleTapTimerRef.current !== null) window.clearTimeout(singleTapTimerRef.current);
       if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
+      timersMap.forEach((t) => window.clearTimeout(t));
+      timersMap.clear();
     };
   }, []);
 
@@ -514,19 +543,107 @@ export function ReelsView({
     return () => window.clearTimeout(timer);
   }, [activeReelId, activeReel, user]);
 
-  // Subscribe to comments when comments bottom sheet opens
+  // Preload next reel's poster image (always) and show >1s spinner only on slow buffering
   useEffect(() => {
-    if (!commentReel) {
+    const nextReel = visibleReels[safeActiveIndex + 1];
+    if (nextReel) {
+      const nextPoster = getReelPosterUrl(nextReel);
+      if (nextPoster && typeof Image !== 'undefined') {
+        const img = new Image();
+        img.src = nextPoster;
+      }
+    }
+  }, [visibleReels, safeActiveIndex]);
+
+  const markVideoBufferingStart = useCallback((reelId: string) => {
+    if (bufferingTimersRef.current.has(reelId)) return;
+    const timer = window.setTimeout(() => {
+      bufferingTimersRef.current.delete(reelId);
+      setSlowBufferingIds((prev) => {
+        if (prev.has(reelId)) return prev;
+        const next = new Set(prev);
+        next.add(reelId);
+        return next;
+      });
+    }, 1000);
+    bufferingTimersRef.current.set(reelId, timer);
+  }, []);
+
+  const markVideoBufferingEnd = useCallback((reelId: string) => {
+    const existing = bufferingTimersRef.current.get(reelId);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+      bufferingTimersRef.current.delete(reelId);
+    }
+    setSlowBufferingIds((prev) => {
+      if (!prev.has(reelId)) return prev;
+      const next = new Set(prev);
+      next.delete(reelId);
+      return next;
+    });
+  }, []);
+
+  // Subscribe to shared Firestore comments for ALL reels (including catalog promos)
+  useEffect(() => {
+    const targetReelId = commentReel?.reelId;
+    if (!targetReelId) {
       setComments([]);
+      setOptimisticComments([]);
+      setLoadingComments(false);
+      setCommentsError(null);
+      setReplyToComment(null);
       return;
     }
-    if (commentReel.isCatalogReel) {
-      setComments(promoCommentsMap[commentReel.reelId] || []);
-      return;
-    }
-    const unsub = subscribeReelComments(commentReel.reelId, setComments);
+    setLoadingComments(true);
+    setCommentsError(null);
+    const unsub = subscribeReelComments(
+      targetReelId,
+      (list) => {
+        setComments(list);
+        setLoadingComments(false);
+        setCommentsError(null);
+        setOptimisticComments((prev) =>
+          prev.filter(
+            (opt) =>
+              !list.some(
+                (real) =>
+                  real.authorUid === opt.authorUid &&
+                  real.text === opt.text &&
+                  Math.abs(real.createdAtMs - opt.createdAtMs) < 15_000
+              )
+          )
+        );
+      },
+      () => {
+        setLoadingComments(false);
+        setCommentsError('Connection lost, retrying');
+      }
+    );
     return () => unsub();
-  }, [commentReel, promoCommentsMap]);
+  }, [commentReel?.reelId, commentsRetryTick]);
+
+  const renderedComments = useMemo(
+    () =>
+      [...comments, ...optimisticComments]
+        .filter((c) => !blockedUids.has(c.authorUid))
+        .sort((a, b) => a.createdAtMs - b.createdAtMs),
+    [comments, optimisticComments, blockedUids]
+  );
+
+  const commentThreads = useMemo(() => {
+    const byId = new Set(renderedComments.map((c) => c.commentId));
+    const topLevel: ReelComment[] = [];
+    const repliesByParent: Record<string, ReelComment[]> = {};
+    for (const c of renderedComments) {
+      if (c.parentId && byId.has(c.parentId)) {
+        if (!repliesByParent[c.parentId]) repliesByParent[c.parentId] = [];
+        repliesByParent[c.parentId].push(c);
+      } else {
+        topLevel.push(c);
+      }
+    }
+    return { topLevel, repliesByParent };
+  }, [renderedComments]);
 
   const togglePlayPause = useCallback((reelId: string) => {
     const video = videoRefs.current.get(reelId);
@@ -753,38 +870,37 @@ export function ReelsView({
     }
   };
 
-  const postCommentToReel = async (targetReel: ReelPost, rawText: string) => {
+  const postCommentToReel = async (
+    targetReel: ReelPost,
+    rawText: string,
+    parentId?: string
+  ) => {
     const clean = rawText.trim();
     if (!clean || sendingComment) return false;
-
-    if (targetReel.isCatalogReel) {
-      const authorName = profile?.displayName || user?.displayName || 'Cinema Member';
-      const newCmt: ReelComment = {
-        commentId: `cmt_${Date.now()}`,
-        reelId: targetReel.reelId,
-        authorUid: user?.uid || 'guest',
-        authorName,
-        authorAvatarUrl: profile?.avatarUrl || user?.photoURL || '',
-        text: clean,
-        createdAtMs: Date.now(),
-      };
-      setPromoCommentsMap((prev) => ({
-        ...prev,
-        [targetReel.reelId]: [...(prev[targetReel.reelId] || []), newCmt],
-      }));
-      if (commentReel?.reelId === targetReel.reelId) {
-        setComments((prev) => [...prev, newCmt]);
-        setCommentReel((prev) =>
-          prev ? { ...prev, commentsCount: prev.commentsCount + 1 } : null
-        );
-      }
-      onNotify('Comment posted!');
-      return true;
-    }
 
     if (!user || !profile) {
       onRequireAuth();
       return false;
+    }
+
+    const clientId = `copt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const optimistic: ReelComment = {
+      commentId: clientId,
+      clientId,
+      reelId: targetReel.reelId,
+      authorUid: user.uid,
+      authorName: profile.displayName || user.displayName || 'Member',
+      authorUsername: profile.username || undefined,
+      authorAvatarUrl: profile.avatarUrl || user.photoURL || '',
+      parentId,
+      text: clean,
+      createdAtMs: Date.now(),
+      optimistic: true,
+      failed: false,
+    };
+
+    if (commentReel?.reelId === targetReel.reelId) {
+      setOptimisticComments((prev) => [...prev, optimistic]);
     }
     setSendingComment(true);
     try {
@@ -792,14 +908,18 @@ export function ReelsView({
         reel: targetReel,
         actorUid: user.uid,
         actorName: profile.displayName || user.displayName || 'Member',
+        actorUsername: profile.username,
         actorAvatarUrl: profile.avatarUrl || user.photoURL || '',
         text: clean,
+        parentId,
       });
-      setReels((prev) =>
-        prev.map((r) =>
-          r.reelId === targetReel.reelId ? { ...r, commentsCount: r.commentsCount + 1 } : r
-        )
-      );
+      if (!targetReel.isCatalogReel) {
+        setReels((prev) =>
+          prev.map((r) =>
+            r.reelId === targetReel.reelId ? { ...r, commentsCount: r.commentsCount + 1 } : r
+          )
+        );
+      }
       setCommentReel((prev) =>
         prev && prev.reelId === targetReel.reelId
           ? { ...prev, commentsCount: prev.commentsCount + 1 }
@@ -808,6 +928,11 @@ export function ReelsView({
       onNotify('Comment posted!');
       return true;
     } catch (err) {
+      if (commentReel?.reelId === targetReel.reelId) {
+        setOptimisticComments((prev) =>
+          prev.map((c) => (c.clientId === clientId ? { ...c, optimistic: false, failed: true } : c))
+        );
+      }
       onNotify(err instanceof Error ? err.message : 'Could not post comment.');
       return false;
     } finally {
@@ -818,41 +943,57 @@ export function ReelsView({
   const handleSubmitDrawerComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!commentReel) return;
-    const ok = await postCommentToReel(commentReel, commentText);
-    if (ok) setCommentText('');
+    const parentId = replyToComment?.commentId;
+    const ok = await postCommentToReel(commentReel, commentText, parentId);
+    if (ok) {
+      setCommentText('');
+      setReplyToComment(null);
+    }
   };
 
   const handleSubmitBottomComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeReel) return;
     const ok = await postCommentToReel(activeReel, bottomCommentText);
-    if (ok) setBottomCommentText('');
+    if (ok) {
+      setBottomCommentText('');
+      setCommentReel(activeReel);
+    }
   };
 
   const handleDeleteComment = async (comment: ReelComment) => {
-    if (!commentReel) return;
-    if (commentReel.isCatalogReel) {
-      setPromoCommentsMap((prev) => ({
-        ...prev,
-        [commentReel.reelId]: (prev[commentReel.reelId] || []).filter(
-          (c) => c.commentId !== comment.commentId
-        ),
-      }));
-      setComments((prev) => prev.filter((c) => c.commentId !== comment.commentId));
-      return;
-    }
-    if (!user) return;
+    if (!commentReel || !user) return;
     try {
       await deleteReelComment(commentReel.reelId, comment.commentId);
-      setReels((prev) =>
-        prev.map((r) =>
-          r.reelId === commentReel.reelId
-            ? { ...r, commentsCount: Math.max(0, r.commentsCount - 1) }
-            : r
-        )
-      );
     } catch {
       onNotify('Could not delete comment.');
+    }
+  };
+
+  const handleRetryFailedComment = async (failedComment: ReelComment) => {
+    if (!commentReel || !user || !profile) return;
+    setOptimisticComments((prev) =>
+      prev.map((c) =>
+        c.commentId === failedComment.commentId ? { ...c, optimistic: true, failed: false } : c
+      )
+    );
+    try {
+      await addReelComment({
+        reel: commentReel,
+        actorUid: user.uid,
+        actorName: profile.displayName || user.displayName || 'Member',
+        actorUsername: profile.username,
+        actorAvatarUrl: profile.avatarUrl || user.photoURL || '',
+        text: failedComment.text,
+        parentId: failedComment.parentId,
+      });
+    } catch {
+      setOptimisticComments((prev) =>
+        prev.map((c) =>
+          c.commentId === failedComment.commentId ? { ...c, optimistic: false, failed: true } : c
+        )
+      );
+      onNotify('Still unable to post comment.');
     }
   };
 
@@ -1013,14 +1154,14 @@ export function ReelsView({
       aria-label="Reels vertical feed"
       className="fixed inset-0 z-40 flex flex-col bg-black text-white select-none"
     >
-      {/* Top Bar: Back Arrow + Reels on Left, Upload / Search / Profile Icons on Right */}
-      <header className="pointer-events-none absolute top-0 left-0 right-0 z-20 flex h-14 items-center justify-between px-3 sm:px-5 bg-gradient-to-b from-black/80 via-black/40 to-transparent">
-        <div className="pointer-events-auto flex items-center gap-1.5">
+      {/* Sticky Top Bar: Back Arrow + Reels on Left, Upload / Search / Profile Icons on Right */}
+      <header className="sticky top-0 left-0 right-0 z-20 flex h-14 shrink-0 items-center justify-between px-3 sm:px-5 bg-black/90 backdrop-blur-md border-b border-zinc-900/80">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onBack}
             aria-label="Back to previous page"
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-white hover:bg-white/10 active:scale-95 transition cursor-pointer"
+            className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-white hover:bg-white/10 active:scale-95 transition cursor-pointer"
           >
             <ArrowLeft className="h-6 w-6" aria-hidden="true" />
           </button>
@@ -1029,13 +1170,13 @@ export function ReelsView({
           </h1>
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-1">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={openUploadFlow}
             aria-label="Upload a reel"
             title="Upload Reel"
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-white hover:bg-white/10 active:scale-95 transition cursor-pointer"
+            className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-white hover:bg-white/10 active:scale-95 transition cursor-pointer"
           >
             <Plus className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -1044,7 +1185,7 @@ export function ReelsView({
             onClick={onOpenSearch}
             aria-label="Search movies and reels"
             title="Search"
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-white hover:bg-white/10 active:scale-95 transition cursor-pointer"
+            className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-white hover:bg-white/10 active:scale-95 transition cursor-pointer"
           >
             <Search className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -1053,7 +1194,7 @@ export function ReelsView({
             onClick={onOpenMyProfile}
             aria-label="Open profile"
             title="Profile"
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-white hover:bg-white/10 active:scale-95 transition cursor-pointer"
+            className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-white hover:bg-white/10 active:scale-95 transition cursor-pointer"
           >
             {user && (profile?.avatarUrl || user.photoURL) ? (
               <img
@@ -1069,7 +1210,7 @@ export function ReelsView({
         </div>
       </header>
 
-      {/* Main Scroll-Snap Vertical Feed */}
+      {/* Main Scroll-Snap Vertical Feed (62dvh cards with 15-20% peek below) */}
       {loadingInitial && visibleReels.length === 0 ? (
         <div className="flex-1 flex flex-col items-center justify-center gap-3 text-xs text-zinc-400">
           <Loader2 className="h-7 w-7 animate-spin text-[#E5A93B]" />
@@ -1089,7 +1230,7 @@ export function ReelsView({
           <button
             type="button"
             onClick={openUploadFlow}
-            className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#E5A93B] px-5 py-2.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
+            className="min-h-[48px] inline-flex items-center gap-2 rounded-xl bg-[#E5A93B] px-5 py-2.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
           >
             <Plus className="h-4 w-4" />
             <span>Upload First Reel</span>
@@ -1098,7 +1239,7 @@ export function ReelsView({
       ) : (
         <div
           ref={feedContainerRef}
-          className="h-screen w-full overflow-y-scroll snap-y snap-mandatory overscroll-y-contain no-scrollbar bg-black"
+          className="flex-1 w-full overflow-y-scroll snap-y snap-proximity overscroll-y-contain no-scrollbar bg-black px-2 sm:px-4 pt-3 pb-28 space-y-4"
         >
           {visibleReels.map((reel, idx) => {
             const isLiked = likedReelIds.has(reel.reelId);
@@ -1111,9 +1252,18 @@ export function ReelsView({
             );
             const isExpanded = expandedCaptions.has(reel.reelId);
             const isNearActive = Math.abs(idx - safeActiveIndex) <= 2;
+            const isNextReel = idx === safeActiveIndex + 1;
             const bursts = heartBursts[reel.reelId] || [];
             const linkedMovie =
               reel.movieId ? movies.find((m) => m.id === reel.movieId) : undefined;
+            const posterUrl = getReelPosterUrl(reel);
+            const retryVer = retryVersionMap[reel.reelId] || 0;
+            const videoSrc = getReelVideoUrlForQuality(reel.videoUrl, reelQuality, isLowDataActive);
+            const effectiveQuality = resolveEffectiveReelQuality(reelQuality, isLowDataActive);
+            const isVideoReady = readyVideoIds.has(reel.reelId);
+            const isSlowBuffering = slowBufferingIds.has(reel.reelId);
+            const isVideoFailed = failedVideoIds.has(reel.reelId);
+            const displayCaption = cleanReelCaption(reel.caption);
 
             return (
               <article
@@ -1124,26 +1274,125 @@ export function ReelsView({
                 }}
                 data-reel-id={reel.reelId}
                 data-reel-index={idx}
-                className="relative h-screen w-full snap-start snap-always shrink-0 flex items-center justify-center bg-black overflow-hidden"
+                className="relative mx-auto h-[62dvh] min-h-[400px] max-h-[680px] w-full sm:max-w-[440px] snap-start shrink-0 rounded-2xl border border-zinc-800/80 flex items-center justify-center bg-zinc-950 overflow-hidden shadow-2xl"
               >
                 {/* 9:16 Portrait Video Stage */}
-                <div className="relative h-full w-full sm:w-auto sm:aspect-[9/16] sm:max-w-full bg-black overflow-hidden">
+                <div className="relative h-full w-full bg-zinc-950 overflow-hidden">
+                  {/* Immediate Poster + Subtle Shimmer while buffering */}
+                  {posterUrl && (
+                    <img
+                      src={posterUrl}
+                      alt={displayCaption || `${reel.authorName} reel`}
+                      referrerPolicy="no-referrer"
+                      className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${
+                        isVideoReady ? 'opacity-0' : 'opacity-100'
+                      }`}
+                    />
+                  )}
+                  {!isVideoReady && !isVideoFailed && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 bg-gradient-to-tr from-zinc-950/60 via-zinc-800/25 to-zinc-950/60 animate-pulse"
+                    />
+                  )}
+
                   {isNearActive ? (
                     <video
+                      key={`${reel.reelId}_v${retryVer}`}
                       ref={(el) => {
                         if (el) videoRefs.current.set(reel.reelId, el);
                         else videoRefs.current.delete(reel.reelId);
                       }}
-                      src={reel.videoUrl}
-                      poster={reel.moviePosterUrl}
+                      src={videoSrc}
+                      poster={posterUrl}
                       playsInline
                       loop
                       muted={muted}
-                      preload={Math.abs(idx - safeActiveIndex) <= 1 ? 'auto' : 'metadata'}
-                      className="h-full w-full object-cover"
+                      preload={
+                        idx === safeActiveIndex
+                          ? 'auto'
+                          : isNextReel
+                            ? isLowDataActive
+                              ? 'none'
+                              : 'auto'
+                            : isLowDataActive
+                              ? 'none'
+                              : 'metadata'
+                      }
+                      onLoadStart={() => {
+                        if (idx === safeActiveIndex) {
+                          markVideoBufferingStart(reel.reelId);
+                        }
+                      }}
+                      onWaiting={() => {
+                        if (idx === safeActiveIndex) {
+                          markVideoBufferingStart(reel.reelId);
+                        }
+                      }}
+                      onLoadedData={() => {
+                        markVideoBufferingEnd(reel.reelId);
+                        setReadyVideoIds((prev) => new Set(prev).add(reel.reelId));
+                        setFailedVideoIds((prev) => {
+                          if (!prev.has(reel.reelId)) return prev;
+                          const next = new Set(prev);
+                          next.delete(reel.reelId);
+                          return next;
+                        });
+                      }}
+                      onCanPlay={() => {
+                        markVideoBufferingEnd(reel.reelId);
+                        setReadyVideoIds((prev) => new Set(prev).add(reel.reelId));
+                      }}
+                      onError={() => {
+                        markVideoBufferingEnd(reel.reelId);
+                        setFailedVideoIds((prev) => new Set(prev).add(reel.reelId));
+                      }}
+                      className={`h-full w-full object-cover transition-opacity duration-300 ${
+                        isVideoReady && !isVideoFailed ? 'opacity-100' : 'opacity-0'
+                      }`}
                     />
-                  ) : (
-                    <div className="h-full w-full bg-black" />
+                  ) : null}
+
+                  {/* Spinner ONLY if buffering > 1 second */}
+                  {isSlowBuffering && !isVideoReady && !isVideoFailed && (
+                    <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+                      <span className="h-12 w-12 rounded-full bg-black/60 border border-white/15 backdrop-blur-sm flex items-center justify-center">
+                        <Loader2 className="h-6 w-6 animate-spin text-[#E5A93B]" aria-hidden="true" />
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Video Failure Retry State (52px button) */}
+                  {isVideoFailed && (
+                    <div className="absolute inset-0 z-15 flex flex-col items-center justify-center gap-3 bg-black/75 px-6 text-center">
+                      <p className="text-xs font-medium text-zinc-200">
+                        Couldn&apos;t load video. Tap to retry
+                      </p>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFailedVideoIds((prev) => {
+                            const next = new Set(prev);
+                            next.delete(reel.reelId);
+                            return next;
+                          });
+                          setReadyVideoIds((prev) => {
+                            const next = new Set(prev);
+                            next.delete(reel.reelId);
+                            return next;
+                          });
+                          setRetryVersionMap((prev) => ({
+                            ...prev,
+                            [reel.reelId]: (prev[reel.reelId] || 0) + 1,
+                          }));
+                        }}
+                        className="min-h-[52px] inline-flex items-center gap-2 rounded-xl bg-[#E5A93B] px-5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer shadow-lg"
+                      >
+                        <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                        <span>Couldn&apos;t load video. Tap to retry</span>
+                      </button>
+                    </div>
                   )}
 
                   {/* Tap-to-Play/Pause & Double-Tap-to-Like Interactive Video Hit Layer */}
@@ -1161,6 +1410,23 @@ export function ReelsView({
                     className="absolute inset-0 z-[5] cursor-pointer focus:outline-none"
                   />
 
+                  {/* Top-Right Quality Pill */}
+                  <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setReelQuality((prev) =>
+                          prev === 'auto' ? '360p' : prev === '360p' ? '720p' : 'auto'
+                        );
+                      }}
+                      aria-label={`Reel quality: ${reelQuality === 'auto' ? `Auto (${effectiveQuality})` : reelQuality}`}
+                      className="min-h-[48px] px-3 inline-flex items-center rounded-xl border border-white/20 bg-black/55 text-[11px] font-mono font-semibold text-white backdrop-blur-sm hover:border-[#E5A93B] cursor-pointer"
+                    >
+                      {reelQuality === 'auto' ? `Auto · ${effectiveQuality}` : reelQuality}
+                    </button>
+                  </div>
+
                   {/* Double-tap floating heart animations */}
                   {bursts.map((b) => (
                     <div
@@ -1176,7 +1442,7 @@ export function ReelsView({
                   ))}
 
                   {/* Center Pause / Play Glyph */}
-                  {(isPaused || playFeedbackId === reel.reelId) && (
+                  {(isPaused || playFeedbackId === reel.reelId) && !isVideoFailed && (
                     <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
                       <span className="h-16 w-16 rounded-full bg-black/55 border border-white/20 backdrop-blur-sm flex items-center justify-center text-white shadow-xl">
                         {isPaused ? (
@@ -1189,10 +1455,10 @@ export function ReelsView({
                   )}
 
                   {/* Bottom Contrast Scrim for Overlays */}
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/95 via-black/50 to-transparent z-[6]" />
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-60 bg-gradient-to-t from-black/95 via-black/50 to-transparent z-[6]" />
 
-                  {/* Right-Side Action Column */}
-                  <div className="absolute right-2.5 bottom-20 z-10 flex flex-col items-center gap-3.5">
+                  {/* Right-Side Action Column (52px buttons, 28px icons, >=12px gap) */}
+                  <div className="absolute right-2.5 bottom-4 z-10 flex flex-col items-center gap-3">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1200,13 +1466,13 @@ export function ReelsView({
                         setMuted((m) => !m);
                       }}
                       aria-label={muted ? 'Unmute reel' : 'Mute reel'}
-                      className="min-h-[44px] min-w-[44px] flex flex-col items-center justify-center gap-0.5 text-white cursor-pointer"
+                      className="min-h-[52px] min-w-[52px] flex flex-col items-center justify-center gap-0.5 text-white cursor-pointer"
                     >
-                      <span className="h-11 w-11 rounded-full bg-black/50 border border-white/15 backdrop-blur-sm flex items-center justify-center hover:border-[#E5A93B] transition-colors">
+                      <span className="h-[52px] w-[52px] rounded-full bg-black/50 border border-white/15 backdrop-blur-sm flex items-center justify-center hover:border-[#E5A93B] transition-colors">
                         {muted ? (
-                          <VolumeX className="h-5 w-5" aria-hidden="true" />
+                          <VolumeX className="h-7 w-7" aria-hidden="true" />
                         ) : (
-                          <Volume2 className="h-5 w-5 text-[#E5A93B]" aria-hidden="true" />
+                          <Volume2 className="h-7 w-7 text-[#E5A93B]" aria-hidden="true" />
                         )}
                       </span>
                     </button>
@@ -1219,17 +1485,17 @@ export function ReelsView({
                       }}
                       aria-label={isLiked ? 'Unlike reel' : 'Like reel'}
                       aria-pressed={isLiked}
-                      className="min-h-[44px] min-w-[44px] flex flex-col items-center gap-1 text-white cursor-pointer"
+                      className="min-h-[52px] min-w-[52px] flex flex-col items-center gap-1 text-white cursor-pointer"
                     >
                       <span
-                        className={`h-11 w-11 rounded-full border backdrop-blur-sm flex items-center justify-center transition-colors ${
+                        className={`h-[52px] w-[52px] rounded-full border backdrop-blur-sm flex items-center justify-center transition-colors ${
                           isLiked
                             ? 'bg-blue-500/25 border-blue-400 text-blue-400'
                             : 'bg-black/50 border-white/15 text-white hover:border-white/40'
                         }`}
                       >
                         <ThumbsUp
-                          className={`h-5 w-5 ${isLiked ? 'fill-current' : ''}`}
+                          className={`h-7 w-7 ${isLiked ? 'fill-current' : ''}`}
                           aria-hidden="true"
                         />
                       </span>
@@ -1245,13 +1511,17 @@ export function ReelsView({
                         setCommentReel(reel);
                       }}
                       aria-label="Open comments"
-                      className="min-h-[44px] min-w-[44px] flex flex-col items-center gap-1 text-white cursor-pointer"
+                      className="min-h-[52px] min-w-[52px] flex flex-col items-center gap-1 text-white cursor-pointer"
                     >
-                      <span className="h-11 w-11 rounded-full bg-black/50 border border-white/15 backdrop-blur-sm flex items-center justify-center hover:border-white/40 transition-colors">
-                        <MessageCircle className="h-5 w-5" aria-hidden="true" />
+                      <span className="h-[52px] w-[52px] rounded-full bg-black/50 border border-white/15 backdrop-blur-sm flex items-center justify-center hover:border-white/40 transition-colors">
+                        <MessageCircle className="h-7 w-7" aria-hidden="true" />
                       </span>
                       <span className="text-xs font-semibold tabular-nums drop-shadow">
-                        {formatCompactCount(reel.commentsCount)}
+                        {formatCompactCount(
+                          commentReel?.reelId === reel.reelId
+                            ? Math.max(reel.commentsCount, renderedComments.length)
+                            : reel.commentsCount
+                        )}
                       </span>
                     </button>
 
@@ -1262,10 +1532,10 @@ export function ReelsView({
                         void handleShareReelAction(reel);
                       }}
                       aria-label="Share reel"
-                      className="min-h-[44px] min-w-[44px] flex flex-col items-center gap-1 text-white cursor-pointer"
+                      className="min-h-[52px] min-w-[52px] flex flex-col items-center gap-1 text-white cursor-pointer"
                     >
-                      <span className="h-11 w-11 rounded-full bg-black/50 border border-white/15 backdrop-blur-sm flex items-center justify-center hover:border-white/40 transition-colors">
-                        <Share2 className="h-5 w-5" aria-hidden="true" />
+                      <span className="h-[52px] w-[52px] rounded-full bg-black/50 border border-white/15 backdrop-blur-sm flex items-center justify-center hover:border-white/40 transition-colors">
+                        <Share2 className="h-7 w-7" aria-hidden="true" />
                       </span>
                       <span className="text-xs font-semibold tabular-nums drop-shadow">
                         {formatCompactCount(reel.sharesCount)}
@@ -1282,10 +1552,10 @@ export function ReelsView({
                           );
                         }}
                         aria-label="More reel options"
-                        className="min-h-[44px] min-w-[44px] flex items-center justify-center text-white cursor-pointer"
+                        className="min-h-[52px] min-w-[52px] flex items-center justify-center text-white cursor-pointer"
                       >
-                        <span className="h-10 w-10 rounded-full bg-black/50 border border-white/15 backdrop-blur-sm flex items-center justify-center hover:border-white/40 transition-colors">
-                          <MoreHorizontal className="h-5 w-5" aria-hidden="true" />
+                        <span className="h-[52px] w-[52px] rounded-full bg-black/50 border border-white/15 backdrop-blur-sm flex items-center justify-center hover:border-white/40 transition-colors">
+                          <MoreHorizontal className="h-7 w-7" aria-hidden="true" />
                         </span>
                       </button>
 
@@ -1397,8 +1667,8 @@ export function ReelsView({
                   </div>
 
                   {/* Bottom-Left Metadata Overlay */}
-                  <div className="absolute left-3.5 right-20 bottom-20 z-10 space-y-2">
-                    {/* Avatar + Creator Name + Verified Badge + Optional Follow Button */}
+                  <div className="absolute left-3.5 right-20 bottom-4 z-10 space-y-2">
+                    {/* Avatar + Creator Name + @username + Verified Badge + Follow Button */}
                     <div className="flex items-center gap-2 flex-wrap">
                       <button
                         type="button"
@@ -1410,22 +1680,31 @@ export function ReelsView({
                             onOpenProfile(reel.authorUid);
                           }
                         }}
-                        className="inline-flex items-center gap-2 text-left group cursor-pointer min-w-0"
+                        className="inline-flex items-center gap-2 text-left group cursor-pointer min-w-0 min-h-[48px]"
                       >
                         <UserAvatar
                           name={reel.authorName}
                           avatarUrl={reel.authorAvatarUrl}
                           size="sm"
                         />
-                        <span className="text-sm font-bold text-white group-hover:text-[#E5A93B] truncate max-w-[145px] drop-shadow">
-                          {reel.authorName}
-                        </span>
-                        {reel.isVerified && (
-                          <BadgeCheck
-                            className="h-4 w-4 text-sky-400 shrink-0 fill-sky-500/20"
-                            aria-label="Verified creator"
-                          />
-                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1">
+                            <span className="text-sm font-bold text-white group-hover:text-[#E5A93B] truncate max-w-[140px] drop-shadow">
+                              {reel.authorName}
+                            </span>
+                            {reel.isVerified && (
+                              <BadgeCheck
+                                className="h-4 w-4 text-sky-400 shrink-0 fill-sky-500/20"
+                                aria-label="Verified creator"
+                              />
+                            )}
+                          </div>
+                          {reel.authorUsername && (
+                            <p className="text-[11px] font-mono text-zinc-300 truncate max-w-[145px]">
+                              @{reel.authorUsername}
+                            </p>
+                          )}
+                        </div>
                       </button>
 
                       {!isOwnReel && (
@@ -1435,7 +1714,7 @@ export function ReelsView({
                             e.stopPropagation();
                             void handleFollowToggle(reel);
                           }}
-                          className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          className={`min-h-[48px] rounded-lg border px-3.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                             isFollowing
                               ? 'border-white/30 bg-white/15 text-white'
                               : 'border-white/75 bg-transparent text-white hover:bg-white/15'
@@ -1446,12 +1725,12 @@ export function ReelsView({
                       )}
                     </div>
 
-                    {/* One-line Caption with "more" Expand Link */}
-                    {reel.caption && (
-                      <div className="text-[13px] text-white/95 leading-snug">
+                    {/* Clean Caption in 14-15px with "more" Expand Link (raw filenames hidden) */}
+                    {displayCaption && (
+                      <div className="text-[14.5px] text-white/95 leading-snug">
                         {isExpanded ? (
                           <p className="break-words">
-                            {reel.caption}{' '}
+                            <MentionText text={displayCaption} />{' '}
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1469,8 +1748,10 @@ export function ReelsView({
                           </p>
                         ) : (
                           <div className="flex items-baseline gap-1.5">
-                            <p className="truncate flex-1 min-w-0">{reel.caption}</p>
-                            {reel.caption.length > 36 && (
+                            <p className="truncate flex-1 min-w-0">
+                              <MentionText text={displayCaption} />
+                            </p>
+                            {displayCaption.length > 36 && (
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -1487,8 +1768,8 @@ export function ReelsView({
                       </div>
                     )}
 
-                    {/* Sponsored "Ad" Tag with Megaphone Icon Under Caption */}
-                    {reel.isSponsored && (
+                    {/* Strictly show Ad tag ONLY when reel.isAd === true */}
+                    {reel.isAd === true && (
                       <div className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-200/95">
                         <Megaphone className="h-3.5 w-3.5 text-zinc-100 shrink-0" aria-hidden="true" />
                         <span>Ad</span>
@@ -1506,7 +1787,7 @@ export function ReelsView({
                             e.stopPropagation();
                             onOpenMovieById(reel.movieId!);
                           }}
-                          className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] shadow-md transition-colors whitespace-nowrap cursor-pointer"
+                          className="min-h-[48px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] shadow-md transition-colors whitespace-nowrap cursor-pointer"
                         >
                           <Film className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                           <span>Watch full movie</span>
@@ -1559,23 +1840,23 @@ export function ReelsView({
         <div className="fixed bottom-0 left-0 right-0 z-20 px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-black via-black/90 to-transparent">
           <form
             onSubmit={handleSubmitBottomComment}
-            className="mx-auto flex w-full max-w-[440px] items-center gap-2 rounded-full bg-zinc-800/95 border border-zinc-700/70 px-4 py-1.5 shadow-lg backdrop-blur-md"
+            className="mx-auto flex w-full max-w-[440px] items-center gap-2 rounded-full bg-zinc-800/95 border border-zinc-700/70 px-4 py-1 shadow-lg backdrop-blur-md"
           >
-            <input
-              type="text"
+            <MentionInput
               maxLength={400}
               value={bottomCommentText}
-              onChange={(e) => setBottomCommentText(e.target.value)}
+              onChange={setBottomCommentText}
               placeholder="Add a comment…"
-              aria-label="Add a comment"
-              className="flex-1 min-w-0 bg-transparent py-1 text-sm text-white placeholder:text-zinc-400 focus:outline-none"
+              ariaLabel="Add a comment"
+              placement="top"
+              className="w-full min-h-[48px] bg-transparent py-1 text-sm text-white placeholder:text-zinc-400 focus:outline-none"
             />
             {bottomCommentText.trim() ? (
               <button
                 type="submit"
                 disabled={sendingComment}
                 aria-label="Post comment"
-                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-full bg-[#E5A93B] text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-40 cursor-pointer shrink-0"
+                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full bg-[#E5A93B] text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-40 cursor-pointer shrink-0"
               >
                 <Send className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -1584,7 +1865,7 @@ export function ReelsView({
                 type="button"
                 onClick={() => setCommentReel(activeReel)}
                 aria-label="View all comments"
-                className="text-xs font-medium text-zinc-400 hover:text-white px-1 py-1.5 whitespace-nowrap cursor-pointer shrink-0"
+                className="min-h-[48px] text-xs font-medium text-zinc-400 hover:text-white px-2 py-1.5 whitespace-nowrap cursor-pointer shrink-0"
               >
                 {formatCompactCount(activeReel.commentsCount)}
               </button>
@@ -1593,7 +1874,7 @@ export function ReelsView({
         </div>
       )}
 
-      {/* Comments Bottom Sheet */}
+      {/* Comments Bottom Sheet (Shared Firestore listener for ALL reels, threaded replies, soft-delete) */}
       {commentReel && (
         <div
           role="dialog"
@@ -1604,111 +1885,209 @@ export function ReelsView({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="mx-auto w-full max-w-lg max-h-[78dvh] flex flex-col rounded-t-3xl border-t border-zinc-800 bg-[#111114]"
+            className="mx-auto w-full max-w-lg max-h-[80dvh] flex flex-col rounded-t-3xl border-t border-zinc-800 bg-[#111114]"
           >
             <div className="w-10 h-1 bg-zinc-700 rounded-full mx-auto mt-2.5 mb-1 shrink-0" />
-            <div className="flex items-center justify-between px-4 py-2.5 border-b border-zinc-800">
+            <div className="flex items-center justify-between px-4 py-2 border-b border-zinc-800">
               <span className="font-display text-sm font-bold text-white">
-                Comments ({formatCompactCount(commentReel.commentsCount)})
+                Comments ({formatCompactCount(Math.max(commentReel.commentsCount, renderedComments.length))})
               </span>
               <button
                 type="button"
                 onClick={() => setCommentReel(null)}
                 aria-label="Close comments"
-                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full text-zinc-400 hover:text-white cursor-pointer"
+                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-zinc-400 hover:text-white cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
-              {comments.filter((c) => !blockedUids.has(c.authorUid)).length === 0 ? (
+              {commentsError && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
+                  <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                    <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                    <span className="truncate">{commentsError}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCommentsRetryTick((t) => t + 1)}
+                    className="min-h-[48px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-[#09090B] text-xs font-semibold text-amber-300 hover:bg-amber-950/60 cursor-pointer shrink-0"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Retry</span>
+                  </button>
+                </div>
+              )}
+
+              {loadingComments ? (
+                <div className="py-10 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#E5A93B]" />
+                  <span>Loading comments...</span>
+                </div>
+              ) : commentThreads.topLevel.length === 0 ? (
                 <p className="py-10 text-center text-xs text-zinc-500">
                   No comments yet. Start the conversation!
                 </p>
               ) : (
-                comments
-                  .filter((c) => !blockedUids.has(c.authorUid))
-                  .map((c) => {
+                commentThreads.topLevel.map((c) => {
+                  const replies = commentThreads.repliesByParent[c.commentId] || [];
+                  const renderRow = (item: ReelComment, isReply = false) => {
                     const canDeleteComment = Boolean(
-                      (commentReel.isCatalogReel &&
-                        (!user || user.uid === c.authorUid || isAdmin)) ||
-                        (user &&
-                          (user.uid === c.authorUid ||
-                            user.uid === commentReel.authorUid ||
-                            isAdmin))
+                      !item.deleted &&
+                        !item.optimistic &&
+                        !item.failed &&
+                        user &&
+                        (user.uid === item.authorUid ||
+                          user.uid === commentReel.authorUid ||
+                          isAdmin)
                     );
                     return (
-                      <div key={c.commentId} className="flex items-start gap-2.5">
+                      <div
+                        key={item.commentId}
+                        className={`flex items-start gap-2.5 ${
+                          isReply ? 'ml-9 pl-3 border-l border-zinc-800' : ''
+                        } ${item.optimistic ? 'opacity-70' : ''}`}
+                      >
                         <button
                           type="button"
                           onClick={() => {
-                            if (c.authorUid === 'guest') return;
+                            if (!item.authorUid || item.authorUid === 'guest') return;
                             setCommentReel(null);
-                            onOpenProfile(c.authorUid);
+                            onOpenProfile(item.authorUid);
                           }}
                           className="cursor-pointer shrink-0"
                         >
                           <UserAvatar
-                            name={c.authorName}
-                            avatarUrl={c.authorAvatarUrl}
+                            name={item.authorName}
+                            avatarUrl={item.authorAvatarUrl}
                             size="sm"
                           />
                         </button>
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <button
                               type="button"
                               onClick={() => {
-                                if (c.authorUid === 'guest') return;
+                                if (!item.authorUid || item.authorUid === 'guest') return;
                                 setCommentReel(null);
-                                onOpenProfile(c.authorUid);
+                                onOpenProfile(item.authorUid);
                               }}
                               className="text-xs font-bold text-white hover:text-[#E5A93B] truncate cursor-pointer"
                             >
-                              {c.authorName}
+                              {item.authorName}
                             </button>
+                            {item.authorUsername && (
+                              <span className="text-[11px] font-mono text-zinc-400">
+                                @{item.authorUsername}
+                              </span>
+                            )}
                             <span className="text-[11px] text-zinc-500">
-                              {formatTime(new Date(c.createdAtMs).toISOString())}
+                              {item.optimistic
+                                ? 'Sending...'
+                                : item.failed
+                                  ? 'Failed'
+                                  : formatTime(new Date(item.createdAtMs).toISOString())}
                             </span>
                           </div>
-                          <p className="text-xs text-zinc-300 mt-0.5 break-words">{c.text}</p>
+                          {item.deleted ? (
+                            <p className="text-xs italic text-zinc-500 mt-0.5">[Comment deleted]</p>
+                          ) : (
+                            <p className="text-xs text-zinc-300 mt-0.5 break-words">
+                              <MentionText text={item.text} />
+                            </p>
+                          )}
+
+                          <div className="mt-1 flex items-center gap-3">
+                            {!item.deleted && !item.optimistic && !item.failed && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReplyToComment(c);
+                                  if (item.authorUsername && !commentText.includes(`@${item.authorUsername}`)) {
+                                    setCommentText(`@${item.authorUsername} `);
+                                  }
+                                }}
+                                className="min-h-[32px] text-[11px] font-semibold text-zinc-400 hover:text-[#E5A93B] cursor-pointer"
+                              >
+                                Reply
+                              </button>
+                            )}
+                            {item.failed && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRetryFailedComment(item)}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-400 hover:underline cursor-pointer"
+                              >
+                                <RefreshCw className="h-3 w-3" />
+                                <span>Retry</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
                         {canDeleteComment && (
                           <button
                             type="button"
-                            onClick={() => void handleDeleteComment(c)}
+                            onClick={() => void handleDeleteComment(item)}
                             aria-label="Delete comment"
-                            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center text-zinc-500 hover:text-red-400 cursor-pointer shrink-0"
+                            className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center text-zinc-500 hover:text-red-400 cursor-pointer shrink-0"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         )}
                       </div>
                     );
-                  })
+                  };
+
+                  return (
+                    <div key={c.commentId} className="space-y-2.5">
+                      {renderRow(c, false)}
+                      {replies.map((r) => renderRow(r, true))}
+                    </div>
+                  );
+                })
               )}
             </div>
+
+            {replyToComment && (
+              <div className="flex items-center justify-between gap-2 border-t border-zinc-800 bg-zinc-950 px-4 py-1.5 text-[11px] text-zinc-300">
+                <span className="truncate">
+                  Replying to{' '}
+                  <strong className="text-[#E5A93B]">
+                    {replyToComment.authorUsername
+                      ? `@${replyToComment.authorUsername}`
+                      : replyToComment.authorName}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setReplyToComment(null)}
+                  aria-label="Cancel reply"
+                  className="text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
 
             <form
               onSubmit={handleSubmitDrawerComment}
               className="flex items-center gap-2 border-t border-zinc-800 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black"
             >
-              <input
-                type="text"
+              <MentionInput
                 maxLength={400}
                 value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
-                placeholder={
-                  user || commentReel.isCatalogReel ? 'Add a comment…' : 'Log in to comment…'
-                }
-                className="flex-1 rounded-full border border-zinc-800 bg-zinc-900 px-4 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-[#E5A93B] focus:outline-none"
+                onChange={setCommentText}
+                placeholder={user ? 'Add a comment (type @ to mention)…' : 'Log in to comment…'}
+                ariaLabel="Comment text"
+                placement="top"
+                className="w-full min-h-[48px] rounded-full border border-zinc-800 bg-zinc-900 px-4 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-[#E5A93B] focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={sendingComment || !commentText.trim()}
                 aria-label="Send comment"
-                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full bg-[#E5A93B] px-3.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-40 cursor-pointer"
+                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full bg-[#E5A93B] px-3.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-40 cursor-pointer shrink-0"
               >
                 <Send className="h-4 w-4" />
               </button>
