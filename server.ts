@@ -13,6 +13,11 @@ import * as webPush from 'web-push';
 import { attachFootballServer } from './server/footballSocket.ts';
 import { attachMusicRoutes } from './server/musicRoutes.ts';
 import { getIceServersFromEnv } from './server/iceServers.ts';
+import {
+  handleDeclineCallRequest,
+  handleNotifyCallRequest,
+} from './server/callNotifications.ts';
+import { getErrorCode } from './server/firebaseAdmin.ts';
 import { attachPublicMetaRoutes } from './server/publicMeta.ts';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import type {
@@ -4683,71 +4688,75 @@ async function startServer() {
   app.get('/api/ice-servers', handleGetIceServers);
   app.get('/api/calls/ice-servers', handleGetIceServers);
 
-  // Incoming Call Web Push Wake-Up Notification
-  app.post('/api/calls/push', async (req, res) => {
-    const verifiedUser = await verifyFirebaseIdToken(req.headers.authorization);
-    if (!verifiedUser) {
-      res.status(401).json({ error: 'Authentication required to notify call recipients.' });
-      return;
-    }
-    const callId = String(req.body?.callId || '').trim().slice(0, 128);
-    const mode = req.body?.mode === 'video' ? 'video' : 'audio';
-    const isGroup = Boolean(req.body?.isGroup);
-    const fallbackCallerName = verifiedUser.email ? verifiedUser.email.split('@')[0] : 'Friend';
-    const callerName = String(req.body?.callerName || fallbackCallerName || 'Friend').trim().slice(0, 50);
-    const groupName = String(req.body?.groupName || '').trim().slice(0, 60);
-    const targetUids: string[] = Array.isArray(req.body?.targetUids)
-      ? req.body.targetUids
-          .filter((u: unknown): u is string => typeof u === 'string' && u.length > 0 && u !== verifiedUser.uid)
-          .slice(0, 8)
-      : [];
-
-    if (!callId || targetUids.length === 0) {
-      res.status(400).json({ error: 'callId and targetUids are required.' });
-      return;
-    }
-
-    const targets = pushSubscriptionsCache.filter((rec) => targetUids.includes(rec.uid));
-    const title = isGroup && groupName
-      ? `${groupName} — Incoming ${mode === 'video' ? 'Video' : 'Voice'} Call`
-      : `Incoming ${mode === 'video' ? 'Video' : 'Voice'} Call`;
-    const body = `${callerName} is calling you on Temple Cinema`;
-    const payload = JSON.stringify({
-      kind: 'incoming_call',
-      callId,
-      mode,
-      isGroup,
-      callerName,
-      title,
-      body,
-      tag: `temple-call-${callId}`,
-      url: `/?view=chat&incomingCall=${encodeURIComponent(callId)}`,
-    });
-
-    let sent = 0;
-    const staleEndpoints = new Set<string>();
-    await Promise.all(
-      targets.map(async (target) => {
-        try {
-          await webPush.sendNotification(target.subscription, payload);
-          sent += 1;
-        } catch (err: unknown) {
-          const statusCode = (err as { statusCode?: number })?.statusCode;
-          if (statusCode === 404 || statusCode === 410) {
-            staleEndpoints.add(target.subscription.endpoint);
+  // Incoming Call FCM + Web Push Wake-Up Loop & Server-Side Decline Endpoints
+  app.post('/api/decline-call', async (req, res) => {
+    try {
+      const result = await handleDeclineCallRequest({
+        authHeader: req.headers.authorization,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+        fallbackSubs: pushSubscriptionsCache.map((rec) => ({
+          uid: rec.uid,
+          subscription: rec.subscription,
+        })),
+        onCallDeclinedInProcess: ({ callId, fromUid, toUid }) => {
+          sendDirectToUser(toUid, {
+            type: 'call-decline',
+            callId,
+            fromUid,
+            toUid,
+            reason: 'declined',
+          });
+          const session = activeCalls.get(callId);
+          if (activeCallByUser.get(fromUid) === callId) {
+            activeCallByUser.delete(fromUid);
           }
-        }
-      })
-    );
-
-    if (staleEndpoints.size > 0) {
-      pushSubscriptionsCache = pushSubscriptionsCache.filter(
-        (item) => !staleEndpoints.has(item.subscription?.endpoint)
-      );
-      savePushSubscriptions(pushSubscriptionsCache);
+          if (session && !session.isGroup) {
+            cleanupCallSession(callId);
+          }
+        },
+      });
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      const code = getErrorCode(err);
+      console.error('[Express /api/decline-call] Error:', code, err);
+      res.status(500).json({ error: 'Failed to decline call.', code });
     }
+  });
 
-    res.json({ ok: true, matched: targets.length, sent });
+  app.post('/api/notify-call', async (req, res) => {
+    try {
+      const result = await handleNotifyCallRequest({
+        authHeader: req.headers.authorization,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+        fallbackSubs: pushSubscriptionsCache.map((rec) => ({
+          uid: rec.uid,
+          subscription: rec.subscription,
+        })),
+      });
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      const code = getErrorCode(err);
+      console.error('[Express /api/notify-call] Error:', code, err);
+      res.status(500).json({ error: 'Failed to notify call recipients.', code });
+    }
+  });
+
+  app.post('/api/calls/push', async (req, res) => {
+    try {
+      const result = await handleNotifyCallRequest({
+        authHeader: req.headers.authorization,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+        fallbackSubs: pushSubscriptionsCache.map((rec) => ({
+          uid: rec.uid,
+          subscription: rec.subscription,
+        })),
+      });
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      const code = getErrorCode(err);
+      console.error('[Express /api/calls/push] Error:', code, err);
+      res.status(500).json({ error: 'Failed to notify call recipients.', code });
+    }
   });
 
   // Voice Note Upload & Range Streaming Endpoints
@@ -5352,46 +5361,118 @@ Current Temple Cinema catalog highlights: ${vaultHighlights || 'Action, Sci-Fi, 
     }
   });
 
+  app.options('/api/gemini', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.status(204).end();
+  });
+
   const handleMovieChatJson = async (req: express.Request, res: express.Response) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+
     const reqAbort = new AbortController();
     req.on('close', () => {
       if (!res.writableEnded) reqAbort.abort();
     });
 
     try {
-      const aiV1 = getGeminiClient();
-      const aiBeta = getGeminiClient('v1beta');
-      if (!aiV1 || !aiBeta) {
-        res.status(503).json({
-          error: 'Gemini API key is not configured on the server yet. Please check Settings > Secrets.',
+      const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+      if (!apiKey) {
+        res.status(500).json({
+          error: 'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY to your environment variables.',
         });
         return;
       }
 
-      const message = String(req.body?.message || req.body?.prompt || '').trim().slice(0, 4000);
-      if (!message) {
-        res.status(400).json({ error: 'Please enter a message.' });
+      const rawPrompt =
+        typeof req.body?.prompt === 'string'
+          ? req.body.prompt
+          : typeof req.body?.message === 'string'
+            ? req.body.message
+            : '';
+      const prompt = rawPrompt.trim().slice(0, 12000);
+      if (!prompt) {
+        res.status(400).json({ error: 'Prompt is required.' });
         return;
       }
 
-      const contents = buildGeminiContents(req.body?.history, message);
+      const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim() || 'gemini-2.5-flash';
       const systemInstruction = buildMovieAssistantSystemInstruction();
+      const contents = buildGeminiContents(req.body?.history, prompt);
 
-      const { replyText, model } = await generateGeminiContentWithRetry({
-        attempts: [
-          { client: aiV1, model: 'gemini-4-hydrogen', label: 'default/4-hydrogen' },
-          { client: aiBeta, model: 'gemini-3.1-flash-lite', label: 'v1beta/3.1-flash-lite' },
-        ],
-        contents,
-        systemInstruction,
-        parentSignal: reqAbort.signal,
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      const upstreamResp = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: systemInstruction }],
+          },
+          contents: contents.map((c) => ({
+            role: c.role,
+            parts: c.parts,
+          })),
+        }),
+        signal: reqAbort.signal,
       });
 
+      const rawText = await upstreamResp.text();
+      let data: {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string }> };
+          finishReason?: string;
+        }>;
+        error?: { message?: string };
+      } = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+      } catch {
+        data = {};
+      }
+
+      if (!upstreamResp.ok) {
+        const upstreamMsg =
+          data?.error?.message ||
+          (rawText && rawText.length < 400 ? rawText : '') ||
+          `Gemini API request failed with status ${upstreamResp.status}.`;
+        console.error('[Express /api/gemini] Upstream error:', upstreamResp.status, upstreamMsg);
+        if (!res.headersSent) {
+          res.status(upstreamResp.status).json({ error: upstreamMsg });
+        }
+        return;
+      }
+
+      const parts = data?.candidates?.[0]?.content?.parts;
+      const text = Array.isArray(parts)
+        ? parts
+            .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+            .join('')
+            .trim()
+        : '';
+
+      if (!text) {
+        const finishReason = data?.candidates?.[0]?.finishReason;
+        const errMsg = finishReason
+          ? `Gemini returned no text (finishReason: ${finishReason}).`
+          : 'Gemini returned an empty response.';
+        if (!res.headersSent) {
+          res.status(502).json({ error: errMsg });
+        }
+        return;
+      }
+
       if (!res.headersSent) {
-        res.json({ reply: replyText, model });
+        res.json({ text, reply: text, model });
       }
     } catch (err) {
       if (reqAbort.signal.aborted) return;
+      console.error('[Express /api/gemini] Unexpected error:', err);
       const extracted = extractGeminiError(err);
       if (!res.headersSent) {
         res.status(extracted.status).json({ error: extracted.message });

@@ -20,6 +20,13 @@
       ]
     },
     {
+      "source": "/firebase-messaging-sw.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
+        { "key": "Service-Worker-Allowed", "value": "/" }
+      ]
+    },
+    {
       "source": "/workbox-:file*",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
@@ -54,7 +61,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!assets/|icons/|manifest\\.|sw\\.js|workbox-|version\\.json|offline\\.html|favicon|robots\\.txt).*)",
+      "source": "/((?!api/|assets/|icons/|manifest\\.|sw\\.js|firebase-messaging-sw\\.js|workbox-|version\\.json|offline\\.html|favicon|robots\\.txt).*)",
       "destination": "/index.html"
     }
   ]

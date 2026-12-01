@@ -12,9 +12,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import {
-  fetchUserReels,
   isFollowingUser,
   resolveProfileByHandleClient,
+  subscribeUserReels,
   toggleFollowUser,
 } from '../../services/socialService';
 import type { MemberProfile, ReelPost } from '../../types/cinema';
@@ -39,6 +39,8 @@ export function PublicProfileView({
   const [target, setTarget] = useState<MemberProfile | null>(null);
   const [redirectedFrom, setRedirectedFrom] = useState<string | undefined>();
   const [reels, setReels] = useState<ReelPost[]>([]);
+  const [reelsError, setReelsError] = useState<string | null>(null);
+  const [reelsRetryTick, setReelsRetryTick] = useState(0);
   const [following, setFollowing] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
@@ -56,14 +58,11 @@ export function PublicProfileView({
           window.history.replaceState({}, '', `/@${profile.username}`);
         }
         if (profile) {
-          const [userReels, isF] = await Promise.all([
-            fetchUserReels(profile.uid).catch(() => []),
+          const isF =
             user?.uid && user.uid !== profile.uid
-              ? isFollowingUser(user.uid, profile.uid).catch(() => false)
-              : Promise.resolve(false),
-          ]);
+              ? await isFollowingUser(user.uid, profile.uid).catch(() => false)
+              : false;
           if (!active) return;
-          setReels(userReels);
           setFollowing(isF);
         } else {
           setReels([]);
@@ -76,6 +75,29 @@ export function PublicProfileView({
       active = false;
     };
   }, [handle, user?.uid, authReady]);
+
+  useEffect(() => {
+    if (!target?.uid) {
+      setReels([]);
+      setReelsError(null);
+      return;
+    }
+    if (!authReady) return;
+    setReels([]);
+    setReelsError(null);
+    const unsub = subscribeUserReels(
+      target.uid,
+      (userReels) => {
+        setReels(userReels);
+        setReelsError(null);
+      },
+      (err) => {
+        console.error(err.code, err.message);
+        setReelsError(err.code !== 'unknown' ? `[${err.code}] ${err.message}` : err.message);
+      }
+    );
+    return () => unsub();
+  }, [authReady, target?.uid, reelsRetryTick]);
 
   const handleToggleFollow = async () => {
     if (!target) return;
@@ -257,6 +279,17 @@ export function PublicProfileView({
               <p className="text-xs text-[#A1A1AA]">
                 Follow @{target.username} to see their reels and updates.
               </p>
+            </div>
+          ) : reelsError ? (
+            <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-6 text-center space-y-2.5">
+              <p className="text-xs text-red-300 break-words">{reelsError}</p>
+              <button
+                type="button"
+                onClick={() => setReelsRetryTick((t) => t + 1)}
+                className="rounded-xl border border-red-400/40 bg-red-500/20 px-4 py-2 text-xs font-semibold text-white hover:bg-red-500/30 cursor-pointer"
+              >
+                Retry
+              </button>
             </div>
           ) : reels.length === 0 ? (
             <div className="rounded-2xl border border-[#27272A] bg-[#111114] p-8 text-center text-sm text-[#A1A1AA]">

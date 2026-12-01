@@ -506,6 +506,9 @@ export function SettingsModal({
                 <p className="text-xs text-[#A1A1AA] mt-0.5">
                   {t('settingsNotificationsDesc')}
                 </p>
+                <p className="text-[11px] text-[#71717A] mt-1">
+                  For calls to ring, allow notifications and keep sounds on for Temple Cinema.
+                </p>
                 {settings.notificationsEnabled && (
                   <p className="text-[11px] font-mono tabular-nums text-[#71717A] mt-1">
                     {dailyNotificationSentToday

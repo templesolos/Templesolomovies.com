@@ -95,6 +95,9 @@ export function ReelUploadModal({
       setDurationSec(dur);
       setTitle((prev) => prev.trim() || formatFilenameAsTitle(file.name));
     } catch (err) {
+      const code = (err as { code?: string })?.code || 'reel/validation-failed';
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(code, message);
       setSelectedFile(null);
       setThumbnailBlob(null);
       if (previewUrl) {
@@ -102,15 +105,27 @@ export function ReelUploadModal({
         setPreviewUrl(null);
       }
       setDurationSec(0);
-      setError(err instanceof Error ? err.message : 'Invalid MP4 file.');
+      setError(code !== 'unknown' ? `[${code}] ${message}` : message);
     } finally {
       setValidating(false);
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const runUpload = async () => {
     if (!user || !selectedFile || uploading) return;
+
+    if (selectedFile.size <= 0 || selectedFile.size > MAX_REEL_BYTES) {
+      const msg = `Video size (${selectedFile.size.toLocaleString()} bytes) exceeds the 25 MB (26,214,400 bytes) limit.`;
+      console.error('reel/file-too-large', msg);
+      setError(`[reel/file-too-large] ${msg}`);
+      return;
+    }
+    if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > MAX_REEL_DURATION_SEC) {
+      const msg = `Video duration (${durationSec.toFixed(1)}s) exceeds the ${MAX_REEL_DURATION_SEC}s limit.`;
+      console.error('reel/duration-too-long', msg);
+      setError(`[reel/duration-too-long] ${msg}`);
+      return;
+    }
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -149,10 +164,13 @@ export function ReelUploadModal({
       setMovieSearch('');
       onClose();
     } catch (err) {
+      const code = (err as { code?: string })?.code || (controller.signal.aborted ? 'reel/cancelled' : 'unknown');
+      const message = err instanceof Error ? err.message : String(err || 'Upload failed.');
+      console.error(code, message);
       if (controller.signal.aborted) {
         setError('Reel upload cancelled.');
       } else {
-        setError(err instanceof Error ? err.message : 'Upload failed.');
+        setError(code !== 'unknown' ? `[${code}] ${message}` : message);
       }
     } finally {
       if (abortControllerRef.current === controller) {
@@ -160,6 +178,11 @@ export function ReelUploadModal({
       }
       setUploading(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runUpload();
   };
 
   return (
@@ -242,7 +265,7 @@ export function ReelUploadModal({
                   <Video className="h-8 w-8 text-[#E5A93B]" />
                   <span className="text-sm font-semibold text-[#FAFAFA]">Select Reel Video</span>
                   <span className="text-xs text-[#71717A]">
-                    MP4, MOV, or WEBM · Up to 30 seconds · 20 MB max
+                    MP4, MOV, or WEBM · Up to 30.5 seconds · 25 MB max
                   </span>
                 </div>
               )}
@@ -350,9 +373,24 @@ export function ReelUploadModal({
           )}
 
           {error && (
-            <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2">
-              {error}
-            </p>
+            <div className="flex items-center justify-between gap-2 text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2">
+              <p className="break-words">{error}</p>
+              <button
+                type="button"
+                disabled={uploading || validating}
+                onClick={() => {
+                  if (selectedFile) {
+                    void runUpload();
+                  } else {
+                    setError(null);
+                    fileInputRef.current?.click();
+                  }
+                }}
+                className="shrink-0 rounded-lg border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-500/30 disabled:opacity-40 cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
           )}
 
           <div className="flex items-center justify-end gap-2 pt-1">

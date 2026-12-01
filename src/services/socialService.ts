@@ -26,7 +26,6 @@ import {
   deleteObject,
   getDownloadURL,
   ref,
-  uploadBytes,
   uploadBytesResumable,
 } from 'firebase/storage';
 import {
@@ -61,10 +60,34 @@ import type {
   UserNotificationItem,
 } from '../types/cinema';
 
-export const MAX_REEL_BYTES = 20 * 1024 * 1024; // 20 MB
-export const MAX_REEL_DURATION_SEC = 30;
+export const MAX_REEL_BYTES = 26214400; // 25 MiB (26,214,400 bytes)
+export const MAX_REEL_DURATION_SEC = 30.5;
 export const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 MB
-export const REELS_PAGE_SIZE = 10;
+export const REELS_PAGE_SIZE = 20;
+
+export function extractFirebaseErrorDetails(err: unknown): { code: string; message: string } {
+  if (err && typeof err === 'object') {
+    const rec = err as { code?: unknown; message?: unknown };
+    const code = typeof rec.code === 'string' && rec.code.trim() ? rec.code.trim() : 'unknown';
+    const message =
+      typeof rec.message === 'string' && rec.message.trim()
+        ? rec.message.trim()
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    return { code, message };
+  }
+  return {
+    code: 'unknown',
+    message: err instanceof Error ? err.message : String(err),
+  };
+}
+
+function createCodedError(code: string, message: string): Error & { code: string } {
+  const err = new Error(message) as Error & { code: string };
+  err.code = code;
+  return err;
+}
 
 function toMs(val: unknown): number {
   if (!val) return Date.now();
@@ -966,56 +989,74 @@ export async function toggleFollowUser(params: {
 // ============================================================================
 
 export async function validateMp4ReelFile(file: File): Promise<{ durationSec: number }> {
-  const mime = (file.type || '').toLowerCase();
-  const isSupportedVideo =
-    mime === 'video/mp4' ||
-    mime === 'video/webm' ||
-    mime === 'video/quicktime' ||
-    mime === 'video/x-m4v' ||
-    /\.(mp4|webm|mov|m4v)$/i.test(file.name || '');
-  if (!isSupportedVideo) {
-    throw new Error('Please choose an MP4, MOV, M4V, or WEBM video for Reels.');
-  }
-  if (file.size <= 0) {
-    throw new Error('Selected video file is empty.');
-  }
-  if (file.size > MAX_REEL_BYTES) {
-    throw new Error('Reel video must be 20 MB or smaller.');
-  }
-
-  const objectUrl = URL.createObjectURL(file);
   try {
-    const durationSec = await new Promise<number>((resolve, reject) => {
-      const video = document.createElement('video');
-      video.preload = 'metadata';
-      const cleanup = () => {
-        video.onloadedmetadata = null;
-        video.onerror = null;
-      };
-      video.onloadedmetadata = () => {
-        const d = Number(video.duration);
-        cleanup();
-        if (!Number.isFinite(d) || d <= 0) {
-          reject(new Error('Could not read video duration.'));
-          return;
-        }
-        resolve(d);
-      };
-      video.onerror = () => {
-        cleanup();
-        reject(new Error('Unable to read video metadata. Try another MP4/WEBM/MOV file.'));
-      };
-      video.src = objectUrl;
-    });
-
-    if (durationSec > MAX_REEL_DURATION_SEC + 0.5) {
-      throw new Error(
-        `Reel is ${Math.ceil(durationSec)}s long. Maximum allowed duration is ${MAX_REEL_DURATION_SEC} seconds.`
+    const mime = (file.type || '').toLowerCase();
+    const isSupportedVideo =
+      mime === 'video/mp4' ||
+      mime === 'video/webm' ||
+      mime === 'video/quicktime' ||
+      mime === 'video/x-m4v' ||
+      /\.(mp4|webm|mov|m4v)$/i.test(file.name || '');
+    if (!isSupportedVideo) {
+      throw createCodedError(
+        'reel/invalid-type',
+        'Please choose an MP4, MOV, M4V, or WEBM video for Reels.'
       );
     }
-    return { durationSec: Math.min(30.5, Number(durationSec.toFixed(2))) };
-  } finally {
-    URL.revokeObjectURL(objectUrl);
+    if (file.size <= 0) {
+      throw createCodedError('reel/empty-file', 'Selected video file is empty.');
+    }
+    if (file.size > MAX_REEL_BYTES) {
+      throw createCodedError(
+        'reel/file-too-large',
+        `Video is ${(file.size / (1024 * 1024)).toFixed(1)} MB (${file.size.toLocaleString()} bytes). Maximum allowed size is 25 MB (26,214,400 bytes).`
+      );
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const durationSec = await new Promise<number>((resolve, reject) => {
+        const video = document.createElement('video');
+        video.preload = 'metadata';
+        const cleanup = () => {
+          video.onloadedmetadata = null;
+          video.onerror = null;
+        };
+        video.onloadedmetadata = () => {
+          const d = Number(video.duration);
+          cleanup();
+          if (!Number.isFinite(d) || d <= 0) {
+            reject(createCodedError('reel/invalid-duration', 'Could not read video duration.'));
+            return;
+          }
+          resolve(d);
+        };
+        video.onerror = () => {
+          cleanup();
+          reject(
+            createCodedError(
+              'reel/unreadable-video',
+              'Unable to read video metadata. Try another MP4, WEBM, or MOV file.'
+            )
+          );
+        };
+        video.src = objectUrl;
+      });
+
+      if (durationSec > MAX_REEL_DURATION_SEC) {
+        throw createCodedError(
+          'reel/duration-too-long',
+          `Video is ${durationSec.toFixed(1)}s long. Maximum allowed duration is ${MAX_REEL_DURATION_SEC} seconds.`
+        );
+      }
+      return { durationSec: Number(durationSec.toFixed(2)) };
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  } catch (err) {
+    const { code, message } = extractFirebaseErrorDetails(err);
+    console.error(code, message);
+    throw createCodedError(code, message);
   }
 }
 
@@ -1037,11 +1078,8 @@ export async function uploadReelVideo(params: {
 }): Promise<ReelPost> {
   const {
     file,
-    title,
     caption,
-    thumbnailBlob,
     durationSec,
-    movie,
     authorUid,
     authorName,
     authorUsername,
@@ -1052,93 +1090,145 @@ export async function uploadReelVideo(params: {
     getAuthToken,
   } = params;
 
-  await waitForAuthReady();
-  const currentUser = auth.currentUser;
-  const effectiveUid = currentUser?.uid || authorUid;
-  if (!currentUser || !effectiveUid) {
-    throw new Error('Please log in to upload a Reel.');
+  // Step 1: Validate duration & file size before uploading
+  let validatedDuration = Number(durationSec);
+  try {
+    if (!Number.isFinite(validatedDuration) || validatedDuration <= 0) {
+      const checked = await validateMp4ReelFile(file);
+      validatedDuration = checked.durationSec;
+    }
+    if (file.size <= 0 || file.size > MAX_REEL_BYTES) {
+      throw createCodedError(
+        'reel/file-too-large',
+        `Video size (${file.size.toLocaleString()} bytes) must be between 1 byte and 26,214,400 bytes (25 MB).`
+      );
+    }
+    if (!Number.isFinite(validatedDuration) || validatedDuration <= 0 || validatedDuration > MAX_REEL_DURATION_SEC) {
+      throw createCodedError(
+        'reel/duration-too-long',
+        `Video duration (${Number.isFinite(validatedDuration) ? validatedDuration.toFixed(1) : 'unknown'}s) must be 30.5 seconds or less.`
+      );
+    }
+  } catch (err) {
+    const { code, message } = extractFirebaseErrorDetails(err);
+    console.error(code, message);
+    throw createCodedError(code, message);
   }
-  await (getAuthToken ? getAuthToken(false) : getFreshIdToken(false)).catch(() => null);
 
+  // Step 2: Verify authentication and fresh token
+  let effectiveUid = '';
+  try {
+    await waitForAuthReady();
+    const currentUser = auth.currentUser;
+    effectiveUid = currentUser?.uid || authorUid;
+    if (!currentUser || !effectiveUid) {
+      throw createCodedError('auth/not-authenticated', 'Please log in to upload a Reel.');
+    }
+    const token = await (getAuthToken ? getAuthToken(false) : getFreshIdToken(false));
+    if (!token) {
+      throw createCodedError('auth/token-unavailable', 'Unable to refresh authentication session. Please log in again.');
+    }
+  } catch (err) {
+    const { code, message } = extractFirebaseErrorDetails(err);
+    console.error(code, message);
+    throw createCodedError(code, message);
+  }
+
+  // Step 3: Upload video to Storage at reels/{uid}/{timestamp}.mp4 and get download URL
   const timestamp = Date.now();
-  const reelId = makeId('reel');
   const storagePath = `reels/${effectiveUid}/${timestamp}.mp4`;
+  if (storagePath.length > 300) {
+    const err = createCodedError('reel/invalid-storage-path', 'Storage path exceeds 300 characters.');
+    console.error(err.code, err.message);
+    throw err;
+  }
+
+  const reelRef = doc(collection(db, 'reels'));
+  const reelId = reelRef.id;
   const storageRef = ref(storage, storagePath);
 
   onStatus?.('Uploading Reel video to Firebase Storage...');
   onProgress?.(2);
 
-  const videoUrl = await new Promise<string>((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new Error('Reel upload cancelled.'));
-      return;
-    }
-
-    const uploadTask = uploadBytesResumable(storageRef, file, {
-      contentType: file.type && file.type.startsWith('video/') ? file.type : 'video/mp4',
-      customMetadata: {
-        userId: effectiveUid,
-        reelId,
-      },
-    });
-
-    const onAbort = () => {
-      uploadTask.cancel();
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-
-    uploadTask.on(
-      'state_changed',
-      (snapshot) => {
-        if (snapshot.totalBytes > 0) {
-          const pct = Math.min(95, Math.max(2, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 95)));
-          onProgress?.(pct);
-        }
-      },
-      (err) => {
-        signal?.removeEventListener('abort', onAbort);
-        reject(err);
-      },
-      async () => {
-        signal?.removeEventListener('abort', onAbort);
-        try {
-          const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
-          resolve(downloadUrl);
-        } catch (err) {
-          reject(err);
-        }
+  let videoUrl = '';
+  try {
+    videoUrl = await new Promise<string>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(createCodedError('reel/cancelled', 'Reel upload cancelled.'));
+        return;
       }
-    );
-  });
 
-  let uploadedThumbUrl = '';
-  if (thumbnailBlob && thumbnailBlob.size > 0) {
-    onStatus?.('Saving reel cover thumbnail...');
-    try {
-      const thumbRef = ref(storage, `reels/${effectiveUid}/${timestamp}_thumb.jpg`);
-      const thumbSnap = await uploadBytes(thumbRef, thumbnailBlob, {
-        contentType: 'image/jpeg',
+      const uploadTask = uploadBytesResumable(storageRef, file, {
+        contentType: file.type && file.type.startsWith('video/') ? file.type : 'video/mp4',
+        customMetadata: {
+          userId: effectiveUid,
+          reelId,
+        },
       });
-      uploadedThumbUrl = await getDownloadURL(thumbSnap.ref);
-    } catch {
-      uploadedThumbUrl = '';
-    }
-  }
-  const resolvedThumbUrl = uploadedThumbUrl || movie?.posterUrl?.trim() || '';
 
+      const onAbort = () => {
+        uploadTask.cancel();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      uploadTask.on(
+        'state_changed',
+        (snapshot) => {
+          if (snapshot.totalBytes > 0) {
+            const pct = Math.min(95, Math.max(2, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 95)));
+            onProgress?.(pct);
+          }
+        },
+        (err) => {
+          signal?.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+        async () => {
+          signal?.removeEventListener('abort', onAbort);
+          try {
+            const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
+            resolve(downloadUrl);
+          } catch (err) {
+            reject(err);
+          }
+        }
+      );
+    });
+  } catch (err) {
+    const { code, message } = extractFirebaseErrorDetails(err);
+    console.error(code, message);
+    throw createCodedError(code, message);
+  }
+
+  // Step 4: Validate field lengths and write reels/{reelId} + profiles/{uid}.reelsCount in one writeBatch
+  const cleanAuthorName = authorName.trim().slice(0, 40) || 'Member';
+  const cleanAvatarUrl = authorAvatarUrl.trim().slice(0, 1000);
   const cleanCaption = caption.trim().slice(0, 400);
-  const cleanTitle = (title || '').trim().slice(0, 120);
-  const docPayload: Record<string, unknown> = {
+  const cleanVideoUrl = videoUrl.trim();
+
+  if (cleanAuthorName.length < 1 || cleanAuthorName.length > 40) {
+    const err = createCodedError('reel/invalid-author-name', 'Author name must be 1 to 40 characters.');
+    console.error(err.code, err.message);
+    await deleteObject(storageRef).catch(() => {});
+    throw err;
+  }
+  if (!cleanVideoUrl || cleanVideoUrl.length > 1200) {
+    const err = createCodedError('reel/invalid-video-url', 'Download URL must be 1 to 1200 characters.');
+    console.error(err.code, err.message);
+    await deleteObject(storageRef).catch(() => {});
+    throw err;
+  }
+
+  const docPayload = {
     reelId,
-    userId: effectiveUid,
     authorUid: effectiveUid,
-    authorName: authorName.trim().slice(0, 40) || 'Member',
-    authorAvatarUrl: authorAvatarUrl.slice(0, 1000),
-    videoUrl: videoUrl.slice(0, 1200),
+    authorName: cleanAuthorName,
+    authorAvatarUrl: cleanAvatarUrl,
+    videoUrl: cleanVideoUrl,
     storagePath,
     caption: cleanCaption,
-    durationSec,
-    fileSizeBytes: file.size,
+    durationSec: Number(validatedDuration),
+    fileSizeBytes: Number(file.size),
     likesCount: 0,
     commentsCount: 0,
     viewsCount: 0,
@@ -1146,68 +1236,59 @@ export async function uploadReelVideo(params: {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  if (cleanTitle) {
-    docPayload.title = cleanTitle;
-  }
-  if (resolvedThumbUrl) {
-    docPayload.thumbnailUrl = resolvedThumbUrl.slice(0, 1000);
-  }
-  if (authorUsername && authorUsername.length >= 3) {
-    docPayload.authorUsername = authorUsername.slice(0, 30);
-  }
-  if (movie) {
-    docPayload.movieId = movie.id.slice(0, 128);
-    docPayload.movieTitle = movie.title.slice(0, 140);
-    docPayload.moviePosterUrl = (movie.posterUrl || '/app-icon.jpg').slice(0, 1000);
-  }
 
   onStatus?.('Publishing reel to feed...');
   onProgress?.(98);
+
   try {
     const profileRef = doc(db, 'profiles', effectiveUid);
-    const profileSnap = await getDoc(profileRef).catch(() => null);
-    if (!profileSnap || !profileSnap.exists()) {
+    const profileSnap = await getDoc(profileRef);
+    if (!profileSnap.exists()) {
       await ensureMemberProfileWithUsername({
         uid: effectiveUid,
-        displayName: String(docPayload.authorName),
-        avatarUrl: String(docPayload.authorAvatarUrl),
+        displayName: cleanAuthorName,
+        avatarUrl: cleanAvatarUrl,
         preferredUsername: authorUsername,
-      }).catch(() => null);
+      });
+      const verifiedSnap = await getDoc(profileRef);
+      if (!verifiedSnap.exists()) {
+        throw createCodedError(
+          'profile/not-found',
+          'Could not create your member profile before publishing reel.'
+        );
+      }
     }
 
     const batch = writeBatch(db);
-    batch.set(doc(db, 'reels', reelId), docPayload);
+    batch.set(reelRef, docPayload);
     batch.update(profileRef, {
       reelsCount: increment(1),
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
-    await updateDoc(doc(db, 'users', effectiveUid), {
-      reelsCount: increment(1),
-      updatedAt: serverTimestamp(),
-    }).catch(() => {});
     onProgress?.(100);
   } catch (err) {
-    await deleteObject(storageRef).catch(() => {});
-    handleFirestoreError(err, OperationType.CREATE, `reels/${reelId}`);
+    const { code, message } = extractFirebaseErrorDetails(err);
+    console.error(code, message);
+    try {
+      await deleteObject(storageRef);
+    } catch (cleanupErr) {
+      const cleanupDetails = extractFirebaseErrorDetails(cleanupErr);
+      console.error(cleanupDetails.code, cleanupDetails.message);
+    }
+    throw createCodedError(code, message);
   }
 
   return {
     reelId,
     authorUid: effectiveUid,
-    authorName: String(docPayload.authorName),
-    authorUsername,
-    authorAvatarUrl: String(docPayload.authorAvatarUrl),
-    videoUrl,
+    authorName: cleanAuthorName,
+    authorAvatarUrl: cleanAvatarUrl,
+    videoUrl: cleanVideoUrl,
     storagePath,
     caption: cleanCaption,
-    title: cleanTitle || undefined,
-    thumbnailUrl: resolvedThumbUrl || undefined,
-    movieId: movie?.id,
-    movieTitle: movie?.title,
-    moviePosterUrl: movie?.posterUrl,
-    durationSec,
-    fileSizeBytes: file.size,
+    durationSec: Number(validatedDuration),
+    fileSizeBytes: Number(file.size),
     likesCount: 0,
     commentsCount: 0,
     viewsCount: 0,
@@ -1216,6 +1297,53 @@ export async function uploadReelVideo(params: {
     createdAtMs: Date.now(),
     updatedAtMs: Date.now(),
   };
+}
+
+export function subscribeReelsFeed(
+  onData: (reels: ReelPost[]) => void,
+  onError: (err: Error & { code: string }) => void
+): () => void {
+  const q = query(collection(db, 'reels'), orderBy('createdAt', 'desc'), limit(20));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => mapReelPost(d.id, d.data() as Record<string, unknown>));
+      onData(items);
+    },
+    (err) => {
+      const { code, message } = extractFirebaseErrorDetails(err);
+      console.error(code, message);
+      onError(createCodedError(code, message));
+    }
+  );
+}
+
+export function subscribeUserReels(
+  uid: string,
+  onData: (reels: ReelPost[]) => void,
+  onError: (err: Error & { code: string }) => void
+): () => void {
+  if (!uid) {
+    onData([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'reels'),
+    where('authorUid', '==', uid),
+    orderBy('createdAt', 'desc')
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => mapReelPost(d.id, d.data() as Record<string, unknown>));
+      onData(items);
+    },
+    (err) => {
+      const { code, message } = extractFirebaseErrorDetails(err);
+      console.error(code, message);
+      onError(createCodedError(code, message));
+    }
+  );
 }
 
 export async function fetchReelsPage(params: {
@@ -1227,7 +1355,6 @@ export async function fetchReelsPage(params: {
   hasMore: boolean;
 }> {
   const { pageSize = REELS_PAGE_SIZE, cursor = null } = params;
-  const path = 'reels';
   try {
     const q = cursor
       ? query(
@@ -1246,53 +1373,36 @@ export async function fetchReelsPage(params: {
       hasMore: snap.docs.length === pageSize,
     };
   } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, path);
+    const { code, message } = extractFirebaseErrorDetails(err);
+    console.error(code, message);
+    throw createCodedError(code, message);
   }
 }
 
 export async function fetchReelById(reelId: string): Promise<ReelPost | null> {
-  const path = `reels/${reelId}`;
   try {
     const snap = await getDoc(doc(db, 'reels', reelId));
     if (!snap.exists()) return null;
     return mapReelPost(snap.id, snap.data() as Record<string, unknown>);
   } catch (err) {
-    handleFirestoreError(err, OperationType.GET, path);
+    const { code, message } = extractFirebaseErrorDetails(err);
+    console.error(code, message);
+    throw createCodedError(code, message);
   }
 }
 
 export async function fetchUserReels(uid: string): Promise<ReelPost[]> {
   if (!uid) return [];
-  await waitForAuthReady().catch(() => null);
-  const path = 'reels';
   try {
-    const [byUserIdSnap, byAuthorSnap] = await Promise.all([
-      getDocs(
-        query(collection(db, 'reels'), where('userId', '==', uid), orderBy('createdAt', 'desc'), limit(30))
-      ).catch(() =>
-        getDocs(query(collection(db, 'reels'), where('userId', '==', uid), limit(30)))
-      ),
-      getDocs(
-        query(collection(db, 'reels'), where('authorUid', '==', uid), orderBy('createdAt', 'desc'), limit(30))
-      ).catch(() =>
-        getDocs(query(collection(db, 'reels'), where('authorUid', '==', uid), limit(30)))
-      ),
-    ]);
-
-    const merged = new Map<string, ReelPost>();
-    for (const d of byUserIdSnap.docs) {
-      const mapped = mapReelPost(d.id, d.data() as Record<string, unknown>);
-      merged.set(mapped.reelId, mapped);
-    }
-    for (const d of byAuthorSnap.docs) {
-      const mapped = mapReelPost(d.id, d.data() as Record<string, unknown>);
-      if (!merged.has(mapped.reelId)) {
-        merged.set(mapped.reelId, mapped);
-      }
-    }
-    return Array.from(merged.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+    await waitForAuthReady();
+    const snap = await getDocs(
+      query(collection(db, 'reels'), where('authorUid', '==', uid), orderBy('createdAt', 'desc'))
+    );
+    return snap.docs.map((d) => mapReelPost(d.id, d.data() as Record<string, unknown>));
   } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, path);
+    const { code, message } = extractFirebaseErrorDetails(err);
+    console.error(code, message);
+    throw createCodedError(code, message);
   }
 }
 

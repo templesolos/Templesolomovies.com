@@ -272,6 +272,7 @@ export function simulateKick(params: {
   spot: FreeKickSpot;
   shotInput: ShotInput;
   keeperPlan: KeeperPlan;
+  wallDeflectSeed?: number;
 }): KickSimulationResult {
   const { mode, spot } = params;
   const shot = sanitizeShotInput(params.shotInput);
@@ -390,7 +391,11 @@ export function simulateKick(params: {
           const nz = distHoriz > 1e-4 ? dzW / distHoriz : 1;
           const dot = vx * nx + vz * nz;
           if (dot < 0) {
-            vx = (vx - 1.55 * dot * nx) * 0.55 + (Math.random() - 0.5) * 1.4;
+            const deflectRand =
+              typeof params.wallDeflectSeed === 'number' && Number.isFinite(params.wallDeflectSeed)
+                ? params.wallDeflectSeed
+                : Math.random();
+            vx = (vx - 1.55 * dot * nx) * 0.55 + (deflectRand - 0.5) * 1.4;
             vz = (vz - 1.55 * dot * nz) * 0.55;
             vy = Math.abs(vy) * 0.4 + 2.4;
             wallHit = { time: t, x, y, z, defenderIndex: def.index };

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { io, type Socket } from 'socket.io-client';
 import {
   ArrowLeft,
@@ -19,7 +20,23 @@ import {
   Wifi,
   Zap,
 } from 'lucide-react';
-import { resolveApiUrl } from '../../services/cloudinary';
+import { auth } from '../../lib/firebase';
+import { getGameServerUrl, resolveApiUrl } from '../../services/cloudinary';
+import {
+  GameWebRtcPeer,
+  createGameRoom,
+  extractGameErrorDetails,
+  findOrCreateQuickMatchRoom,
+  joinGameRoom,
+  leaveOrDeleteGameRoom,
+  normalizeGameRoomCode,
+  publishGameRoomEvent,
+  shouldUseFirestoreGameMode,
+  subscribeGameRoom,
+  subscribeGameRoomEvents,
+  type GameRoomDocument,
+  type GameRoomEventRecord,
+} from '../../services/gameRoomsService';
 import { safeReadJson } from '../../utils/safeJson';
 import { stadiumAudio } from './audio';
 import {
@@ -55,6 +72,44 @@ interface FootballArenaProps {
 
 const TUTORIAL_SEEN_KEY = 'tsm_football_tutorial_v1';
 const PROFILE_STORAGE_KEY = 'tsm_football_profile_v1';
+const TURN_DURATION_MS = 10_000;
+const POST_KICK_PAUSE_MS = 4_200;
+
+const SEED_LEADERBOARD: FootballLeaderboardEntry[] = [
+  {
+    playerId: 'seed-temple-legend',
+    name: 'Solo Striker',
+    avatarId: 'crown-gold',
+    wins: 14,
+    losses: 3,
+    goals: 58,
+    saves: 24,
+    bestFreeKickScore: 685,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    playerId: 'seed-golden-glove',
+    name: 'Kofi Keeper',
+    avatarId: 'titan-keeper',
+    wins: 11,
+    losses: 5,
+    goals: 39,
+    saves: 41,
+    bestFreeKickScore: 540,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    playerId: 'seed-curler-9',
+    name: 'Amara Curve',
+    avatarId: 'lion-crest',
+    wins: 9,
+    losses: 4,
+    goals: 44,
+    saves: 19,
+    bestFreeKickScore: 620,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+];
 
 type ScreenPhase = 'lobby' | 'playing' | 'paused' | 'result';
 type LobbyTab = 'play' | 'leaderboard' | 'profile';
@@ -172,8 +227,11 @@ export function FootballArena({
   const botMatchRef = useRef<BotMatchState | null>(null);
   botMatchRef.current = botMatch;
 
-  // Online Multiplayer Socket.IO State
+  // Online Multiplayer State (Socket.IO when VITE_GAME_SERVER_URL is set, else Firestore gameRooms + WebRTC)
+  const useFirestoreMode = shouldUseFirestoreGameMode();
+  const [signedInUid, setSignedInUid] = useState<string | null>(() => auth.currentUser?.uid ?? null);
   const [socketConnected, setSocketConnected] = useState(false);
+  const [onlineActionBusy, setOnlineActionBusy] = useState(false);
   const [onlineRoom, setOnlineRoom] = useState<OnlineMatchRoomState | null>(null);
   const onlineRoomRef = useRef<OnlineMatchRoomState | null>(null);
   onlineRoomRef.current = onlineRoom;
@@ -184,6 +242,27 @@ export function FootballArena({
   const [copiedCode, setCopiedCode] = useState(false);
   const [turnSecondsLeft, setTurnSecondsLeft] = useState<number>(10);
   const [opponentReconnectLeft, setOpponentReconnectLeft] = useState<number | null>(null);
+
+  // Firestore + WebRTC session refs
+  const activeFsRoomCodeRef = useRef<string | null>(null);
+  const isFsHostRef = useRef<boolean>(false);
+  const lobbySlotCodeRef = useRef<string | null>(null);
+  const unsubRoomRef = useRef<(() => void) | null>(null);
+  const unsubEventsRef = useRef<(() => void) | null>(null);
+  const eventsAttachedRoomRef = useRef<string | null>(null);
+  const webrtcPeerRef = useRef<GameWebRtcPeer | null>(null);
+  const seenMsgIdsRef = useRef<Set<string>>(new Set());
+  const seenEventIdsRef = useRef<Set<string>>(new Set());
+  const resolvedTurnIdsRef = useRef<Set<number>>(new Set());
+  const latestTurnAppliedRef = useRef<number>(0);
+  const fsMatchStartedRef = useRef<boolean>(false);
+  const fsTurnIdRef = useRef<number>(0);
+  const fsPendingShotRef = useRef<ShotInput | null>(null);
+  const fsPendingDiveRef = useRef<KeeperDiveDirection | null>(null);
+  const fsTurnTimerRef = useRef<number | null>(null);
+  const fsAdvanceTimerRef = useRef<number | null>(null);
+  const fsActiveModeRef = useRef<FootballGameMode>('penalty');
+  const fsRecordedMatchKeyRef = useRef<string | null>(null);
 
   // Playback / Event Overlay State
   const [isAnimatingKick, setIsAnimatingKick] = useState(false);
@@ -202,19 +281,59 @@ export function FootballArena({
   const replayTimeoutRef = useRef<number | null>(null);
   const nextTurnTimeoutRef = useRef<number | null>(null);
 
+  // Keep live Firebase Auth UID & profile.playerId synced
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setSignedInUid(fbUser?.uid ?? null);
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    const targetId = signedInUid || defaultPlayerId;
+    if (!targetId) return;
+    setProfile((prev) => {
+      if (prev.playerId === targetId) return prev;
+      const next = { ...prev, playerId: targetId };
+      try {
+        window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [signedInUid, defaultPlayerId]);
+
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+
+  const buildLocalMergedLeaderboard = useCallback((prof: FootballPlayerProfile): FootballLeaderboardEntry[] => {
+    const merged = [...SEED_LEADERBOARD.filter((e) => e.playerId !== prof.playerId), prof];
+    return merged
+      .sort((a, b) => {
+        if (b.wins !== a.wins) return b.wins - a.wins;
+        if (b.goals !== a.goals) return b.goals - a.goals;
+        return b.bestFreeKickScore - a.bestFreeKickScore;
+      })
+      .slice(0, 25);
+  }, []);
+
   const loadLeaderboard = useCallback(async () => {
     try {
       const resp = await fetch(resolveApiUrl('/api/games/football/leaderboard'));
-      if (resp.ok) {
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      if (resp.ok && ct.includes('application/json')) {
         const data = await safeReadJson<{ leaderboard?: FootballLeaderboardEntry[] }>(resp);
         if (data && Array.isArray(data.leaderboard)) {
           setLeaderboard(data.leaderboard);
+          return;
         }
       }
     } catch {
-      // Quietly handle offline fallback
+      // Quietly fall back to local leaderboard when game API server is absent
     }
-  }, []);
+    setLeaderboard(buildLocalMergedLeaderboard(profileRef.current));
+  }, [buildLocalMergedLeaderboard]);
 
   useEffect(() => {
     void loadLeaderboard();
@@ -270,16 +389,19 @@ export function FootballArena({
           avatarId: nextProf.avatarId,
         }),
       });
-      if (resp.ok) {
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      if (resp.ok && ct.includes('application/json')) {
         const data = await safeReadJson<{
           profile?: FootballPlayerProfile;
           leaderboard?: FootballLeaderboardEntry[];
         }>(resp);
         if (data?.profile) setProfile(data.profile);
         if (data && Array.isArray(data.leaderboard)) setLeaderboard(data.leaderboard);
+      } else {
+        setLeaderboard(buildLocalMergedLeaderboard(nextProf));
       }
     } catch {
-      // Offline local save already applied
+      setLeaderboard(buildLocalMergedLeaderboard(nextProf));
     }
 
     setProfileSavedToast(true);
@@ -288,33 +410,59 @@ export function FootballArena({
 
   const recordBotResultToServer = useCallback(
     async (won: boolean, goals: number, saves: number, freeKickScore: number) => {
+      // Update local profile immediately so wins/goals persist without a separate game server
+      let updatedLocal: FootballPlayerProfile | null = null;
+      setProfile((prev) => {
+        updatedLocal = {
+          ...prev,
+          wins: prev.wins + (won ? 1 : 0),
+          losses: prev.losses + (won ? 0 : 1),
+          goals: prev.goals + Math.max(0, Math.round(goals)),
+          saves: prev.saves + Math.max(0, Math.round(saves)),
+          bestFreeKickScore: Math.max(prev.bestFreeKickScore, Math.round(freeKickScore)),
+          updatedAt: new Date().toISOString(),
+        };
+        try {
+          window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(updatedLocal));
+        } catch {
+          // ignore
+        }
+        return updatedLocal;
+      });
+
       try {
+        const curProf = profileRef.current;
         const resp = await fetch(resolveApiUrl('/api/games/football/record-result'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            playerId: profile.playerId,
-            name: profile.name,
-            avatarId: profile.avatarId,
+            playerId: curProf.playerId,
+            name: curProf.name,
+            avatarId: curProf.avatarId,
             won,
             goals,
             saves,
             freeKickScore,
           }),
         });
-        if (resp.ok) {
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        if (resp.ok && ct.includes('application/json')) {
           const data = await safeReadJson<{
             profile?: FootballPlayerProfile;
             leaderboard?: FootballLeaderboardEntry[];
           }>(resp);
           if (data?.profile) setProfile(data.profile);
           if (data && Array.isArray(data.leaderboard)) setLeaderboard(data.leaderboard);
+          return;
         }
       } catch {
-        // Ignore offline errors
+        // Ignore offline/static-host errors; local fallback below updates leaderboard
+      }
+      if (updatedLocal) {
+        setLeaderboard(buildLocalMergedLeaderboard(updatedLocal));
       }
     },
-    [profile.playerId, profile.name, profile.avatarId]
+    [buildLocalMergedLeaderboard]
   );
 
   // Advance Bot Match after kick animation & replay conclude
@@ -512,33 +660,653 @@ export function FootballArena({
     sceneRef.current?.setPaused(phase === 'paused');
   }, [phase]);
 
-  // Connect Socket.IO client when user selects Online mode (and clean up on unmount)
+  const clearFsHostTimers = useCallback(() => {
+    if (fsTurnTimerRef.current !== null) {
+      window.clearTimeout(fsTurnTimerRef.current);
+      fsTurnTimerRef.current = null;
+    }
+    if (fsAdvanceTimerRef.current !== null) {
+      window.clearTimeout(fsAdvanceTimerRef.current);
+      fsAdvanceTimerRef.current = null;
+    }
+  }, []);
+
+  const cleanupFirestoreSession = useCallback(() => {
+    clearFsHostTimers();
+    try {
+      unsubEventsRef.current?.();
+    } catch {
+      // ignore
+    }
+    unsubEventsRef.current = null;
+    eventsAttachedRoomRef.current = null;
+
+    try {
+      unsubRoomRef.current?.();
+    } catch {
+      // ignore
+    }
+    unsubRoomRef.current = null;
+
+    try {
+      webrtcPeerRef.current?.close();
+    } catch {
+      // ignore
+    }
+    webrtcPeerRef.current = null;
+
+    activeFsRoomCodeRef.current = null;
+    isFsHostRef.current = false;
+    lobbySlotCodeRef.current = null;
+    fsMatchStartedRef.current = false;
+    fsTurnIdRef.current = 0;
+    fsPendingShotRef.current = null;
+    fsPendingDiveRef.current = null;
+    latestTurnAppliedRef.current = 0;
+    fsRecordedMatchKeyRef.current = null;
+    seenMsgIdsRef.current.clear();
+    seenEventIdsRef.current.clear();
+    resolvedTurnIdsRef.current.clear();
+  }, [clearFsHostTimers]);
+
+  // Clean up Firestore & WebRTC listeners on unmount
   useEffect(() => {
-    const rawGameBase = (
-      import.meta.env.VITE_GAME_SERVER_URL ||
-      import.meta.env.VITE_API_BASE_URL ||
-      ''
-    )
-      .trim()
-      .replace(/\/+$/, '');
-    const socketTarget = rawGameBase ? `${rawGameBase}/football` : '/football';
-    const socket = io(socketTarget, {
-      path: '/socket.io/',
-      transports: ['websocket', 'polling'],
-      autoConnect: true,
+    return () => {
+      cleanupFirestoreSession();
+    };
+  }, [cleanupFirestoreSession]);
+
+  const toCompactOnlineRoom = (room: OnlineMatchRoomState): OnlineMatchRoomState => ({
+    ...room,
+    players: room.players.map((p) => ({ ...p, penaltyHistory: [...p.penaltyHistory] })),
+    spot: { ...room.spot },
+    lastResolution: null,
+  });
+
+  const makeMatchMsgId = () =>
+    `m_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const sendFsMatchPayload = useCallback(
+    (roomCode: string, payload: Record<string, unknown>) => {
+      webrtcPeerRef.current?.sendData(payload);
+      void publishGameRoomEvent({
+        roomCode,
+        gameId: 'football',
+        senderName: profileRef.current.name,
+        kind: 'state',
+        payload,
+      }).catch((err) => {
+        const { code, message } = extractGameErrorDetails(err);
+        console.error(code, message);
+        setOnlineError(message);
+      });
+    },
+    []
+  );
+
+  const checkOnlineMatchWinnerAfterTurn = (room: OnlineMatchRoomState): string | null | undefined => {
+    const [p0, p1] = room.players;
+    if (!p0 || !p1) return undefined;
+
+    if (room.mode === 'penalty') {
+      const k0 = p0.penaltyHistory.length;
+      const k1 = p1.penaltyHistory.length;
+      const g0 = p0.goals;
+      const g1 = p1.goals;
+
+      if (!room.suddenDeath) {
+        const rem0 = Math.max(0, 5 - k0);
+        const rem1 = Math.max(0, 5 - k1);
+        if (g0 - g1 > rem1) return p0.playerId;
+        if (g1 - g0 > rem0) return p1.playerId;
+        if (k0 === 5 && k1 === 5) {
+          if (g0 > g1) return p0.playerId;
+          if (g1 > g0) return p1.playerId;
+          room.suddenDeath = true;
+        }
+        return undefined;
+      }
+      if (k0 === k1) {
+        if (g0 > g1) return p0.playerId;
+        if (g1 > g0) return p1.playerId;
+      }
+      return undefined;
+    }
+
+    const equalTurns = room.shooterIndex === 1;
+    if (!equalTurns) return undefined;
+    if (room.roundNumber >= room.maxRounds) {
+      if (p0.freeKickScore > p1.freeKickScore) return p0.playerId;
+      if (p1.freeKickScore > p0.freeKickScore) return p1.playerId;
+      room.suddenDeath = true;
+    }
+    return undefined;
+  };
+
+  const recordFinishedOnlineMatch = useCallback(
+    (finalRoom: OnlineMatchRoomState) => {
+      const myId = auth.currentUser?.uid || profileRef.current.playerId;
+      const matchKey = `${finalRoom.roomCode}:${finalRoom.winnerPlayerId || 'draw'}:${finalRoom.players.map((p) => p.goals + ':' + p.freeKickScore).join('|')}`;
+      if (fsRecordedMatchKeyRef.current === matchKey) return;
+      fsRecordedMatchKeyRef.current = matchKey;
+
+      const me = finalRoom.players.find((p) => p.playerId === myId);
+      if (!me) return;
+      const won = finalRoom.winnerPlayerId === myId;
+      void recordBotResultToServer(won, me.goals, 0, me.freeKickScore);
+    },
+    [recordBotResultToServer]
+  );
+
+  const handleFsIncomingMessageRef = useRef<(raw: Record<string, unknown>) => void>(() => {});
+
+  const startFsHostTurn = useCallback(
+    (roomBase: OnlineMatchRoomState) => {
+      clearFsHostTimers();
+      if (roomBase.status !== 'active') return;
+      const nextTurnId = fsTurnIdRef.current + 1;
+      fsTurnIdRef.current = nextTurnId;
+      fsPendingShotRef.current = null;
+      fsPendingDiveRef.current = null;
+
+      const nextRoom: OnlineMatchRoomState = {
+        ...roomBase,
+        shooterSubmitted: false,
+        keeperSubmitted: false,
+        turnDeadlineAt: Date.now() + TURN_DURATION_MS,
+      };
+
+      const msg: Record<string, unknown> = {
+        msgId: makeMatchMsgId(),
+        type: 'room_state',
+        turnId: nextTurnId,
+        roomState: toCompactOnlineRoom(nextRoom),
+      };
+      handleFsIncomingMessageRef.current(msg);
+      sendFsMatchPayload(nextRoom.roomCode, msg);
+
+      fsTurnTimerRef.current = window.setTimeout(() => {
+        if (!isFsHostRef.current || fsTurnIdRef.current !== nextTurnId) return;
+        const latest = onlineRoomRef.current;
+        if (!latest || latest.status !== 'active') return;
+        if (!fsPendingShotRef.current) {
+          fsPendingShotRef.current = { aimX: 0, aimY: 0.35, power: 0.55, curve: 0, dip: 0.15 };
+        }
+        if (!fsPendingDiveRef.current) {
+          fsPendingDiveRef.current = 'center';
+        }
+        resolveFsHostTurnRef.current(latest);
+      }, TURN_DURATION_MS);
+    },
+    [clearFsHostTimers, sendFsMatchPayload]
+  );
+
+  const resolveFsHostTurnRef = useRef<(room: OnlineMatchRoomState) => void>(() => {});
+  resolveFsHostTurnRef.current = (roomSnapshot: OnlineMatchRoomState) => {
+    if (!isFsHostRef.current || roomSnapshot.status !== 'active') return;
+    const currentTurnId = fsTurnIdRef.current;
+    if (resolvedTurnIdsRef.current.has(currentTurnId)) return;
+    clearFsHostTimers();
+
+    const shot = sanitizeShotInput(
+      fsPendingShotRef.current || { aimX: 0, aimY: 0.35, power: 0.55, curve: 0, dip: 0.15 }
+    );
+    const diveDir: KeeperDiveDirection = fsPendingDiveRef.current || 'center';
+    const keeperStartX =
+      roomSnapshot.mode === 'freekick'
+        ? Math.max(-0.85, Math.min(0.85, -Math.sign(roomSnapshot.spot.x || 1) * 0.65))
+        : 0;
+    const keeperPlan = getKeeperDivePlan(diveDir, keeperStartX, 0.04, 1.05);
+    const wallDeflectSeed = Number(Math.random().toFixed(4));
+
+    const simulation = simulateKick({
+      mode: roomSnapshot.mode,
+      spot: roomSnapshot.spot,
+      shotInput: shot,
+      keeperPlan,
+      wallDeflectSeed,
     });
-    socketRef.current = socket;
+
+    const nextPlayers = roomSnapshot.players.map((p) => ({
+      ...p,
+      penaltyHistory: [...p.penaltyHistory],
+    }));
+    const shooter = nextPlayers[roomSnapshot.shooterIndex];
+    if (shooter) {
+      if (roomSnapshot.mode === 'penalty') {
+        shooter.penaltyHistory.push(simulation.scored ? 'goal' : 'miss');
+      } else {
+        shooter.freeKickScore += simulation.pointsAwarded;
+      }
+      if (simulation.scored) shooter.goals += 1;
+    }
+
+    const updatedRoom: OnlineMatchRoomState = {
+      ...roomSnapshot,
+      players: nextPlayers,
+      turnDeadlineAt: null,
+      shooterSubmitted: true,
+      keeperSubmitted: true,
+      lastResolution: null,
+    };
+
+    const winnerId = checkOnlineMatchWinnerAfterTurn(updatedRoom);
+
+    const resolveMsg: Record<string, unknown> = {
+      msgId: makeMatchMsgId(),
+      type: 'kick_resolved',
+      turnId: currentTurnId,
+      mode: updatedRoom.mode,
+      spot: updatedRoom.spot,
+      shotInput: shot,
+      keeperPlan,
+      wallDeflectSeed,
+      roomState: toCompactOnlineRoom(updatedRoom),
+    };
+    handleFsIncomingMessageRef.current(resolveMsg);
+    sendFsMatchPayload(updatedRoom.roomCode, resolveMsg);
+
+    fsAdvanceTimerRef.current = window.setTimeout(() => {
+      if (!isFsHostRef.current || activeFsRoomCodeRef.current !== updatedRoom.roomCode) return;
+      if (winnerId) {
+        const finishedRoom: OnlineMatchRoomState = {
+          ...updatedRoom,
+          status: 'finished',
+          turnDeadlineAt: null,
+          winnerPlayerId: winnerId,
+          winReason: 'score',
+        };
+        const finishMsg: Record<string, unknown> = {
+          msgId: makeMatchMsgId(),
+          type: 'match_finished',
+          turnId: currentTurnId,
+          roomState: toCompactOnlineRoom(finishedRoom),
+        };
+        handleFsIncomingMessageRef.current(finishMsg);
+        sendFsMatchPayload(updatedRoom.roomCode, finishMsg);
+        return;
+      }
+
+      const prevShooter = updatedRoom.shooterIndex;
+      const nextShooter = updatedRoom.keeperIndex;
+      const nextKeeper = prevShooter;
+      const nextRound = nextShooter === 0 ? updatedRoom.roundNumber + 1 : updatedRoom.roundNumber;
+      const nextSpot =
+        updatedRoom.mode === 'penalty' ? getPenaltySpot() : createRandomFreeKickSpot();
+
+      startFsHostTurn({
+        ...updatedRoom,
+        shooterIndex: nextShooter,
+        keeperIndex: nextKeeper,
+        roundNumber: nextRound,
+        spot: nextSpot,
+      });
+    }, POST_KICK_PAUSE_MS);
+  };
+
+  handleFsIncomingMessageRef.current = (raw: Record<string, unknown>) => {
+    const msgId = typeof raw.msgId === 'string' ? raw.msgId : '';
+    if (msgId) {
+      if (seenMsgIdsRef.current.has(msgId)) return;
+      seenMsgIdsRef.current.add(msgId);
+    }
+
+    const type = typeof raw.type === 'string' ? raw.type : '';
+    if (type === 'room_state') {
+      const incomingState = raw.roomState as OnlineMatchRoomState | undefined;
+      if (!incomingState) return;
+      const turnId = typeof raw.turnId === 'number' ? raw.turnId : 0;
+      if (turnId > 0 && turnId < latestTurnAppliedRef.current) return;
+      if (turnId > 0) latestTurnAppliedRef.current = turnId;
+      fsTurnIdRef.current = Math.max(fsTurnIdRef.current, turnId);
+
+      setMatchmakingActive(false);
+      setOnlineError(null);
+      setOnlineRoom(incomingState);
+      if (incomingState.status === 'active') {
+        setPhase('playing');
+        setGameMode(incomingState.mode);
+        setPlayMode('online');
+        if (!incomingState.shooterSubmitted && !incomingState.keeperSubmitted) {
+          setBannerText(null);
+          sceneRef.current?.setRoundSetup(incomingState.mode, incomingState.spot);
+          stadiumAudio.playWhistle();
+        }
+      } else if (incomingState.status === 'finished') {
+        setPhase('result');
+        recordFinishedOnlineMatch(incomingState);
+      }
+      return;
+    }
+
+    if (type === 'submit_shot') {
+      if (!isFsHostRef.current) return;
+      const turnId = typeof raw.turnId === 'number' ? raw.turnId : 0;
+      const room = onlineRoomRef.current;
+      if (!room || room.status !== 'active' || turnId !== fsTurnIdRef.current) return;
+      if (room.shooterSubmitted) return;
+      const senderUid = typeof raw.senderUid === 'string' ? raw.senderUid : '';
+      const shooter = room.players[room.shooterIndex];
+      if (senderUid && shooter && shooter.playerId !== senderUid) return;
+
+      fsPendingShotRef.current = sanitizeShotInput((raw.shotInput as Partial<ShotInput>) || {});
+      const updated: OnlineMatchRoomState = { ...room, shooterSubmitted: true };
+      setOnlineRoom(updated);
+      if (updated.keeperSubmitted) {
+        resolveFsHostTurnRef.current(updated);
+      } else {
+        const lockMsg: Record<string, unknown> = {
+          msgId: makeMatchMsgId(),
+          type: 'room_state',
+          turnId: fsTurnIdRef.current,
+          roomState: toCompactOnlineRoom(updated),
+        };
+        sendFsMatchPayload(updated.roomCode, lockMsg);
+      }
+      return;
+    }
+
+    if (type === 'submit_dive') {
+      if (!isFsHostRef.current) return;
+      const turnId = typeof raw.turnId === 'number' ? raw.turnId : 0;
+      const room = onlineRoomRef.current;
+      if (!room || room.status !== 'active' || turnId !== fsTurnIdRef.current) return;
+      if (room.keeperSubmitted) return;
+      const senderUid = typeof raw.senderUid === 'string' ? raw.senderUid : '';
+      const keeper = room.players[room.keeperIndex];
+      if (senderUid && keeper && keeper.playerId !== senderUid) return;
+
+      const dive = (raw.dive as KeeperDiveDirection) || 'center';
+      fsPendingDiveRef.current = dive;
+      const updated: OnlineMatchRoomState = { ...room, keeperSubmitted: true };
+      setOnlineRoom(updated);
+      if (updated.shooterSubmitted) {
+        resolveFsHostTurnRef.current(updated);
+      } else {
+        const lockMsg: Record<string, unknown> = {
+          msgId: makeMatchMsgId(),
+          type: 'room_state',
+          turnId: fsTurnIdRef.current,
+          roomState: toCompactOnlineRoom(updated),
+        };
+        sendFsMatchPayload(updated.roomCode, lockMsg);
+      }
+      return;
+    }
+
+    if (type === 'kick_resolved') {
+      const turnId = typeof raw.turnId === 'number' ? raw.turnId : 0;
+      if (turnId > 0 && resolvedTurnIdsRef.current.has(turnId)) return;
+      if (turnId > 0) {
+        resolvedTurnIdsRef.current.add(turnId);
+        latestTurnAppliedRef.current = Math.max(latestTurnAppliedRef.current, turnId);
+      }
+
+      const incomingRoom = raw.roomState as OnlineMatchRoomState | undefined;
+      const mode = (raw.mode as FootballGameMode) || incomingRoom?.mode || 'penalty';
+      const spot = (raw.spot as FreeKickSpot) || incomingRoom?.spot || getPenaltySpot();
+      const shotInput = sanitizeShotInput((raw.shotInput as Partial<ShotInput>) || {});
+      const keeperPlan = raw.keeperPlan as KickSimulationResult['keeperPlan'];
+      const wallDeflectSeed =
+        typeof raw.wallDeflectSeed === 'number' ? raw.wallDeflectSeed : 0.5;
+
+      if (!keeperPlan) return;
+      const sim = simulateKick({ mode, spot, shotInput, keeperPlan, wallDeflectSeed });
+      if (incomingRoom) {
+        setOnlineRoom({
+          ...incomingRoom,
+          lastResolution: {
+            roundId: turnId,
+            shooterId: incomingRoom.players[incomingRoom.shooterIndex]?.playerId || '',
+            keeperId: incomingRoom.players[incomingRoom.keeperIndex]?.playerId || '',
+            simulation: sim,
+          },
+        });
+      }
+      playKickSequence(sim, () => {
+        const latest = onlineRoomRef.current;
+        if (latest && latest.status === 'active') {
+          sceneRef.current?.setRoundSetup(latest.mode, latest.spot);
+        }
+      });
+      return;
+    }
+
+    if (type === 'match_finished') {
+      const finalRoom = raw.roomState as OnlineMatchRoomState | undefined;
+      if (!finalRoom) return;
+      setOnlineRoom(finalRoom);
+      setOpponentReconnectLeft(null);
+      setPhase('result');
+      recordFinishedOnlineMatch(finalRoom);
+      return;
+    }
+
+    if (type === 'player_left') {
+      const leftUid = typeof raw.senderUid === 'string' ? raw.senderUid : '';
+      const latest = onlineRoomRef.current;
+      if (!latest || latest.status !== 'active') return;
+      const survivor = latest.players.find((p) => p.playerId !== leftUid);
+      const finishedRoom: OnlineMatchRoomState = {
+        ...latest,
+        status: 'finished',
+        turnDeadlineAt: null,
+        winnerPlayerId: survivor?.playerId || null,
+        winReason: 'opponent_forfeit',
+      };
+      setOnlineRoom(finishedRoom);
+      setPhase('result');
+      recordFinishedOnlineMatch(finishedRoom);
+    }
+  };
+
+  const attachFirestoreRoomSession = useCallback(
+    (initialRoomDoc: GameRoomDocument, isHost: boolean, modeForMatch: FootballGameMode) => {
+      const myUid = auth.currentUser?.uid;
+      if (!myUid) {
+        setOnlineError('Please log in to your Temple Cinema account to play Online 2-Player rooms.');
+        return;
+      }
+
+      cleanupFirestoreSession();
+      activeFsRoomCodeRef.current = initialRoomDoc.roomCode;
+      isFsHostRef.current = isHost;
+      fsActiveModeRef.current = modeForMatch;
+
+      const peer = new GameWebRtcPeer({
+        roomCode: initialRoomDoc.roomCode,
+        gameId: 'football',
+        myUid,
+        myName: profileRef.current.name,
+        isHost,
+        onMessage: (rawJson) => {
+          try {
+            const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+            handleFsIncomingMessageRef.current(parsed);
+          } catch {
+            // ignore malformed P2P frame
+          }
+        },
+        onError: (err) => {
+          console.error(err.code, err.message);
+        },
+      });
+      webrtcPeerRef.current = peer;
+
+      const ensureEventsListener = (roomDoc: GameRoomDocument) => {
+        // firestore.rules requires caller UID to be inside room.participantUids before listening to events
+        if (!roomDoc.participantUids.includes(myUid)) return;
+        if (unsubEventsRef.current && eventsAttachedRoomRef.current === roomDoc.roomCode) return;
+
+        eventsAttachedRoomRef.current = roomDoc.roomCode;
+        unsubEventsRef.current = subscribeGameRoomEvents(
+          roomDoc.roomCode,
+          (events: GameRoomEventRecord[]) => {
+            for (const ev of events) {
+              if (seenEventIdsRef.current.has(ev.eventId)) continue;
+              seenEventIdsRef.current.add(ev.eventId);
+
+              if (ev.kind === 'signal') {
+                void webrtcPeerRef.current?.handleSignalEvent(ev);
+              } else if (ev.kind === 'state') {
+                try {
+                  const parsed = JSON.parse(ev.payloadJson) as Record<string, unknown>;
+                  if (!parsed.senderUid) parsed.senderUid = ev.senderUid;
+                  handleFsIncomingMessageRef.current(parsed);
+                } catch {
+                  // ignore malformed state JSON
+                }
+              }
+            }
+          },
+          (err) => {
+            console.error(err.code, err.message);
+            setOnlineError(`Game sync error (${err.code}): ${err.message}`);
+          }
+        );
+      };
+
+      const onRoomSnapshot = (roomDoc: GameRoomDocument | null) => {
+        if (!roomDoc) {
+          const curOnline = onlineRoomRef.current;
+          if (curOnline?.status === 'active') {
+            const finishedRoom: OnlineMatchRoomState = {
+              ...curOnline,
+              status: 'finished',
+              turnDeadlineAt: null,
+              winnerPlayerId: myUid,
+              winReason: 'opponent_forfeit',
+            };
+            setOnlineRoom(finishedRoom);
+            setPhase('result');
+            recordFinishedOnlineMatch(finishedRoom);
+          } else if (curOnline?.status === 'waiting') {
+            setOnlineRoom(null);
+            setMatchmakingActive(false);
+            setOnlineError('Room was closed.');
+          }
+          cleanupFirestoreSession();
+          return;
+        }
+
+        ensureEventsListener(roomDoc);
+        void webrtcPeerRef.current?.handleRoomUpdate(roomDoc);
+
+        // If active match drops below 2 participants, grant forfeit victory
+        const curOnline = onlineRoomRef.current;
+        if (
+          fsMatchStartedRef.current &&
+          curOnline?.status === 'active' &&
+          roomDoc.participantUids.length < 2
+        ) {
+          const finishedRoom: OnlineMatchRoomState = {
+            ...curOnline,
+            status: 'finished',
+            turnDeadlineAt: null,
+            winnerPlayerId: myUid,
+            winReason: 'opponent_forfeit',
+          };
+          setOnlineRoom(finishedRoom);
+          setPhase('result');
+          recordFinishedOnlineMatch(finishedRoom);
+          return;
+        }
+
+        if (isHost && roomDoc.participantUids.length >= 2 && !fsMatchStartedRef.current) {
+          fsMatchStartedRef.current = true;
+          setMatchmakingActive(false);
+
+          const initialPlayers = roomDoc.participants.slice(0, 2).map((p, idx) => ({
+            playerId: p.userId,
+            name: p.username,
+            avatarId: p.avatarId || (idx === 0 ? 'crown-gold' : 'titan-keeper'),
+            goals: 0,
+            freeKickScore: 0,
+            penaltyHistory: [] as Array<'goal' | 'miss'>,
+            connected: true,
+            disconnectedAt: null,
+            reconnectDeadlineAt: null,
+          }));
+
+          const initialSpot =
+            modeForMatch === 'penalty' ? getPenaltySpot() : createRandomFreeKickSpot();
+
+          const initialMatchRoom: OnlineMatchRoomState = {
+            roomCode: roomDoc.roomCode,
+            mode: modeForMatch,
+            status: 'active',
+            players: initialPlayers,
+            roundNumber: 1,
+            maxRounds: 5,
+            suddenDeath: false,
+            shooterIndex: 0,
+            keeperIndex: 1,
+            spot: initialSpot,
+            turnDeadlineAt: Date.now() + TURN_DURATION_MS,
+            shooterSubmitted: false,
+            keeperSubmitted: false,
+            winnerPlayerId: null,
+            winReason: null,
+            lastResolution: null,
+          };
+
+          startFsHostTurn(initialMatchRoom);
+        }
+      };
+
+      unsubRoomRef.current = subscribeGameRoom(
+        initialRoomDoc.roomCode,
+        onRoomSnapshot,
+        (err) => {
+          console.error(err.code, err.message);
+          setOnlineError(`Room listener error (${err.code}): ${err.message}`);
+        }
+      );
+
+      // Prime listeners immediately using initialRoomDoc
+      onRoomSnapshot(initialRoomDoc);
+    },
+    [cleanupFirestoreSession, recordFinishedOnlineMatch, startFsHostTurn]
+  );
+
+  // Connect Socket.IO client ONLY when VITE_GAME_SERVER_URL is explicitly configured;
+  // otherwise run in serverless Firestore gameRooms + WebRTC signaling mode.
+  useEffect(() => {
+    const rawGameBase = getGameServerUrl();
+    if (!rawGameBase) {
+      setSocketConnected(false);
+      return;
+    }
+
+    let socket: Socket | null = null;
+    try {
+      socket = io(`${rawGameBase}/football`, {
+        path: '/socket.io/',
+        transports: ['websocket', 'polling'],
+        autoConnect: true,
+      });
+      socketRef.current = socket;
+    } catch (err) {
+      console.error('game/socket-init-failed', err);
+      setSocketConnected(false);
+      setOnlineError('Unable to connect to game server. Bot mode remains ready.');
+      return;
+    }
 
     socket.on('connect', () => {
       setSocketConnected(true);
-      socket.emit('player:register', {
-        playerId: profile.playerId,
-        name: profile.name,
-        avatarId: profile.avatarId,
+      socket?.emit('player:register', {
+        playerId: profileRef.current.playerId,
+        name: profileRef.current.name,
+        avatarId: profileRef.current.avatarId,
       });
     });
 
     socket.on('disconnect', () => {
+      setSocketConnected(false);
+    });
+
+    socket.on('connect_error', () => {
       setSocketConnected(false);
     });
 
@@ -569,7 +1337,7 @@ export function FootballArena({
         setGameMode(room.mode);
         setPlayMode('online');
         // Update spot only when no kick is currently animating
-        if (!room.lastResolution || room.shooterSubmitted === false && room.keeperSubmitted === false) {
+        if (!room.lastResolution || (room.shooterSubmitted === false && room.keeperSubmitted === false)) {
           sceneRef.current?.setRoundSetup(room.mode, room.spot);
         }
       } else if (room.status === 'finished') {
@@ -621,10 +1389,10 @@ export function FootballArena({
     );
 
     return () => {
-      socket.disconnect();
+      socket?.disconnect();
       socketRef.current = null;
     };
-  }, [profile.playerId, playKickSequence]);
+  }, [playKickSequence]);
 
   // Countdown tickers for 10s turn timer & 30s reconnect window
   useEffect(() => {
@@ -647,6 +1415,195 @@ export function FootballArena({
     }, 250);
     return () => window.clearInterval(id);
   }, []);
+
+  // Firestore Room Actions (used whenever VITE_GAME_SERVER_URL is empty)
+  const handleFirestoreCreateRoom = async (modeToCreate: FootballGameMode) => {
+    setOnlineError(null);
+    setOnlineActionBusy(true);
+    try {
+      const created = await createGameRoom({
+        gameId: 'football',
+        hostName: profile.name,
+        avatarId: profile.avatarId,
+        transport: 'online',
+      });
+      setPlayMode('online');
+      setOnlineRoom({
+        roomCode: created.roomCode,
+        mode: modeToCreate,
+        status: 'waiting',
+        players: [
+          {
+            playerId: created.hostUserId,
+            name: created.hostName,
+            avatarId: profile.avatarId,
+            goals: 0,
+            freeKickScore: 0,
+            penaltyHistory: [],
+            connected: true,
+            disconnectedAt: null,
+            reconnectDeadlineAt: null,
+          },
+        ],
+        roundNumber: 1,
+        maxRounds: 5,
+        suddenDeath: false,
+        shooterIndex: 0,
+        keeperIndex: 1,
+        spot: modeToCreate === 'penalty' ? getPenaltySpot() : createRandomFreeKickSpot(),
+        turnDeadlineAt: null,
+        shooterSubmitted: false,
+        keeperSubmitted: false,
+        winnerPlayerId: null,
+        winReason: null,
+        lastResolution: null,
+      });
+      attachFirestoreRoomSession(created, true, modeToCreate);
+    } catch (err) {
+      const { code, message } = extractGameErrorDetails(err);
+      console.error(code, message);
+      setOnlineError(message);
+    } finally {
+      setOnlineActionBusy(false);
+    }
+  };
+
+  const handleFirestoreQuickMatch = async (modeToPlay: FootballGameMode) => {
+    setOnlineError(null);
+    setOnlineActionBusy(true);
+    const slotCode = modeToPlay === 'penalty' ? 'FB_QM_PENALTY' : 'FB_QM_FREEKICK';
+    try {
+      const res = await findOrCreateQuickMatchRoom({
+        lobbySlotCode: slotCode,
+        gameId: 'football',
+        playerName: profile.name,
+        avatarId: profile.avatarId,
+      });
+      lobbySlotCodeRef.current = res.status === 'waiting' ? res.lobbySlotCode : null;
+      setPlayMode('online');
+      if (res.status === 'waiting') {
+        setMatchmakingActive(true);
+        setOnlineRoom({
+          roomCode: res.room.roomCode,
+          mode: modeToPlay,
+          status: 'waiting',
+          players: res.room.participants.map((p) => ({
+            playerId: p.userId,
+            name: p.username,
+            avatarId: p.avatarId || profile.avatarId,
+            goals: 0,
+            freeKickScore: 0,
+            penaltyHistory: [],
+            connected: true,
+            disconnectedAt: null,
+            reconnectDeadlineAt: null,
+          })),
+          roundNumber: 1,
+          maxRounds: 5,
+          suddenDeath: false,
+          shooterIndex: 0,
+          keeperIndex: 1,
+          spot: modeToPlay === 'penalty' ? getPenaltySpot() : createRandomFreeKickSpot(),
+          turnDeadlineAt: null,
+          shooterSubmitted: false,
+          keeperSubmitted: false,
+          winnerPlayerId: null,
+          winReason: null,
+          lastResolution: null,
+        });
+        attachFirestoreRoomSession(res.room, true, modeToPlay);
+      } else {
+        setMatchmakingActive(false);
+        setOnlineRoom({
+          roomCode: res.room.roomCode,
+          mode: modeToPlay,
+          status: 'waiting',
+          players: res.room.participants.map((p) => ({
+            playerId: p.userId,
+            name: p.username,
+            avatarId: p.avatarId || profile.avatarId,
+            goals: 0,
+            freeKickScore: 0,
+            penaltyHistory: [],
+            connected: true,
+            disconnectedAt: null,
+            reconnectDeadlineAt: null,
+          })),
+          roundNumber: 1,
+          maxRounds: 5,
+          suddenDeath: false,
+          shooterIndex: 0,
+          keeperIndex: 1,
+          spot: modeToPlay === 'penalty' ? getPenaltySpot() : createRandomFreeKickSpot(),
+          turnDeadlineAt: null,
+          shooterSubmitted: false,
+          keeperSubmitted: false,
+          winnerPlayerId: null,
+          winReason: null,
+          lastResolution: null,
+        });
+        attachFirestoreRoomSession(res.room, false, modeToPlay);
+      }
+    } catch (err) {
+      const { code, message } = extractGameErrorDetails(err);
+      console.error(code, message);
+      setMatchmakingActive(false);
+      setOnlineError(message);
+    } finally {
+      setOnlineActionBusy(false);
+    }
+  };
+
+  const handleFirestoreJoinRoom = async (codeRaw: string) => {
+    setOnlineError(null);
+    setOnlineActionBusy(true);
+    try {
+      const joined = await joinGameRoom({
+        roomCode: codeRaw,
+        expectedGameId: 'football',
+        playerName: profile.name,
+        avatarId: profile.avatarId,
+        transport: 'online',
+        maxPlayers: 2,
+      });
+      setPlayMode('online');
+      setOnlineRoom({
+        roomCode: joined.roomCode,
+        mode: gameMode,
+        status: 'waiting',
+        players: joined.participants.map((p) => ({
+          playerId: p.userId,
+          name: p.username,
+          avatarId: p.avatarId || profile.avatarId,
+          goals: 0,
+          freeKickScore: 0,
+          penaltyHistory: [],
+          connected: true,
+          disconnectedAt: null,
+          reconnectDeadlineAt: null,
+        })),
+        roundNumber: 1,
+        maxRounds: 5,
+        suddenDeath: false,
+        shooterIndex: 0,
+        keeperIndex: 1,
+        spot: gameMode === 'penalty' ? getPenaltySpot() : createRandomFreeKickSpot(),
+        turnDeadlineAt: null,
+        shooterSubmitted: false,
+        keeperSubmitted: false,
+        winnerPlayerId: null,
+        winReason: null,
+        lastResolution: null,
+      });
+      attachFirestoreRoomSession(joined, joined.hostUserId === auth.currentUser?.uid, gameMode);
+    } catch (err) {
+      const { code, message } = extractGameErrorDetails(err);
+      console.error(code, message);
+      setOnlineError(message);
+    } finally {
+      setOnlineActionBusy(false);
+    }
+  };
 
   // Start a Bot Match
   const startBotMatch = (modeToStart: FootballGameMode, diffToStart: BotDifficulty) => {
@@ -689,12 +1646,29 @@ export function FootballArena({
         const room = onlineRoomRef.current;
         if (!room || room.status !== 'active' || room.shooterSubmitted) return;
         const shooter = room.players[room.shooterIndex];
-        if (shooter?.playerId !== profile.playerId) return;
+        const myId = auth.currentUser?.uid || profile.playerId;
+        if (shooter?.playerId !== myId) return;
 
-        socketRef.current?.emit('match:submit_shot', {
-          roomCode: room.roomCode,
-          ...shotInput,
-        });
+        if (useFirestoreMode) {
+          const msg: Record<string, unknown> = {
+            msgId: makeMatchMsgId(),
+            type: 'submit_shot',
+            turnId: fsTurnIdRef.current,
+            senderUid: myId,
+            shotInput,
+          };
+          if (isFsHostRef.current) {
+            handleFsIncomingMessageRef.current(msg);
+          } else {
+            setOnlineRoom((prev) => (prev ? { ...prev, shooterSubmitted: true } : prev));
+            sendFsMatchPayload(room.roomCode, msg);
+          }
+        } else {
+          socketRef.current?.emit('match:submit_shot', {
+            roomCode: room.roomCode,
+            ...shotInput,
+          });
+        }
         setBannerText({
           title: 'SHOT LOCKED!',
           sub: room.keeperSubmitted ? 'Simulating strike...' : 'Waiting for keeper dive...',
@@ -714,7 +1688,16 @@ export function FootballArena({
       });
       playKickSequence(sim, () => advanceBotAfterKick(sim));
     },
-    [isAnimatingKick, phase, playMode, profile.playerId, playKickSequence, advanceBotAfterKick]
+    [
+      isAnimatingKick,
+      phase,
+      playMode,
+      profile.playerId,
+      useFirestoreMode,
+      sendFsMatchPayload,
+      playKickSequence,
+      advanceBotAfterKick,
+    ]
   );
 
   const executeKeeperDive = useCallback(
@@ -726,12 +1709,29 @@ export function FootballArena({
         const room = onlineRoomRef.current;
         if (!room || room.status !== 'active' || room.keeperSubmitted) return;
         const keeper = room.players[room.keeperIndex];
-        if (keeper?.playerId !== profile.playerId) return;
+        const myId = auth.currentUser?.uid || profile.playerId;
+        if (keeper?.playerId !== myId) return;
 
-        socketRef.current?.emit('match:submit_dive', {
-          roomCode: room.roomCode,
-          dive: diveDir,
-        });
+        if (useFirestoreMode) {
+          const msg: Record<string, unknown> = {
+            msgId: makeMatchMsgId(),
+            type: 'submit_dive',
+            turnId: fsTurnIdRef.current,
+            senderUid: myId,
+            dive: diveDir,
+          };
+          if (isFsHostRef.current) {
+            handleFsIncomingMessageRef.current(msg);
+          } else {
+            setOnlineRoom((prev) => (prev ? { ...prev, keeperSubmitted: true } : prev));
+            sendFsMatchPayload(room.roomCode, msg);
+          }
+        } else {
+          socketRef.current?.emit('match:submit_dive', {
+            roomCode: room.roomCode,
+            dive: diveDir,
+          });
+        }
         setBannerText({
           title: 'DIVE READY!',
           sub: room.shooterSubmitted ? 'Here comes the kick...' : 'Waiting for striker to shoot...',
@@ -752,7 +1752,16 @@ export function FootballArena({
       });
       playKickSequence(sim, () => advanceBotAfterKick(sim));
     },
-    [isAnimatingKick, phase, playMode, profile.playerId, playKickSequence, advanceBotAfterKick]
+    [
+      isAnimatingKick,
+      phase,
+      playMode,
+      profile.playerId,
+      useFirestoreMode,
+      sendFsMatchPayload,
+      playKickSequence,
+      advanceBotAfterKick,
+    ]
   );
 
   // Determine active user turn role
@@ -762,8 +1771,9 @@ export function FootballArena({
     }
     const room = onlineRoom;
     if (!room || room.status !== 'active') return 'waiting';
-    if (room.players[room.shooterIndex]?.playerId === profile.playerId) return 'shooter';
-    if (room.players[room.keeperIndex]?.playerId === profile.playerId) return 'keeper';
+    const myId = signedInUid || profile.playerId;
+    if (room.players[room.shooterIndex]?.playerId === myId) return 'shooter';
+    if (room.players[room.keeperIndex]?.playerId === myId) return 'keeper';
     return 'waiting';
   })();
 
@@ -890,8 +1900,31 @@ export function FootballArena({
 
   const handleLeaveToLobby = () => {
     if (playMode === 'online' && onlineRoom) {
-      socketRef.current?.emit('room:leave');
+      if (useFirestoreMode) {
+        const roomCodeToLeave = activeFsRoomCodeRef.current || onlineRoom.roomCode;
+        const slotCodeToLeave = lobbySlotCodeRef.current;
+        if (onlineRoom.status === 'active') {
+          sendFsMatchPayload(roomCodeToLeave, {
+            msgId: makeMatchMsgId(),
+            type: 'player_left',
+            senderUid: auth.currentUser?.uid || profile.playerId,
+          });
+        }
+        cleanupFirestoreSession();
+        void leaveOrDeleteGameRoom(roomCodeToLeave);
+        if (slotCodeToLeave) {
+          void leaveOrDeleteGameRoom(slotCodeToLeave);
+        }
+      } else {
+        socketRef.current?.emit('room:leave');
+      }
       setOnlineRoom(null);
+    } else if (useFirestoreMode && (activeFsRoomCodeRef.current || lobbySlotCodeRef.current)) {
+      const code = activeFsRoomCodeRef.current;
+      const slot = lobbySlotCodeRef.current;
+      cleanupFirestoreSession();
+      if (code) void leaveOrDeleteGameRoom(code);
+      if (slot) void leaveOrDeleteGameRoom(slot);
     }
     setMatchmakingActive(false);
     setBotMatch(null);
@@ -1219,13 +2252,18 @@ export function FootballArena({
                   })}
                 </div>
 
-                <div className="flex items-center gap-2 text-xs text-[#A1A1AA]">
-                  <Wifi
-                    className={`h-3.5 w-3.5 ${socketConnected ? 'text-emerald-400' : 'text-zinc-500'}`}
-                    aria-hidden="true"
-                  />
-                  <span>{socketConnected ? 'Multiplayer Live' : 'Offline Bot Ready'}</span>
-                </div>
+                {(() => {
+                  const isOnlineLive = useFirestoreMode ? Boolean(signedInUid) : socketConnected;
+                  return (
+                    <div className="flex items-center gap-2 text-xs text-[#A1A1AA]">
+                      <Wifi
+                        className={`h-3.5 w-3.5 ${isOnlineLive ? 'text-emerald-400' : 'text-zinc-500'}`}
+                        aria-hidden="true"
+                      />
+                      <span>{isOnlineLive ? 'Multiplayer Live' : 'Offline Bot Ready'}</span>
+                    </div>
+                  );
+                })()}
               </div>
 
               {lobbyTab === 'play' && (
@@ -1367,8 +2405,12 @@ export function FootballArena({
                           <button
                             type="button"
                             onClick={() => {
-                              socketRef.current?.emit('matchmaking:cancel');
-                              setMatchmakingActive(false);
+                              if (useFirestoreMode) {
+                                handleLeaveToLobby();
+                              } else {
+                                socketRef.current?.emit('matchmaking:cancel');
+                                setMatchmakingActive(false);
+                              }
                             }}
                             className="min-h-[38px] rounded-lg border border-[#27272A] px-4 text-xs font-semibold text-[#FAFAFA] hover:border-rose-500 cursor-pointer"
                           >
@@ -1380,10 +2422,14 @@ export function FootballArena({
                           <div className="grid grid-cols-2 gap-2">
                             <button
                               type="button"
-                              disabled={!socketConnected}
+                              disabled={useFirestoreMode ? onlineActionBusy : !socketConnected}
                               onClick={() => {
                                 setOnlineError(null);
-                                socketRef.current?.emit('room:create', { mode: gameMode });
+                                if (useFirestoreMode) {
+                                  void handleFirestoreCreateRoom(gameMode);
+                                } else {
+                                  socketRef.current?.emit('room:create', { mode: gameMode });
+                                }
                               }}
                               className="min-h-[42px] rounded-lg border border-[#E5A93B]/60 bg-[#E5A93B]/15 px-3 py-2 text-xs font-bold text-[#E5A93B] hover:bg-[#E5A93B] hover:text-[#09090B] disabled:opacity-45 transition-colors cursor-pointer"
                             >
@@ -1392,10 +2438,14 @@ export function FootballArena({
 
                             <button
                               type="button"
-                              disabled={!socketConnected}
+                              disabled={useFirestoreMode ? onlineActionBusy : !socketConnected}
                               onClick={() => {
                                 setOnlineError(null);
-                                socketRef.current?.emit('matchmaking:join', { mode: gameMode });
+                                if (useFirestoreMode) {
+                                  void handleFirestoreQuickMatch(gameMode);
+                                } else {
+                                  socketRef.current?.emit('matchmaking:join', { mode: gameMode });
+                                }
                               }}
                               className="min-h-[42px] rounded-lg bg-[#E5A93B] px-3 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-45 transition-colors cursor-pointer"
                             >
@@ -1407,13 +2457,17 @@ export function FootballArena({
                             onSubmit={(e) => {
                               e.preventDefault();
                               setOnlineError(null);
-                              socketRef.current?.emit('room:join', { code: joinCodeInput });
+                              if (useFirestoreMode) {
+                                void handleFirestoreJoinRoom(joinCodeInput);
+                              } else {
+                                socketRef.current?.emit('room:join', { code: joinCodeInput });
+                              }
                             }}
                             className="flex items-center gap-2"
                           >
                             <input
                               type="text"
-                              maxLength={4}
+                              maxLength={24}
                               value={joinCodeInput}
                               onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
                               placeholder="4-letter code"
@@ -1422,7 +2476,11 @@ export function FootballArena({
                             />
                             <button
                               type="submit"
-                              disabled={!socketConnected || joinCodeInput.trim().length !== 4}
+                              disabled={
+                                useFirestoreMode
+                                  ? onlineActionBusy || normalizeGameRoomCode(joinCodeInput).length < 4
+                                  : !socketConnected || joinCodeInput.trim().length !== 4
+                              }
                               className="min-h-[42px] rounded-lg border border-[#27272A] bg-[#18181B] px-4 py-2 text-xs font-bold text-[#FAFAFA] hover:border-[#E5A93B] disabled:opacity-45 cursor-pointer shrink-0"
                             >
                               Join

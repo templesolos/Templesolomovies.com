@@ -237,6 +237,14 @@ export function getApiBaseUrl(): string {
   return '';
 }
 
+export function getGameServerUrl(): string {
+  return String(
+    (import.meta.env as Record<string, string | undefined> | undefined)?.VITE_GAME_SERVER_URL || ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+}
+
 export function resolveApiUrl(apiPath: string): string {
   if (/^https?:\/\//i.test(apiPath)) return apiPath;
   const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;

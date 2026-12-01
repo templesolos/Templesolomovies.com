@@ -227,6 +227,9 @@ export function MessagesSettingsModal({
               );
             })}
           </div>
+          <p className="text-[11px] text-[#71717A]">
+            For calls to ring, allow notifications and keep sounds on for Temple Cinema.
+          </p>
         </div>
 
         {/* Blocked Accounts */}

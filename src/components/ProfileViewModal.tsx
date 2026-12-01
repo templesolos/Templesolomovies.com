@@ -33,9 +33,9 @@ import {
   checkUsernameAvailability,
   fetchMemberProfile,
   fetchSavedReels,
-  fetchUserReels,
   isFollowingUser,
   savedReelToReelPost,
+  subscribeUserReels,
   toggleFollowUser,
   toggleSaveReel,
   unblockUser,
@@ -71,6 +71,8 @@ export function ProfileViewModal({
   const { user, profile: myProfile, authReady, updateUserProfile } = useAuth();
   const [member, setMember] = useState<MemberProfile | null>(null);
   const [reels, setReels] = useState<ReelPost[]>([]);
+  const [reelsError, setReelsError] = useState<string | null>(null);
+  const [reelsRetryTick, setReelsRetryTick] = useState(0);
   const [savedReels, setSavedReels] = useState<SavedReelItem[]>([]);
   const [activeTab, setActiveTab] = useState<'reels' | 'saved'>('reels');
   const [removingSavedId, setRemovingSavedId] = useState<string | null>(null);
@@ -111,7 +113,6 @@ export function ProfileViewModal({
 
     void Promise.all([
       fetchMemberProfile(targetUid).catch(() => null),
-      fetchUserReels(targetUid).catch(() => [] as ReelPost[]),
       isOwnProfile
         ? fetchSavedReels(targetUid).catch(() => [] as SavedReelItem[])
         : Promise.resolve([] as SavedReelItem[]),
@@ -139,7 +140,7 @@ export function ProfileViewModal({
             })
             .catch(() => null)
         : Promise.resolve(null),
-    ]).then(([loadedProfile, loadedReels, loadedSavedReels, isFoll, loadedFriendship]) => {
+    ]).then(([loadedProfile, loadedSavedReels, isFoll, loadedFriendship]) => {
       if (!active) return;
       setFriendshipDoc(loadedFriendship);
       if (loadedProfile) {
@@ -175,7 +176,6 @@ export function ProfileViewModal({
       } else {
         setMember(null);
       }
-      setReels(loadedReels);
       setSavedReels(loadedSavedReels);
       setFollowing(Boolean(isFoll));
       setLoading(false);
@@ -185,6 +185,29 @@ export function ProfileViewModal({
       active = false;
     };
   }, [targetUid, user, authReady, isOwnProfile, myProfile]);
+
+  useEffect(() => {
+    if (!targetUid) {
+      setReels([]);
+      setReelsError(null);
+      return;
+    }
+    if (!authReady) return;
+    setReels([]);
+    setReelsError(null);
+    const unsub = subscribeUserReels(
+      targetUid,
+      (userReels) => {
+        setReels(userReels);
+        setReelsError(null);
+      },
+      (err) => {
+        console.error(err.code, err.message);
+        setReelsError(err.code !== 'unknown' ? `[${err.code}] ${err.message}` : err.message);
+      }
+    );
+    return () => unsub();
+  }, [targetUid, authReady, reelsRetryTick]);
 
   const usernameChangeStatus = getUsernameChangeStatus(
     member?.usernameChangedAtMs ?? myProfile?.usernameChangedAtMs,
@@ -940,6 +963,17 @@ export function ProfileViewModal({
                 ) : isBlocked ? (
                   <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-6 text-center text-xs text-[#71717A]">
                     You blocked this account. Unblock to view their reels.
+                  </div>
+                ) : reelsError ? (
+                  <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-center space-y-2.5">
+                    <p className="text-xs text-red-300 break-words">{reelsError}</p>
+                    <button
+                      type="button"
+                      onClick={() => setReelsRetryTick((t) => t + 1)}
+                      className="rounded-lg border border-red-400/40 bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500/30 cursor-pointer"
+                    >
+                      Retry
+                    </button>
                   </div>
                 ) : reels.length === 0 ? (
                   <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-6 text-center text-xs text-[#71717A]">

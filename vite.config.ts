@@ -84,7 +84,7 @@ export default defineConfig(() => {
                 !url.searchParams.has('__aistudio_auth_token') &&
                 !url.searchParams.has('__storage_access_granted') &&
                 !url.searchParams.has('__auto_close') &&
-                !/^\/(?:api|auth|storage|ws|socket\.io|downloads|__)/.test(url.pathname),
+                !/^\/(?:api|auth|storage|ws|socket\.io|downloads|__|firebase-messaging-sw\.js)/.test(url.pathname),
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'temple-cinema-pages-v17',
@@ -107,7 +107,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /\/api\/ai\//i,
+              urlPattern: /\/api\/(?:ai\/|gemini)/i,
               method: 'POST',
               handler: 'NetworkOnly',
             },
@@ -232,9 +232,6 @@ export default defineConfig(() => {
             }
             if (id.includes('node_modules/lucide-react')) {
               return 'vendor-lucide';
-            }
-            if (id.includes('node_modules/@google/genai')) {
-              return 'vendor-genai';
             }
             if (
               id.includes('node_modules/react/') ||

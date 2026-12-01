@@ -1605,7 +1605,13 @@ export default function App() {
 
     const connect = () => {
       if (unmounted) return;
-      const socket = new WebSocket(resolveWsUrl('/ws'));
+      let socket: WebSocket;
+      try {
+        socket = new WebSocket(resolveWsUrl('/ws'));
+      } catch {
+        setIsConnected(false);
+        return;
+      }
       wsRef.current = socket;
 
       socket.onopen = () => {

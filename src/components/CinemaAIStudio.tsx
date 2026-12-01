@@ -24,7 +24,6 @@ import { useMusicPlayer } from '../contexts/MusicPlayerContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { resolveApiUrl, resolveWsUrl } from '../services/cloudinary';
 import { downsampleFloat32, float32ToPcmBase64, pcmBase64ToFloat32 } from '../utils/liveAudio';
-import { streamGeminiChat } from '../utils/geminiSse';
 
 type StudioTab = 'chat' | 'voice' | 'transcribe';
 
@@ -160,10 +159,7 @@ export function CinemaAIStudio() {
       }
 
       const userMsgId = retryFailedUserId || `u-${Date.now()}`;
-      const apiHistory = chatHistoryRef.current
-        .filter((m) => m.id !== 'welcome' && !m.failed)
-        .slice(-12)
-        .map((m) => ({ role: m.role, text: m.text }));
+      const prompt = trimmed;
 
       if (retryFailedUserId) {
         setChatHistory((prev) =>
@@ -177,75 +173,68 @@ export function CinemaAIStudio() {
         setChatInput('');
       }
 
-      setChatStatus('connecting');
+      setChatStatus('thinking');
       setChatError(null);
       pendingChatRetryRef.current = null;
 
       const controller = new AbortController();
       chatAbortRef.current = controller;
       const modelMsgId = `m-${Date.now()}`;
-      let createdModel = false;
 
       try {
-        const result = await streamGeminiChat({
-          message: trimmed,
-          history: apiHistory,
-          mode: 'concierge',
+        const res = await fetch('/api/gemini', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt }),
           signal: controller.signal,
-          onConnecting: () => setChatStatus('connecting'),
-          onChunk: (fullText) => {
-            setChatStatus('thinking');
-            if (!createdModel) {
-              createdModel = true;
-              setChatHistory((prev) => [
-                ...prev,
-                { id: modelMsgId, role: 'model', text: fullText },
-              ]);
-            } else {
-              setChatHistory((prev) =>
-                prev.map((m) => (m.id === modelMsgId ? { ...m, text: fullText } : m))
-              );
-            }
-          },
         });
 
-        if (!createdModel) {
-          setChatHistory((prev) => [
-            ...prev,
-            {
-              id: modelMsgId,
-              role: 'model',
-              text: result.reply,
-              sources: result.sources,
-            },
-          ]);
-        } else {
-          setChatHistory((prev) =>
-            prev.map((m) =>
-              m.id === modelMsgId
-                ? { ...m, text: result.reply, sources: result.sources }
-                : m
-            )
-          );
+        const rawText = await res.text();
+        let data: { text?: string; reply?: string; error?: string; sources?: ChatSource[] } = {};
+        try {
+          data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+        } catch {
+          data = {};
         }
+
+        if (!res.ok) {
+          const isHtmlFallback =
+            rawText.toLowerCase().includes('<!doctype html') || rawText.includes('<div id="root">');
+          const serverError =
+            data?.error ||
+            (!isHtmlFallback && rawText.trim() ? rawText.trim() : '') ||
+            `Gemini AI request failed (${res.status}).`;
+          throw new Error(serverError);
+        }
+
+        const replyText = (data?.text ?? data?.reply ?? '').trim();
+        if (!replyText) {
+          throw new Error(data?.error || 'Gemini AI returned an empty response.');
+        }
+
+        setChatHistory((prev) => [
+          ...prev,
+          {
+            id: modelMsgId,
+            role: 'model',
+            text: replyText,
+            sources: Array.isArray(data.sources) ? data.sources : undefined,
+          },
+        ]);
         setChatStatus('idle');
       } catch (err) {
-        if (controller.signal.aborted && !err) {
+        if (controller.signal.aborted && err instanceof DOMException && err.name === 'AbortError') {
           return;
         }
+        console.error('Gemini AI studio chat error:', err);
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
           setIsOnline(false);
           pendingChatRetryRef.current = { prompt: trimmed, failedUserId: userMsgId };
         }
         setChatStatus('error');
-        setChatHistory((prev) => {
-          const withoutPartial = createdModel
-            ? prev.filter((m) => m.id !== modelMsgId)
-            : prev;
-          return withoutPartial.map((m) =>
-            m.id === userMsgId ? { ...m, failed: true } : m
-          );
-        });
+        setChatHistory((prev) =>
+          prev.map((m) => (m.id === userMsgId ? { ...m, failed: true } : m))
+        );
         setChatError(err instanceof Error ? err.message : 'Unable to reach AI chat service.');
       } finally {
         if (chatAbortRef.current === controller) {
@@ -466,7 +455,7 @@ export function CinemaAIStudio() {
       liveReadyTimeoutRef.current = window.setTimeout(() => {
         if (!isLiveReadyRef.current && liveWsRef.current === ws) {
           hadVoiceErrorRef.current = true;
-          setVoiceError('Live voice connection timed out. Check your network or GEMINI_API_KEY configuration.');
+          setVoiceError('Live voice connection timed out. Check your network or server AI configuration.');
           setVoiceStatus('error');
           stopVoiceSession(true);
         }

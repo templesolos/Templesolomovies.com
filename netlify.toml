@@ -1,6 +1,25 @@
 [build]
   command = "npm run build"
   publish = "dist"
+  functions = "netlify/functions"
+
+[[redirects]]
+  from = "/api/gemini"
+  to = "/.netlify/functions/gemini"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/decline-call"
+  to = "/.netlify/functions/decline-call"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/notify-call"
+  to = "/.netlify/functions/notify-call-background"
+  status = 200
+  force = true
 
 [[redirects]]
   from = "/*"
@@ -19,6 +38,12 @@
 
 [[headers]]
   for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Service-Worker-Allowed = "/"
+
+[[headers]]
+  for = "/firebase-messaging-sw.js"
   [headers.values]
     Cache-Control = "no-cache, no-store, must-revalidate"
     Service-Worker-Allowed = "/"

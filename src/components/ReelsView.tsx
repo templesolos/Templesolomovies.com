@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   ArrowLeft,
   BadgeCheck,
@@ -41,12 +40,11 @@ import {
   fetchFollowingUids,
   fetchLikedReelIds,
   fetchReelById,
-  fetchReelsPage,
   fetchSavedReelIds,
   incrementReelShareCount,
   incrementReelViewCount,
-  REELS_PAGE_SIZE,
   subscribeReelComments,
+  subscribeReelsFeed,
   toggleFollowUser,
   toggleReelLike,
   toggleSaveReel,
@@ -115,10 +113,9 @@ export function ReelsView({
   const { user, profile, isAdmin, authReady } = useAuth();
   const { isLowDataActive } = useLowDataMode();
   const [reels, setReels] = useState<ReelPost[]>([]);
-  const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
-  const [hasMore, setHasMore] = useState(true);
   const [loadingInitial, setLoadingInitial] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [feedError, setFeedError] = useState<string | null>(null);
+  const [feedRetryTick, setFeedRetryTick] = useState(0);
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [muted, setMuted] = useState(true);
@@ -265,45 +262,62 @@ export function ReelsView({
   const initialFocusReelIdRef = useRef<string | null>(focusReelId);
   const initialLoadDoneRef = useRef(false);
 
-  // Load initial Firestore reels on mount
+  // Subscribe to real-time Firestore reels feed (limit 20, ordered by createdAt desc)
   useEffect(() => {
     let active = true;
     const requestedId = initialFocusReelIdRef.current;
     setLoadingInitial(true);
-    void fetchReelsPage({ pageSize: REELS_PAGE_SIZE })
-      .then(async (page) => {
+    setFeedError(null);
+
+    const unsubscribe = subscribeReelsFeed(
+      (snapshotReels) => {
         if (!active) return;
-        let combined = page.reels;
+        setFeedError(null);
+        setLoadingInitial(false);
+        initialLoadDoneRef.current = true;
+
         if (
           requestedId &&
           !requestedId.startsWith('promo_') &&
-          !combined.some((r) => r.reelId === requestedId)
+          !snapshotReels.some((r) => r.reelId === requestedId)
         ) {
-          const focused = await fetchReelById(requestedId).catch(() => null);
-          if (focused && active) {
-            combined = [focused, ...combined];
-          }
+          void fetchReelById(requestedId)
+            .then((focused) => {
+              if (!active) return;
+              if (focused) {
+                setReels([focused, ...snapshotReels]);
+              } else {
+                setReels(snapshotReels);
+              }
+            })
+            .catch((err) => {
+              const code = (err as { code?: string })?.code || 'unknown';
+              const message = err instanceof Error ? err.message : String(err);
+              console.error(code, message);
+              if (active) {
+                setReels(snapshotReels);
+                setFeedError(code !== 'unknown' ? `[${code}] ${message}` : message);
+              }
+            });
+          return;
         }
-        setReels(combined);
-        setLastDoc(page.lastDoc);
-        setHasMore(page.hasMore);
-        if (!requestedId) {
-          setActiveIndex(0);
-        }
+
+        setReels(snapshotReels);
+      },
+      (err) => {
+        if (!active) return;
+        console.error(err.code, err.message);
+        setFeedError(err.code !== 'unknown' ? `[${err.code}] ${err.message}` : err.message);
+        setLoadingInitial(false);
         initialLoadDoneRef.current = true;
-      })
-      .catch(() => {
-        if (active) setReels([]);
-        initialLoadDoneRef.current = true;
-      })
-      .finally(() => {
-        if (active) setLoadingInitial(false);
-      });
+      }
+    );
 
     return () => {
       active = false;
+      unsubscribe();
     };
-  }, []);
+  }, [feedRetryTick]);
 
   // Snap to focused reel when focusReelId changes after mount
   const scrollToReelIndex = useCallback((idx: number, smooth = true) => {
@@ -355,8 +369,14 @@ export function ReelsView({
         }
         onClearFocusReel?.();
       })
-      .catch(() => {
-        if (active) onClearFocusReel?.();
+      .catch((err) => {
+        const code = (err as { code?: string })?.code || 'unknown';
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(code, message);
+        if (active) {
+          setFeedError(code !== 'unknown' ? `[${code}] ${message}` : message);
+          onClearFocusReel?.();
+        }
       });
 
     return () => {
@@ -404,24 +424,7 @@ export function ReelsView({
     };
   }, [authReady, user]);
 
-  const loadNextPage = useCallback(async () => {
-    if (!hasMore || loadingMore || loadingInitial || !lastDoc) return;
-    setLoadingMore(true);
-    try {
-      const page = await fetchReelsPage({ pageSize: REELS_PAGE_SIZE, cursor: lastDoc });
-      setReels((prev) => {
-        const existingIds = new Set(prev.map((r) => r.reelId));
-        const fresh = page.reels.filter((r) => !existingIds.has(r.reelId));
-        return [...prev, ...fresh];
-      });
-      setLastDoc(page.lastDoc);
-      setHasMore(page.hasMore);
-    } catch {
-      // Ignore transient pagination error
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [hasMore, loadingMore, loadingInitial, lastDoc]);
+
 
   // IntersectionObserver: autoplay the visible reel & pause all others
   useEffect(() => {
@@ -492,22 +495,14 @@ export function ReelsView({
         }
       }
     });
-
-    if (activeReelId && safeActiveIndex >= visibleReels.length - 3 && hasMore) {
-      void loadNextPage();
-    }
   }, [
     activeReelId,
-    safeActiveIndex,
     muted,
     pausedReelIds,
     commentReel,
     uploadOpen,
     shareReel,
     reportTarget,
-    visibleReels.length,
-    hasMore,
-    loadNextPage,
   ]);
 
   // Pause active reel video whenever voice notes or audio/video calls take audio focus
@@ -1211,6 +1206,23 @@ export function ReelsView({
         </div>
       </header>
 
+      {feedError && (
+        <div
+          role="alert"
+          className="mx-3 sm:mx-5 mt-2 flex items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200 shrink-0"
+        >
+          <span className="break-words">{feedError}</span>
+          <button
+            type="button"
+            onClick={() => setFeedRetryTick((n) => n + 1)}
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-red-400/40 bg-red-500/20 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-red-500/30 cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
+
       {/* Main Scroll-Snap Vertical Feed (62dvh cards with 15-20% peek below) */}
       {loadingInitial && visibleReels.length === 0 ? (
         <div className="flex-1 flex flex-col items-center justify-center gap-3 text-xs text-zinc-400">
@@ -1225,7 +1237,7 @@ export function ReelsView({
           <div className="space-y-1">
             <h2 className="font-display text-lg font-bold text-white">No Reels Yet</h2>
             <p className="text-xs text-zinc-400 max-w-xs">
-              Share your first 30-second cinema clip, reaction, or trailer edit (MP4, MOV, or WEBM, max 20 MB).
+              Share your first 30.5-second cinema clip, reaction, or trailer edit (MP4, MOV, or WEBM, max 25 MB).
             </p>
           </div>
           <button
@@ -1800,13 +1812,6 @@ export function ReelsView({
               </article>
             );
           })}
-
-          {loadingMore && (
-            <div className="pointer-events-none fixed bottom-20 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-2 rounded-full border border-zinc-800 bg-black/80 px-3 py-1.5 text-[11px] text-white backdrop-blur-sm">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#E5A93B]" />
-              <span>Loading more reels...</span>
-            </div>
-          )}
         </div>
       )}
 
@@ -2172,8 +2177,11 @@ export function ReelsView({
         isOpen={uploadOpen}
         movies={movies}
         onClose={() => setUploadOpen(false)}
-        onUploaded={(newReel) => {
-          setReels((prev) => [newReel, ...prev]);
+        onUploaded={(savedReel) => {
+          setReels((prev) => {
+            const exists = prev.some((r) => r.reelId === savedReel.reelId);
+            return exists ? prev : [savedReel, ...prev];
+          });
           setActiveIndex(0);
           window.setTimeout(() => scrollToReelIndex(0, false), 50);
         }}

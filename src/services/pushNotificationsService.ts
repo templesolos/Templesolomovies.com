@@ -8,12 +8,23 @@ import {
   setDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { getMessaging, getToken, isSupported, onMessage } from 'firebase/messaging';
+import { app, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { resolveApiUrl } from './cloudinary';
 import type { NotificationType, SubmissionRecord } from '../types/cinema';
 
 const PUSH_TOKENS_COLLECTION = 'pushTokens';
 let cachedVapidPublicKey: string | null = null;
+
+export function getFirebaseErrorCode(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const rec = err as { code?: unknown; status?: unknown };
+    if (typeof rec.code === 'string' && rec.code.trim()) return rec.code.trim();
+    if (typeof rec.code === 'number') return String(rec.code);
+    if (typeof rec.status === 'number') return `http-${rec.status}`;
+  }
+  return 'unknown-error';
+}
 
 function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 9);
@@ -41,6 +52,60 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return outputArray;
 }
 
+function resolveApiBaseOrigin(): string {
+  const resolved = resolveApiUrl('/api/decline-call');
+  return resolved.replace(/\/api\/decline-call$/, '');
+}
+
+export async function syncAuthTokenToServiceWorkers(params: {
+  uid: string | null;
+  idToken: string | null;
+}): Promise<void> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const payload = params.idToken
+      ? {
+          type: 'TEMPLE_SET_AUTH_TOKEN',
+          uid: params.uid || '',
+          idToken: params.idToken,
+          apiBaseUrl: resolveApiBaseOrigin(),
+        }
+      : { type: 'TEMPLE_CLEAR_AUTH_TOKEN' };
+
+    if (navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage(payload);
+    }
+    const regs = await navigator.serviceWorker.getRegistrations();
+    for (const reg of regs) {
+      reg.active?.postMessage(payload);
+      reg.waiting?.postMessage(payload);
+    }
+  } catch (err) {
+    console.warn('[Push] Failed syncing auth token to SW:', getFirebaseErrorCode(err), err);
+  }
+}
+
+export async function closeIncomingCallNotificationInSw(callId: string): Promise<void> {
+  if (!callId || typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  const tag = `incoming-call-${callId}`;
+  try {
+    const payload = { type: 'TEMPLE_CLOSE_CALL_NOTIFICATION', callId };
+    if (navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage(payload);
+    }
+    const regs = await navigator.serviceWorker.getRegistrations();
+    for (const reg of regs) {
+      reg.active?.postMessage(payload);
+      if (typeof reg.getNotifications === 'function') {
+        const list = await reg.getNotifications({ tag }).catch(() => []);
+        list.forEach((n) => n.close());
+      }
+    }
+  } catch (err) {
+    console.warn('[Push] Failed closing SW call notification:', getFirebaseErrorCode(err), err);
+  }
+}
+
 export async function fetchVapidPublicKey(): Promise<string | null> {
   if (cachedVapidPublicKey) return cachedVapidPublicKey;
   try {
@@ -53,8 +118,8 @@ export async function fetchVapidPublicKey(): Promise<string | null> {
       cachedVapidPublicKey = data.publicKey.trim();
       return cachedVapidPublicKey;
     }
-  } catch {
-    // Static host or offline — fallback to in-app notifications
+  } catch (err) {
+    console.warn('[Push] fetchVapidPublicKey failed:', getFirebaseErrorCode(err));
   }
   return null;
 }
@@ -67,12 +132,74 @@ async function getPushRegistration(): Promise<ServiceWorkerRegistration | null> 
     const existing = await navigator.serviceWorker.getRegistration('/');
     if (existing) return existing;
     return await navigator.serviceWorker.register('/sw-music-notifications.js');
-  } catch {
+  } catch (err) {
+    console.warn('[Push] Root SW lookup/register failed:', getFirebaseErrorCode(err));
     try {
       return await navigator.serviceWorker.ready;
     } catch {
       return null;
     }
+  }
+}
+
+async function getFcmServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
+  }
+  try {
+    return await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
+      scope: '/firebase-cloud-messaging-push-scope',
+    });
+  } catch (err) {
+    console.warn('[Push] Failed registering firebase-messaging-sw.js:', getFirebaseErrorCode(err), err);
+    return null;
+  }
+}
+
+async function persistPushTokenDoc(params: {
+  tokenId: string;
+  uid: string;
+  role: 'user' | 'admin';
+  kind: 'webpush' | 'fcm';
+  token: string;
+  endpoint?: string;
+  p256dh?: string;
+  auth?: string;
+}): Promise<void> {
+  const tokenRef = doc(db, PUSH_TOKENS_COLLECTION, params.tokenId);
+  const tokenPath = `${PUSH_TOKENS_COLLECTION}/${params.tokenId}`;
+  try {
+    const existingSnap = await getDocFromServer(tokenRef);
+    const basePayload = {
+      tokenId: params.tokenId,
+      uid: params.uid,
+      role: params.role,
+      kind: params.kind,
+      token: params.token.slice(0, 2000),
+      ...(params.endpoint ? { endpoint: params.endpoint.slice(0, 1200) } : {}),
+      ...(params.p256dh ? { p256dh: params.p256dh.slice(0, 500) } : {}),
+      ...(params.auth ? { auth: params.auth.slice(0, 500) } : {}),
+      userAgent: (navigator.userAgent || '').slice(0, 400),
+      updatedAt: serverTimestamp(),
+    };
+    if (!existingSnap.exists()) {
+      await setDoc(tokenRef, {
+        ...basePayload,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(
+        tokenRef,
+        {
+          ...basePayload,
+          createdAt: existingSnap.data()?.createdAt || serverTimestamp(),
+        },
+        { merge: false }
+      );
+    }
+  } catch (err) {
+    console.error('[Push] Firestore pushTokens write failed:', getFirebaseErrorCode(err), err);
+    handleFirestoreError(err, OperationType.WRITE, tokenPath);
   }
 }
 
@@ -87,11 +214,17 @@ export async function registerPushSubscriptionForUser(params: {
     return false;
   }
 
+  const idTokenForSw = await getIdToken().catch(() => null);
+  if (idTokenForSw) {
+    void syncAuthTokenToServiceWorkers({ uid, idToken: idTokenForSw });
+  }
+
   let permission = Notification.permission;
   if (permission === 'default' && requestPermissionIfDefault) {
     try {
       permission = await Notification.requestPermission();
-    } catch {
+    } catch (err) {
+      console.warn('[Push] Notification.requestPermission failed:', getFirebaseErrorCode(err));
       permission = Notification.permission;
     }
   }
@@ -99,88 +232,127 @@ export async function registerPushSubscriptionForUser(params: {
     return false;
   }
 
-  const registration = await getPushRegistration();
-  if (!registration || !('pushManager' in registration)) {
-    return false;
-  }
+  let fcmRegistered = false;
+  let webPushRegistered = false;
 
-  const publicKey = await fetchVapidPublicKey();
-  if (!publicKey) {
-    return false;
-  }
-
+  // 1) Register Firebase Cloud Messaging (firebase-messaging-sw.js)
   try {
-    let subscription = await registration.pushManager.getSubscription();
-    if (!subscription) {
-      subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(publicKey),
+    const messagingSupported = await isSupported().catch(() => false);
+    const fcmSwReg = await getFcmServiceWorkerRegistration();
+    if (messagingSupported && fcmSwReg) {
+      const messaging = getMessaging(app);
+      const envVapidKey = (import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim();
+      const fcmToken = await getToken(messaging, {
+        serviceWorkerRegistration: fcmSwReg,
+        ...(envVapidKey ? { vapidKey: envVapidKey } : {}),
       });
-    }
-    const jsonSub = subscription.toJSON();
-    const endpoint = typeof jsonSub.endpoint === 'string' ? jsonSub.endpoint.slice(0, 1200) : '';
-    const p256dh = typeof jsonSub.keys?.p256dh === 'string' ? jsonSub.keys.p256dh.slice(0, 500) : '';
-    const auth = typeof jsonSub.keys?.auth === 'string' ? jsonSub.keys.auth.slice(0, 500) : '';
-    if (!endpoint) return false;
-
-    const tokenId = `wp_${uid.slice(0, 20)}_${stableTokenHash(endpoint)}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const tokenRef = doc(db, PUSH_TOKENS_COLLECTION, tokenId);
-    const tokenPath = `${PUSH_TOKENS_COLLECTION}/${tokenId}`;
-
-    try {
-      const existingSnap = await getDocFromServer(tokenRef);
-      const basePayload = {
-        tokenId,
-        uid,
-        role,
-        kind: 'webpush' as const,
-        token: endpoint,
-        endpoint,
-        p256dh,
-        auth,
-        userAgent: (navigator.userAgent || '').slice(0, 400),
-        updatedAt: serverTimestamp(),
-      };
-      if (!existingSnap.exists()) {
-        await setDoc(tokenRef, {
-          ...basePayload,
-          createdAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(
-          tokenRef,
-          {
-            ...basePayload,
-            createdAt: existingSnap.data()?.createdAt || serverTimestamp(),
-          },
-          { merge: false }
+      if (fcmToken) {
+        const fcmTokenId = `fcm_${uid.slice(0, 20)}_${stableTokenHash(fcmToken)}`.replace(
+          /[^a-zA-Z0-9_-]/g,
+          '_'
         );
+        await persistPushTokenDoc({
+          tokenId: fcmTokenId,
+          uid,
+          role,
+          kind: 'fcm',
+          token: fcmToken,
+        });
+        fcmRegistered = true;
+      }
+    }
+  } catch (err) {
+    console.warn('[Push] FCM registration failed:', getFirebaseErrorCode(err), err);
+  }
+
+  // 2) Register VAPID Web Push subscription alongside FCM
+  const registration = await getPushRegistration();
+  const publicKey = await fetchVapidPublicKey();
+  if (registration && 'pushManager' in registration && publicKey) {
+    try {
+      let subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(publicKey),
+        });
+      }
+      const jsonSub = subscription.toJSON();
+      const endpoint = typeof jsonSub.endpoint === 'string' ? jsonSub.endpoint.slice(0, 1200) : '';
+      const p256dh = typeof jsonSub.keys?.p256dh === 'string' ? jsonSub.keys.p256dh.slice(0, 500) : '';
+      const auth = typeof jsonSub.keys?.auth === 'string' ? jsonSub.keys.auth.slice(0, 500) : '';
+
+      if (endpoint) {
+        const tokenId = `wp_${uid.slice(0, 20)}_${stableTokenHash(endpoint)}`.replace(
+          /[^a-zA-Z0-9_-]/g,
+          '_'
+        );
+        await persistPushTokenDoc({
+          tokenId,
+          uid,
+          role,
+          kind: 'webpush',
+          token: endpoint,
+          endpoint,
+          p256dh,
+          auth,
+        });
+
+        const idToken = await getIdToken();
+        if (idToken) {
+          void fetch(resolveApiUrl('/api/push/register'), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              tokenId,
+              role,
+              subscription: jsonSub,
+            }),
+          }).catch((err) => {
+            console.warn('[Push] /api/push/register failed:', getFirebaseErrorCode(err));
+          });
+        }
+        webPushRegistered = true;
       }
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, tokenPath);
+      console.warn('[Push] Web Push subscription failed:', getFirebaseErrorCode(err), err);
     }
-
-    const idToken = await getIdToken();
-    if (idToken) {
-      void fetch(resolveApiUrl('/api/push/register'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          tokenId,
-          role,
-          subscription: jsonSub,
-        }),
-      }).catch(() => {});
-    }
-
-    return true;
-  } catch (err) {
-    console.warn('[Push] Failed to register Web Push subscription:', err);
-    return false;
   }
+
+  return fcmRegistered || webPushRegistered;
+}
+
+export function subscribeForegroundFcmCallMessages(
+  onCallEnded: (callId: string) => void
+): () => void {
+  let cancelled = false;
+  let unsub: (() => void) | null = null;
+
+  void isSupported()
+    .then((supported) => {
+      if (!supported || cancelled) return;
+      const messaging = getMessaging(app);
+      unsub = onMessage(messaging, (payload) => {
+        const data = (payload.data || {}) as Record<string, string>;
+        const msgType = data.type || data.kind || '';
+        const callId = data.callId || '';
+        if (msgType === 'call_ended' && callId) {
+          void closeIncomingCallNotificationInSw(callId);
+          onCallEnded(callId);
+        }
+      });
+    })
+    .catch((err) => {
+      console.warn('[Push] Foreground FCM listener failed:', getFirebaseErrorCode(err));
+    });
+
+  return () => {
+    cancelled = true;
+    unsub?.();
+  };
 }
 
 export async function fetchAdminRecipientUids(): Promise<string[]> {
@@ -199,7 +371,7 @@ export async function fetchAdminRecipientUids(): Promise<string[]> {
     }
     return Array.from(uids);
   } catch (err) {
-    console.warn('[Push] Failed to load adminRecipients:', err);
+    console.warn('[Push] Failed to load adminRecipients:', getFirebaseErrorCode(err), err);
     return [];
   }
 }
@@ -230,8 +402,8 @@ async function dispatchServerPush(params: {
         url: `/?openSubmission=${encodeURIComponent(params.submissionId)}`,
       }),
     });
-  } catch {
-    // Non-blocking on static hosts / offline
+  } catch (err) {
+    console.warn('[Push] dispatchServerPush failed:', getFirebaseErrorCode(err));
   }
 }
 
@@ -276,7 +448,7 @@ export async function notifyAdminsOfNewSubmission(params: {
       }
       await batch.commit();
     } catch (err) {
-      console.warn('[Notifications] Admin bell fan-out failed:', err);
+      console.warn('[Notifications] Admin bell fan-out failed:', getFirebaseErrorCode(err), err);
     }
   }
 
@@ -353,7 +525,7 @@ export async function notifyUserOfSubmissionDecision(params: {
     });
     await batch.commit();
   } catch (err) {
-    console.warn('[Notifications] User decision bell notification failed:', err);
+    console.warn('[Notifications] User decision bell notification failed:', getFirebaseErrorCode(err), err);
   }
 
   await dispatchServerPush({

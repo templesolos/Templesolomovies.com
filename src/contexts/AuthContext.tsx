@@ -11,6 +11,7 @@ import {
   getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
+  onIdTokenChanged,
   signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -43,6 +44,7 @@ import {
   claimOrUpdateUsernameTransaction,
   ensureMemberProfileWithUsername,
 } from '../services/socialService';
+import { syncAuthTokenToServiceWorkers } from '../services/pushNotificationsService';
 import { validateUsername } from '../utils/username';
 import type { Movie, MovieGenre } from '../types/cinema';
 
@@ -480,6 +482,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
       unsub?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const unsub = onIdTokenChanged(auth, async (nextUser) => {
+      if (!active) return;
+      if (!nextUser) {
+        void syncAuthTokenToServiceWorkers({ uid: null, idToken: null });
+        return;
+      }
+      try {
+        const idToken = await nextUser.getIdToken();
+        if (active) {
+          void syncAuthTokenToServiceWorkers({ uid: nextUser.uid, idToken });
+        }
+      } catch (err) {
+        const code = (err as { code?: string })?.code || 'auth/token-sync-failed';
+        console.warn('[Auth] Failed syncing ID token to SW:', code, err);
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
     };
   }, []);
 

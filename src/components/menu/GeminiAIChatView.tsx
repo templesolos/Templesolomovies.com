@@ -1,6 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, Film, RotateCcw, Send, Sparkles, Users, WifiOff } from 'lucide-react';
-import { streamGeminiChat } from '../../utils/geminiSse';
 
 interface GeminiMessage {
   id: string;
@@ -272,11 +271,7 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
         return;
       }
 
-      const historyPayload = messagesRef.current
-        .filter((m) => m.id !== 'welcome' && !m.error)
-        .slice(-12)
-        .map((m) => ({ role: m.role, text: m.text }));
-
+      const prompt = clean;
       const modelMsgId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       if (options?.isRetry && options.retryErrorMsgId) {
         setMessages((prev) => prev.filter((m) => m.id !== options.retryErrorMsgId));
@@ -288,49 +283,52 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
         setInput('');
       }
 
-      setConnectionState('connecting');
+      setConnectionState('thinking');
       const controller = new AbortController();
       activeAbortRef.current = controller;
       pendingReconnectPromptRef.current = null;
-      let createdModelBubble = false;
 
       try {
-        const result = await streamGeminiChat({
-          message: clean,
-          history: historyPayload,
+        const res = await fetch('/api/gemini', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt }),
           signal: controller.signal,
-          onConnecting: () => setConnectionState('connecting'),
-          onChunk: (fullText) => {
-            setConnectionState('thinking');
-            if (!createdModelBubble) {
-              createdModelBubble = true;
-              setMessages((prev) => [
-                ...prev,
-                { id: modelMsgId, role: 'model', text: fullText },
-              ]);
-            } else {
-              setMessages((prev) =>
-                prev.map((m) => (m.id === modelMsgId ? { ...m, text: fullText } : m))
-              );
-            }
-          },
         });
 
-        if (!createdModelBubble) {
-          setMessages((prev) => [
-            ...prev,
-            { id: modelMsgId, role: 'model', text: result.reply },
-          ]);
-        } else {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === modelMsgId ? { ...m, text: result.reply } : m))
-          );
+        const rawText = await res.text();
+        let data: { text?: string; reply?: string; error?: string } = {};
+        try {
+          data = rawText ? (JSON.parse(rawText) as typeof data) : {};
+        } catch {
+          data = {};
         }
+
+        if (!res.ok) {
+          const isHtmlFallback =
+            rawText.toLowerCase().includes('<!doctype html') || rawText.includes('<div id="root">');
+          const serverError =
+            data?.error ||
+            (!isHtmlFallback && rawText.trim() ? rawText.trim() : '') ||
+            `Gemini AI request failed (${res.status}).`;
+          throw new Error(serverError);
+        }
+
+        const replyText = (data?.text ?? data?.reply ?? '').trim();
+        if (!replyText) {
+          throw new Error(data?.error || 'Gemini AI returned an empty response.');
+        }
+
+        setMessages((prev) => [
+          ...prev,
+          { id: modelMsgId, role: 'model', text: replyText },
+        ]);
         setConnectionState('idle');
       } catch (err) {
-        if (controller.signal.aborted && !err) {
+        if (controller.signal.aborted && err instanceof DOMException && err.name === 'AbortError') {
           return;
         }
+        console.error('Gemini AI chat error:', err);
         const messageText =
           err instanceof Error ? err.message : 'Something went wrong reaching Gemini AI.';
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -338,21 +336,16 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
           pendingReconnectPromptRef.current = clean;
         }
         setConnectionState('error');
-        setMessages((prev) => {
-          const withoutPartial = createdModelBubble
-            ? prev.filter((m) => m.id !== modelMsgId)
-            : prev;
-          return [
-            ...withoutPartial,
-            {
-              id: `err_${Date.now()}`,
-              role: 'model',
-              text: messageText,
-              error: true,
-              retryPrompt: clean,
-            },
-          ];
-        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `err_${Date.now()}`,
+            role: 'model',
+            text: messageText,
+            error: true,
+            retryPrompt: clean,
+          },
+        ]);
       } finally {
         if (activeAbortRef.current === controller) {
           activeAbortRef.current = null;
