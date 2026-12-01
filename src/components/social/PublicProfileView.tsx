@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Film,
+  Loader2,
   Lock,
   Play,
   QrCode,
@@ -33,7 +34,7 @@ export function PublicProfileView({
   onOpenAuth,
   onOpenReel,
 }: PublicProfileViewProps) {
-  const { user, profile: myProfile } = useAuth();
+  const { user, profile: myProfile, authReady } = useAuth();
   const [loading, setLoading] = useState(true);
   const [target, setTarget] = useState<MemberProfile | null>(null);
   const [redirectedFrom, setRedirectedFrom] = useState<string | undefined>();
@@ -43,6 +44,7 @@ export function PublicProfileView({
   const [qrOpen, setQrOpen] = useState(false);
 
   useEffect(() => {
+    if (!authReady) return;
     let active = true;
     setLoading(true);
     void resolveProfileByHandleClient(handle)
@@ -73,7 +75,7 @@ export function PublicProfileView({
     return () => {
       active = false;
     };
-  }, [handle, user?.uid]);
+  }, [handle, user?.uid, authReady]);
 
   const handleToggleFollow = async () => {
     if (!target) return;
@@ -104,10 +106,13 @@ export function PublicProfileView({
     }
   };
 
-  if (loading) {
+  if (loading || !authReady) {
     return (
       <div className="min-h-screen bg-[#09090B] text-[#FAFAFA] flex items-center justify-center p-6">
-        <div className="text-sm text-[#A1A1AA]">Loading profile...</div>
+        <div className="flex items-center gap-2.5 text-sm text-[#A1A1AA]">
+          <Loader2 className="h-5 w-5 animate-spin text-[#E5A93B]" />
+          <span>Loading profile...</span>
+        </div>
       </div>
     );
   }
@@ -225,7 +230,7 @@ export function PublicProfileView({
 
           <div className="grid grid-cols-3 gap-3 border-t border-[#27272A] pt-4 text-center">
             <div>
-              <p className="text-lg font-bold text-[#FAFAFA]">{target.reelsCount}</p>
+              <p className="text-lg font-bold text-[#FAFAFA]">{reels.length}</p>
               <p className="text-xs text-[#A1A1AA]">Reels</p>
             </div>
             <div>

@@ -68,7 +68,7 @@ export function ProfileViewModal({
   onNotify,
   onOpenWatchStats,
 }: ProfileViewModalProps) {
-  const { user, profile: myProfile, updateUserProfile } = useAuth();
+  const { user, profile: myProfile, authReady, updateUserProfile } = useAuth();
   const [member, setMember] = useState<MemberProfile | null>(null);
   const [reels, setReels] = useState<ReelPost[]>([]);
   const [savedReels, setSavedReels] = useState<SavedReelItem[]>([]);
@@ -102,7 +102,7 @@ export function ProfileViewModal({
   const isBlocked = Boolean(targetUid && blockedUids.has(targetUid));
 
   useEffect(() => {
-    if (!targetUid) return;
+    if (!targetUid || !authReady) return;
     let active = true;
     setLoading(true);
     setIsEditing(false);
@@ -184,7 +184,7 @@ export function ProfileViewModal({
     return () => {
       active = false;
     };
-  }, [targetUid, user, isOwnProfile, myProfile]);
+  }, [targetUid, user, authReady, isOwnProfile, myProfile]);
 
   const usernameChangeStatus = getUsernameChangeStatus(
     member?.usernameChangedAtMs ?? myProfile?.usernameChangedAtMs,
@@ -536,7 +536,7 @@ export function ProfileViewModal({
               <div className="grid grid-cols-3 gap-2 rounded-xl border border-[#27272A] bg-[#09090B] p-3 text-center">
                 <div>
                   <p className="font-display text-lg font-bold text-[#FAFAFA] tabular-nums">
-                    {member.reelsCount || reels.length}
+                    {reels.length}
                   </p>
                   <p className="text-[11px] text-[#A1A1AA]">Reels</p>
                 </div>

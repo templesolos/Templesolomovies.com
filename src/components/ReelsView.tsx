@@ -112,7 +112,7 @@ export function ReelsView({
   onRequireAuth,
   onNotify,
 }: ReelsViewProps) {
-  const { user, profile, isAdmin } = useAuth();
+  const { user, profile, isAdmin, authReady } = useAuth();
   const { isLowDataActive } = useLowDataMode();
   const [reels, setReels] = useState<ReelPost[]>([]);
   const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
@@ -381,6 +381,7 @@ export function ReelsView({
 
   // Load current user's likes, saved reels, and followed creators
   useEffect(() => {
+    if (!authReady) return;
     if (!user) {
       setLikedReelIds(new Set());
       setSavedReelIds(new Set());
@@ -401,7 +402,7 @@ export function ReelsView({
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [authReady, user]);
 
   const loadNextPage = useCallback(async () => {
     if (!hasMore || loadingMore || loadingInitial || !lastDoc) return;

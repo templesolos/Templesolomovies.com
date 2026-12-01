@@ -24,8 +24,8 @@ import {
   blockUser,
   buildPrivateChatId,
   fetchReelsPage,
-  listMemberProfiles,
   markChatAsRead,
+  searchMembersExactFirst,
   sendPrivateMessage,
   softDeletePrivateChatMessage,
   subscribeChatMessages,
@@ -100,7 +100,7 @@ export function PrivateChatView({
   onRequireAuth,
   onNotify,
 }: PrivateChatViewProps) {
-  const { user, profile, isAdmin } = useAuth();
+  const { user, profile, isAdmin, authReady } = useAuth();
   const [members, setMembers] = useState<MemberProfile[]>([]);
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [searchText, setSearchText] = useState('');
@@ -128,13 +128,28 @@ export function PrivateChatView({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!user) return;
+    if (!authReady || !user) return;
+    let active = true;
+    const trimmed = searchText.trim();
+    const delayMs = trimmed ? 300 : 0;
     setLoadingMembers(true);
-    void listMemberProfiles(60)
-      .then((list) => setMembers(list))
-      .catch(() => setMembers([]))
-      .finally(() => setLoadingMembers(false));
-  }, [user]);
+    const timerId = window.setTimeout(() => {
+      void searchMembersExactFirst(trimmed, 50)
+        .then((list) => {
+          if (active) setMembers(list);
+        })
+        .catch(() => {
+          if (active) setMembers([]);
+        })
+        .finally(() => {
+          if (active) setLoadingMembers(false);
+        });
+    }, delayMs);
+    return () => {
+      active = false;
+      window.clearTimeout(timerId);
+    };
+  }, [authReady, user, searchText]);
 
   const activeChatId = selectedChat?.chatId || null;
   const activePartner = selectedChat?.partner || null;

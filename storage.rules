@@ -18,16 +18,17 @@ service firebase.storage {
       allow delete: if request.auth != null && request.auth.uid == userId;
     }
 
-    // Reels MP4 uploads (max 20 MB MP4, owner write/delete only)
+    // Reels video & thumbnail uploads (owner write/delete, public read)
     match /reels/{userId}/{fileName} {
       allow read: if true;
       allow create, update: if request.auth != null
         && request.auth.uid == userId
-        && fileName.matches('.*\\.mp4$')
         && request.resource != null
         && request.resource.size > 0
-        && request.resource.size <= 20 * 1024 * 1024
-        && request.resource.contentType == 'video/mp4';
+        && (
+          (request.resource.size <= 25 * 1024 * 1024 && request.resource.contentType.matches('video/.*'))
+          || (request.resource.size <= 5 * 1024 * 1024 && request.resource.contentType.matches('image/.*'))
+        );
       allow delete: if request.auth != null && request.auth.uid == userId;
     }
 

@@ -726,13 +726,28 @@ function parseDatabaseFile(filePath: string): DatabaseState | null {
   }
 }
 
+function deduplicateMoviesById(list: Movie[]): Movie[] {
+  const seen = new Set<string>();
+  const out: Movie[] = [];
+  for (const m of list) {
+    if (!m?.id || seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push(m);
+  }
+  return out;
+}
+
 function loadDatabase(): DatabaseState {
   const primary = parseDatabaseFile(DB_PATH);
-  if (primary) return primary;
+  if (primary) {
+    primary.movies = deduplicateMoviesById(primary.movies);
+    return primary;
+  }
 
   const backup = parseDatabaseFile(DB_BACKUP_PATH);
   if (backup) {
     console.warn('[Storage Recovery] Recovered catalog from db.backup.json');
+    backup.movies = deduplicateMoviesById(backup.movies);
     return backup;
   }
 
@@ -1593,6 +1608,7 @@ async function startServer() {
     const origin = req.headers.origin;
     if (origin) {
       res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Vary', 'Origin');
     } else {
       res.setHeader('Access-Control-Allow-Origin', '*');
@@ -1600,7 +1616,7 @@ async function startServer() {
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Authorization, Content-Type, Range, X-Unique-Upload-Id, X-Spotify-Session'
+      'Authorization, Content-Type, Accept, Cache-Control, Range, X-Unique-Upload-Id, X-Spotify-Session'
     );
     res.setHeader('Access-Control-Expose-Headers', 'Content-Range, X-Download-Quality');
     res.setHeader('Access-Control-Max-Age', '86400');
@@ -4897,7 +4913,7 @@ async function startServer() {
   });
 
   function getGeminiClient(apiVersion?: 'v1' | 'v1beta'): GoogleGenAI | null {
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
     if (!apiKey) return null;
     return new GoogleGenAI({
       apiKey,
@@ -5422,6 +5438,20 @@ Current Temple Cinema catalog highlights: ${vaultHighlights || 'Action, Sci-Fi, 
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
+    if (!res.writableEnded && !reqAbort.signal.aborted) {
+      res.write(': connected\n\n');
+    }
+
+    const keepaliveTimer = setInterval(() => {
+      if (!res.writableEnded && !reqAbort.signal.aborted) {
+        res.write(': keepalive\n\n');
+      }
+    }, 12_000);
+
+    const endStream = () => {
+      clearInterval(keepaliveTimer);
+      if (!res.writableEnded) res.end();
+    };
 
     const writeSse = (event: string, payload: unknown) => {
       if (res.writableEnded || reqAbort.signal.aborted) return;
@@ -5495,7 +5525,7 @@ Current Temple Cinema catalog highlights: ${vaultHighlights || 'Action, Sci-Fi, 
           reqAbort.signal.removeEventListener('abort', onParentAbort);
 
           if (reqAbort.signal.aborted) {
-            if (!res.writableEnded) res.end();
+            endStream();
             return;
           }
 
@@ -5505,14 +5535,14 @@ Current Temple Cinema catalog highlights: ${vaultHighlights || 'Action, Sci-Fi, 
           }
 
           writeSse('done', { reply: fullText, sources, model: attempt.model });
-          if (!res.writableEnded) res.end();
+          endStream();
           return;
         } catch (err) {
           clearTimeout(idleTimer);
           reqAbort.signal.removeEventListener('abort', onParentAbort);
           lastErr = err;
           if (reqAbort.signal.aborted) {
-            if (!res.writableEnded) res.end();
+            endStream();
             return;
           }
           const parsed = extractGeminiError(err);
@@ -5521,14 +5551,14 @@ Current Temple Cinema catalog highlights: ${vaultHighlights || 'Action, Sci-Fi, 
           );
           if (streamedAny || !isRetryableGeminiStatus(parsed.status, err)) {
             writeSse('error', { status: parsed.status, error: parsed.message });
-            if (!res.writableEnded) res.end();
+            endStream();
             return;
           }
           if (retryIdx < 2) {
             try {
               await sleepMs(GEMINI_BACKOFF_MS[retryIdx] || 2000, reqAbort.signal);
             } catch {
-              if (!res.writableEnded) res.end();
+              endStream();
               return;
             }
           }
@@ -5538,7 +5568,7 @@ Current Temple Cinema catalog highlights: ${vaultHighlights || 'Action, Sci-Fi, 
 
     const extracted = extractGeminiError(lastErr);
     writeSse('error', { status: extracted.status, error: extracted.message });
-    if (!res.writableEnded) res.end();
+    endStream();
   });
 
   app.post('/api/ai/transcribe', audioUpload.single('audio'), async (req, res) => {

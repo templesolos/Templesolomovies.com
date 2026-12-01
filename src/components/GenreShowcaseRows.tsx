@@ -82,17 +82,23 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
 
   const groupedByGenre = useMemo(() => {
     const map = new Map<MovieGenre, Movie[]>();
+    const seenMovieIds = new Set<string>();
     for (const movie of movies) {
+      if (!movie?.id || seenMovieIds.has(movie.id)) continue;
+      seenMovieIds.add(movie.id);
+
       if (isUploadedTempleMusic(movie)) {
         const templeList = map.get('Temple Music') || [];
-        if (templeList.length < 4) {
+        if (templeList.length < 4 && !templeList.some((m) => m.id === movie.id)) {
           templeList.push(movie);
           map.set('Temple Music', templeList);
         }
       }
       const list = map.get(movie.genre);
       if (list) {
-        if (list.length < 4) list.push(movie);
+        if (list.length < 4 && !list.some((m) => m.id === movie.id)) {
+          list.push(movie);
+        }
       } else {
         map.set(movie.genre, [movie]);
       }

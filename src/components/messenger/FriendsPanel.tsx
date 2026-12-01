@@ -16,7 +16,7 @@ import {
   formatActiveAgo,
   sendFriendRequest,
 } from '../../services/messengerService';
-import { listMemberProfiles } from '../../services/socialService';
+import { searchMembersExactFirst } from '../../services/socialService';
 import type {
   Friendship,
   MemberProfile,
@@ -50,21 +50,26 @@ export function FriendsPanel({
 
   useEffect(() => {
     let active = true;
+    const trimmed = searchText.trim();
+    const delayMs = trimmed ? 300 : 0;
     setLoadingDirectory(true);
-    void listMemberProfiles(60)
-      .then((list) => {
-        if (active) setDirectory(list);
-      })
-      .catch(() => {
-        if (active) setDirectory([]);
-      })
-      .finally(() => {
-        if (active) setLoadingDirectory(false);
-      });
+    const timerId = window.setTimeout(() => {
+      void searchMembersExactFirst(trimmed, 50)
+        .then((list) => {
+          if (active) setDirectory(list);
+        })
+        .catch(() => {
+          if (active) setDirectory([]);
+        })
+        .finally(() => {
+          if (active) setLoadingDirectory(false);
+        });
+    }, delayMs);
     return () => {
       active = false;
+      window.clearTimeout(timerId);
     };
-  }, []);
+  }, [searchText]);
 
   const friendshipByPartnerUid = useMemo(() => {
     const map = new Map<string, Friendship>();

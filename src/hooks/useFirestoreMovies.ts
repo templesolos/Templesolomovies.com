@@ -230,6 +230,7 @@ export function useFirestoreMovies() {
         for (const docSnap of snapshot.docs) {
           const data = docSnap.data() as Record<string, unknown>;
           const id = sanitizeFirestoreId(String(data.id || docSnap.id));
+          if (nextDocIds.has(id)) continue;
           nextDocIds.add(id);
 
           const isDeleted = Boolean(data.deleted);

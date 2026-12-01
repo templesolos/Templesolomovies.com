@@ -22,10 +22,13 @@ import {
   uploadBytesResumable,
 } from 'firebase/storage';
 import {
+  auth,
   db,
+  getFreshIdToken,
   handleFirestoreError,
   OperationType,
   storage,
+  waitForAuthReady,
 } from '../lib/firebase';
 import { uploadToCloudinaryUnsigned } from './cloudinary';
 import { createMentionNotifications } from './socialService';
@@ -555,83 +558,60 @@ export async function sendFriendRequest(params: {
   target: { uid: string; displayName: string; avatarUrl?: string };
 }): Promise<'sent' | 'accepted' | 'already_friends'> {
   const { actor, target } = params;
-  if (!actor.uid || !target.uid || actor.uid === target.uid) {
+  await waitForAuthReady();
+  await getFreshIdToken(false);
+  const myUid = auth.currentUser?.uid || actor.uid;
+  const theirUid = target.uid;
+  if (!myUid || !theirUid || myUid === theirUid) {
     throw new Error('Cannot send a friend request to yourself.');
   }
-  const { pairId, participantA, participantB } = buildPairId(actor.uid, target.uid);
-  const path = `friendships/${pairId}`;
-  const refDoc = doc(db, 'friendships', pairId);
+  const [a, b] = [myUid, theirUid].sort();
+  const id = `${a}__${b}`;
+  const refDoc = doc(db, 'friendships', id);
 
   try {
-    const snap = await getDoc(refDoc);
-    if (snap.exists()) {
-      const data = snap.data() as { status?: string; userId?: string; friendId?: string };
-      if (data.status === 'accepted') return 'already_friends';
-      // If the target already sent us a request, accept it immediately
-      if (data.status === 'pending' && data.friendId === actor.uid) {
-        await updateDoc(refDoc, {
-          status: 'accepted',
-          userNames: {
-            [actor.uid]: actor.displayName.slice(0, 40) || 'Member',
-            [target.uid]: target.displayName.slice(0, 40) || 'Member',
-          },
-          userAvatars: {
-            [actor.uid]: (actor.avatarUrl || '').slice(0, 1000),
-            [target.uid]: (target.avatarUrl || '').slice(0, 1000),
-          },
-          updatedAt: serverTimestamp(),
-        });
-        return 'accepted';
-      }
-      return 'sent';
-    }
-
     await setDoc(refDoc, {
-      friendshipId: pairId,
-      userId: actor.uid,
-      friendId: target.uid,
-      participantA,
-      participantB,
-      participants: [participantA, participantB],
-      userNames: {
-        [actor.uid]: actor.displayName.slice(0, 40) || 'Member',
-        [target.uid]: target.displayName.slice(0, 40) || 'Member',
-      },
-      userAvatars: {
-        [actor.uid]: (actor.avatarUrl || '').slice(0, 1000),
-        [target.uid]: (target.avatarUrl || '').slice(0, 1000),
-      },
+      friendshipId: id,
+      userId: myUid,
+      friendId: theirUid,
+      participantA: a,
+      participantB: b,
+      participants: [a, b],
       status: 'pending',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
     return 'sent';
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
+    const errorCode = (err as { code?: string })?.code || 'unknown';
+    console.error('Add friend failed:', errorCode, err);
+    const wrapped = new Error(`Could not send friend request (${errorCode}).`) as Error & {
+      code?: string;
+    };
+    wrapped.code = errorCode;
+    throw wrapped;
   }
 }
 
 export async function acceptFriendRequest(
   friendship: Friendship,
-  accepter: { uid: string; displayName: string; avatarUrl?: string }
+  _accepter?: { uid: string; displayName: string; avatarUrl?: string }
 ): Promise<void> {
-  const path = `friendships/${friendship.friendshipId}`;
-  const otherUid = friendship.participants.find((id) => id !== accepter.uid) || friendship.userId;
   try {
+    await waitForAuthReady();
+    await getFreshIdToken(false);
     await updateDoc(doc(db, 'friendships', friendship.friendshipId), {
       status: 'accepted',
-      userNames: {
-        [accepter.uid]: accepter.displayName.slice(0, 40) || 'Member',
-        [otherUid]: (friendship.userNames[otherUid] || 'Member').slice(0, 40),
-      },
-      userAvatars: {
-        [accepter.uid]: (accepter.avatarUrl || '').slice(0, 1000),
-        [otherUid]: (friendship.userAvatars[otherUid] || '').slice(0, 1000),
-      },
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+    const errorCode = (err as { code?: string })?.code || 'unknown';
+    console.error('Accept friend request failed:', errorCode, err);
+    const wrapped = new Error(`Could not accept friend request (${errorCode}).`) as Error & {
+      code?: string;
+    };
+    wrapped.code = errorCode;
+    throw wrapped;
   }
 }
 

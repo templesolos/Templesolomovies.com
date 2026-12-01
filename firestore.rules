@@ -131,7 +131,10 @@ service cloud.firestore {
 
     function isValidFollow(data, followId) {
       return data.keys().hasAll(['followId', 'followerUid', 'targetUid', 'createdAt'])
-        && data.keys().hasOnly(['followId', 'followerUid', 'targetUid', 'createdAt'])
+        && data.keys().hasOnly([
+          'followId', 'followerUid', 'targetUid', 'followerId', 'followingId', 'createdAt'
+        ])
+        && !('email' in data)
         && data.followId is string
         && data.followId == followId
         && isValidLongId(data.followId)
@@ -139,6 +142,8 @@ service cloud.firestore {
         && isValidId(data.followerUid)
         && data.targetUid is string
         && isValidId(data.targetUid)
+        && (!('followerId' in data) || (data.followerId is string && data.followerId == data.followerUid))
+        && (!('followingId' in data) || (data.followingId is string && data.followingId == data.targetUid))
         && data.followerUid != data.targetUid
         && data.followId == data.followerUid + '__' + data.targetUid
         && data.createdAt is timestamp;
@@ -152,7 +157,7 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'reelId', 'authorUid', 'authorName', 'authorUsername', 'authorAvatarUrl',
+          'reelId', 'userId', 'authorUid', 'authorName', 'authorUsername', 'authorAvatarUrl',
           'videoUrl', 'storagePath', 'caption', 'title', 'thumbnailUrl', 'is_ad',
           'movieId', 'movieTitle', 'moviePosterUrl',
           'durationSec', 'fileSizeBytes', 'likesCount', 'commentsCount', 'viewsCount',
@@ -163,6 +168,7 @@ service cloud.firestore {
         && isValidId(data.reelId)
         && data.authorUid is string
         && isValidId(data.authorUid)
+        && (!('userId' in data) || (data.userId is string && isValidId(data.userId) && data.userId == data.authorUid))
         && data.authorName is string
         && data.authorName.size() >= 1
         && data.authorName.size() <= 40
@@ -188,7 +194,7 @@ service cloud.firestore {
         && data.durationSec <= 30.5
         && data.fileSizeBytes is number
         && data.fileSizeBytes > 0
-        && data.fileSizeBytes <= 20971520
+        && data.fileSizeBytes <= 26214400
         && data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 100000000
         && data.commentsCount is int && data.commentsCount >= 0 && data.commentsCount <= 100000000
         && data.viewsCount is int && data.viewsCount >= 0 && data.viewsCount <= 1000000000
@@ -972,24 +978,28 @@ service cloud.firestore {
     // Follower relationships (followerUid__targetUid)
     match /follows/{followId} {
       allow get: if isSignedIn() && isValidLongId(followId);
-      allow list: if isSignedIn() && (resource.data.followerUid == request.auth.uid || resource.data.targetUid == request.auth.uid);
+      allow list: if isSignedIn() && resource.data.followerUid is string;
       allow create: if isSignedIn()
         && isValidLongId(followId)
         && isValidFollow(incoming(), followId)
         && incoming().followerUid == request.auth.uid
+        && (!('followerId' in incoming()) || incoming().followerId == request.auth.uid)
         && incoming().createdAt == request.time;
       allow update: if false;
-      allow delete: if isSignedIn() && isValidLongId(followId) && existing().followerUid == request.auth.uid;
+      allow delete: if isSignedIn()
+        && isValidLongId(followId)
+        && (existing().followerUid == request.auth.uid || existing().get('followerId', '') == request.auth.uid);
     }
 
     // Reels feed
     match /reels/{reelId} {
       allow get: if isValidId(reelId);
-      allow list: if resource.data.likesCount >= 0 && resource.data.fileSizeBytes <= 20971520;
+      allow list: if resource.data.reelId is string;
       allow create: if isSignedIn()
         && isValidId(reelId)
         && isValidReel(incoming(), reelId)
         && incoming().authorUid == request.auth.uid
+        && (!('userId' in incoming()) || incoming().userId == request.auth.uid)
         && incoming().likesCount == 0
         && incoming().commentsCount == 0
         && incoming().viewsCount == 0
@@ -1556,23 +1566,36 @@ service cloud.firestore {
     function isValidMessengerUser(data, userId) {
       return data.keys().hasAll(['id', 'name', 'avatar', 'isOnline', 'lastSeen', 'showActive', 'updatedAt'])
         && data.keys().hasOnly([
-          'id', 'name', 'avatar', 'isOnline', 'lastSeen', 'showActive', 'whoCanCallMe',
-          'note', 'noteUpdatedAt', 'updatedAt'
+          'id', 'uid', 'name', 'displayName', 'username', 'avatar', 'avatarUrl', 'bio',
+          'followersCount', 'followingCount', 'reelsCount',
+          'isOnline', 'lastSeen', 'showActive', 'whoCanCallMe',
+          'note', 'noteUpdatedAt', 'createdAt', 'updatedAt'
         ])
+        && !('email' in data)
+        && !('phone' in data)
         && data.id is string
         && data.id == userId
         && isValidId(data.id)
+        && (!('uid' in data) || (data.uid is string && data.uid == userId && isValidId(data.uid)))
         && data.name is string
         && data.name.size() >= 1
         && data.name.size() <= 40
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40))
+        && (!('username' in data) || (data.username is string && data.username.size() >= 3 && data.username.size() <= 30 && data.username.matches('^[a-zA-Z0-9_.]+$')))
         && data.avatar is string
         && data.avatar.size() <= 1000
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 1000))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 240))
+        && (!('followersCount' in data) || (data.followersCount is int && data.followersCount >= 0 && data.followersCount <= 100000000))
+        && (!('followingCount' in data) || (data.followingCount is int && data.followingCount >= 0 && data.followingCount <= 100000000))
+        && (!('reelsCount' in data) || (data.reelsCount is int && data.reelsCount >= 0 && data.reelsCount <= 1000000))
         && data.isOnline is bool
         && data.lastSeen is timestamp
         && data.showActive is bool
         && (!('whoCanCallMe' in data) || (data.whoCanCallMe is string && data.whoCanCallMe in ['everyone', 'friends', 'nobody']))
         && (!('note' in data) || (data.note is string && data.note.size() <= 80))
         && (!('noteUpdatedAt' in data) || data.noteUpdatedAt is timestamp)
+        && (!('createdAt' in data) || data.createdAt is timestamp)
         && data.updatedAt is timestamp;
     }
 
@@ -1790,12 +1813,10 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Non-PII Messenger presence, active-status setting, and user notes (readable by owner & accepted friends)
+    // Non-PII user directory, Messenger presence, active-status setting, and user notes
     match /users/{userId} {
-      allow get: if isSignedIn()
-        && isValidId(userId)
-        && (isOwner(userId) || areAcceptedFriends(request.auth.uid, userId) || isAdmin() || existing().whoCanCallMe == 'everyone');
-      allow list: if isAdmin();
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.id is string;
       allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidMessengerUser(incoming(), userId)
@@ -1807,7 +1828,9 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'avatar', 'isOnline', 'lastSeen', 'showActive', 'whoCanCallMe', 'note', 'noteUpdatedAt', 'updatedAt'
+          'uid', 'name', 'displayName', 'username', 'avatar', 'avatarUrl', 'bio',
+          'followersCount', 'followingCount', 'reelsCount',
+          'isOnline', 'lastSeen', 'showActive', 'whoCanCallMe', 'note', 'noteUpdatedAt', 'createdAt', 'updatedAt'
         ]);
       allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId);
     }
@@ -2575,6 +2598,122 @@ service cloud.firestore {
           && isValidId(signalId)
           && (request.auth.uid in existing().participantUids);
       }
+    }
+
+    function isValidDirectMessage(data, msgId) {
+      return data.keys().hasAll([
+          'messageId', 'chatId', 'participantA', 'participantB', 'participants',
+          'senderId', 'receiverId', 'senderUid', 'senderName', 'text',
+          'messageType', 'reactions', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'messageId', 'id', 'chatId', 'participantA', 'participantB', 'participants',
+          'senderId', 'receiverId', 'senderUid', 'senderName', 'senderUsername', 'senderAvatar',
+          'deleted', 'deletedAt', 'text', 'messageType', 'sharedReel', 'sharedMovie',
+          'reactions', 'createdAt', 'updatedAt'
+        ])
+        && !('email' in data)
+        && data.messageId is string && data.messageId == msgId && isValidId(data.messageId)
+        && (!('id' in data) || (data.id is string && data.id == msgId))
+        && data.chatId is string && isValidLongId(data.chatId)
+        && data.participantA is string && isValidId(data.participantA)
+        && data.participantB is string && isValidId(data.participantB)
+        && data.participantA < data.participantB
+        && data.chatId == data.participantA + '__' + data.participantB
+        && data.participants is list && data.participants.size() == 2
+        && data.participants[0] == data.participantA
+        && data.participants[1] == data.participantB
+        && data.senderId is string && isValidId(data.senderId)
+        && data.receiverId is string && isValidId(data.receiverId)
+        && data.senderId != data.receiverId
+        && (data.senderId in data.participants)
+        && (data.receiverId in data.participants)
+        && data.senderUid == data.senderId
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 40
+        && (!('senderUsername' in data) || (data.senderUsername is string && data.senderUsername.size() >= 3 && data.senderUsername.size() <= 30))
+        && (!('senderAvatar' in data) || (data.senderAvatar is string && data.senderAvatar.size() <= 1000))
+        && (!('deleted' in data) || data.deleted is bool)
+        && (!('deletedAt' in data) || data.deletedAt is timestamp)
+        && data.text is string && data.text.size() <= 1000
+        && data.messageType is string && data.messageType in ['text', 'reel', 'movie']
+        && (!('sharedReel' in data) || (
+          data.sharedReel is map
+          && data.sharedReel.keys().hasAll(['reelId', 'caption', 'videoUrl', 'authorName', 'authorUid'])
+          && data.sharedReel.keys().hasOnly(['reelId', 'caption', 'videoUrl', 'authorName', 'authorUid'])
+          && isValidId(data.sharedReel.reelId)
+          && data.sharedReel.caption is string && data.sharedReel.caption.size() <= 400
+          && data.sharedReel.videoUrl is string && data.sharedReel.videoUrl.size() <= 1200
+          && data.sharedReel.authorName is string && data.sharedReel.authorName.size() <= 40
+          && isValidId(data.sharedReel.authorUid)
+        ))
+        && (!('sharedMovie' in data) || (
+          data.sharedMovie is map
+          && data.sharedMovie.keys().hasAll(['movieId', 'title', 'genre', 'year', 'quality', 'posterUrl'])
+          && data.sharedMovie.keys().hasOnly(['movieId', 'title', 'genre', 'year', 'quality', 'posterUrl'])
+          && isValidId(data.sharedMovie.movieId)
+          && data.sharedMovie.title is string && data.sharedMovie.title.size() <= 140
+          && data.sharedMovie.genre is string && data.sharedMovie.genre.size() <= 40
+          && data.sharedMovie.year is number
+          && data.sharedMovie.quality is string && data.sharedMovie.quality.size() <= 24
+          && data.sharedMovie.posterUrl is string && data.sharedMovie.posterUrl.size() <= 1000
+        ))
+        && data.reactions is map && data.reactions.size() <= 16
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Top-level 1:1 messages collection strictly scoped to sender and receiver
+    match /messages/{msgId} {
+      allow get: if isSignedIn()
+        && isValidId(msgId)
+        && (
+          existing().senderId == request.auth.uid
+          || existing().receiverId == request.auth.uid
+          || (request.auth.uid in existing().participants)
+        );
+      allow list: if isSignedIn()
+        && (
+          resource.data.senderId == request.auth.uid
+          || resource.data.receiverId == request.auth.uid
+          || (request.auth.uid in resource.data.participants)
+        );
+      allow create: if isSignedIn()
+        && isValidId(msgId)
+        && isValidDirectMessage(incoming(), msgId)
+        && incoming().senderId == request.auth.uid
+        && incoming().senderUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(msgId)
+        && isValidDirectMessage(incoming(), msgId)
+        && (
+          existing().senderId == request.auth.uid
+          || existing().receiverId == request.auth.uid
+          || (request.auth.uid in existing().participants)
+          || isAdmin()
+        )
+        && incoming().messageId == existing().messageId
+        && incoming().chatId == existing().chatId
+        && incoming().participantA == existing().participantA
+        && incoming().participantB == existing().participantB
+        && incoming().participants == existing().participants
+        && incoming().senderId == existing().senderId
+        && incoming().receiverId == existing().receiverId
+        && incoming().senderUid == existing().senderUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt'])
+          || ((existing().senderId == request.auth.uid || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'deletedAt', 'text', 'updatedAt']))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(msgId)
+        && (
+          existing().senderId == request.auth.uid
+          || existing().receiverId == request.auth.uid
+          || isAdmin()
+        );
     }
   }
 }

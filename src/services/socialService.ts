@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  endAt,
   getDoc,
   getDocs,
   increment,
@@ -13,6 +14,7 @@ import {
   serverTimestamp,
   setDoc,
   startAfter,
+  startAt,
   Timestamp,
   updateDoc,
   where,
@@ -22,17 +24,21 @@ import {
 } from 'firebase/firestore';
 import {
   deleteObject,
+  getDownloadURL,
   ref,
+  uploadBytes,
+  uploadBytesResumable,
 } from 'firebase/storage';
 import {
   auth,
   db,
+  getFreshIdToken,
   handleFirestoreError,
   OperationType,
   storage,
+  waitForAuthReady,
 } from '../lib/firebase';
 import { uploadToCloudinaryUnsigned } from './cloudinary';
-import { deriveCloudinaryPosterUrl } from '../utils/reelMedia';
 import {
   extractMentionUsernames,
   generateUsernameSuggestions,
@@ -106,9 +112,10 @@ function mapMemberProfile(uid: string, d: Record<string, unknown>): MemberProfil
 }
 
 function mapReelPost(id: string, d: Record<string, unknown>): ReelPost {
+  const resolvedAuthorUid = String(d.userId || d.authorUid || '');
   return {
     reelId: typeof d.reelId === 'string' ? d.reelId : id,
-    authorUid: String(d.authorUid || ''),
+    authorUid: resolvedAuthorUid,
     authorName: String(d.authorName || 'Member').slice(0, 40),
     authorUsername: typeof d.authorUsername === 'string' ? d.authorUsername.slice(0, 30) : undefined,
     authorAvatarUrl: typeof d.authorAvatarUrl === 'string' ? d.authorAvatarUrl.slice(0, 1000) : '',
@@ -177,13 +184,14 @@ function mapChatMessage(id: string, d: Record<string, unknown>): PrivateChatMess
     }
   }
   const deleted = d.deleted === true;
+  const senderUid = String(d.senderUid || d.senderId || '');
   return {
     messageId: typeof d.messageId === 'string' ? d.messageId : id,
     chatId: String(d.chatId || ''),
     participantA: String(d.participantA || ''),
     participantB: String(d.participantB || ''),
     participants: Array.isArray(d.participants) ? d.participants.map(String) : [],
-    senderUid: String(d.senderUid || ''),
+    senderUid,
     senderName: String(d.senderName || 'Member'),
     senderUsername:
       typeof d.senderUsername === 'string' && d.senderUsername.trim()
@@ -589,16 +597,115 @@ export async function resolveProfileByHandleClient(rawHandle: string): Promise<{
   }
 }
 
+function mapUserDirectoryRecord(docId: string, d: Record<string, unknown>): MemberProfile {
+  const uid = typeof d.uid === 'string' && d.uid ? d.uid : typeof d.id === 'string' && d.id ? d.id : docId;
+  const displayName =
+    typeof d.displayName === 'string' && d.displayName.trim()
+      ? d.displayName.trim().slice(0, 40)
+      : typeof d.name === 'string' && d.name.trim()
+        ? d.name.trim().slice(0, 40)
+        : 'Member';
+  const avatarUrl =
+    typeof d.avatarUrl === 'string' && d.avatarUrl.trim()
+      ? d.avatarUrl.slice(0, 1000)
+      : typeof d.avatar === 'string'
+        ? d.avatar.slice(0, 1000)
+        : '';
+  return mapMemberProfile(uid, {
+    ...d,
+    uid,
+    displayName,
+    avatarUrl,
+  });
+}
+
 export async function searchMembersExactFirst(
   queryText: string,
   maxResults = 25
 ): Promise<MemberProfile[]> {
+  await waitForAuthReady().catch(() => null);
   const raw = queryText.trim();
   const handle = normalizeUsername(raw);
-  const profiles = await listMemberProfiles(100);
-  if (!raw) return profiles.slice(0, maxResults);
-
   const lower = raw.toLowerCase();
+
+  const mergedByUid = new Map<string, MemberProfile>();
+  const mergeList = (list: MemberProfile[], preferIncoming = false) => {
+    for (const item of list) {
+      if (!item?.uid) continue;
+      const existing = mergedByUid.get(item.uid);
+      if (!existing) {
+        mergedByUid.set(item.uid, item);
+      } else if (preferIncoming) {
+        mergedByUid.set(item.uid, {
+          ...existing,
+          ...item,
+          displayName: item.displayName || existing.displayName,
+          avatarUrl: item.avatarUrl || existing.avatarUrl,
+          bio: item.bio || existing.bio,
+        });
+      }
+    }
+  };
+
+  // 1. Query Firestore `users` collection directly via username range query when searching
+  if (auth.currentUser) {
+    try {
+      const usersSnap = handle
+        ? await getDocs(
+            query(
+              collection(db, 'users'),
+              orderBy('username'),
+              startAt(handle),
+              endAt(`${handle}\uf8ff`),
+              limit(maxResults)
+            )
+          ).catch(() =>
+            getDocs(query(collection(db, 'users'), limit(60)))
+          )
+        : await getDocs(
+            query(collection(db, 'users'), orderBy('username'), limit(60))
+          ).catch(() =>
+            getDocs(query(collection(db, 'users'), limit(60)))
+          );
+      mergeList(
+        usersSnap.docs.map((d) =>
+          mapUserDirectoryRecord(d.id, d.data() as Record<string, unknown>)
+        )
+      );
+    } catch {
+      // Fall through to profiles directory
+    }
+  }
+
+  // 2. Query Firestore `profiles` collection (username range + directory)
+  if (handle) {
+    try {
+      const prefixProfilesSnap = await getDocs(
+        query(
+          collection(db, 'profiles'),
+          orderBy('username'),
+          startAt(handle),
+          endAt(`${handle}\uf8ff`),
+          limit(maxResults)
+        )
+      );
+      mergeList(
+        prefixProfilesSnap.docs.map((d) =>
+          mapMemberProfile(d.id, d.data() as Record<string, unknown>)
+        ),
+        true
+      );
+    } catch {
+      // Fallback handled below
+    }
+  }
+
+  const profiles = await listMemberProfiles(100).catch(() => []);
+  mergeList(profiles, true);
+
+  const allMerged = Array.from(mergedByUid.values());
+  if (!raw) return allMerged.slice(0, maxResults);
+
   let exactMatch: MemberProfile | null = null;
   if (handle.length >= 3) {
     const resolved = await resolveProfileByHandleClient(handle);
@@ -609,7 +716,7 @@ export async function searchMembersExactFirst(
   if (exactMatch) {
     scored.set(exactMatch.uid, { profile: exactMatch, score: 100 });
   }
-  for (const p of profiles) {
+  for (const p of allMerged) {
     const u = normalizeUsername(p.username);
     const n = p.displayName.toLowerCase();
     let score = 0;
@@ -692,8 +799,10 @@ export async function uploadAvatarToStorage(
 }
 
 export async function isFollowingUser(myUid: string, targetUid: string): Promise<boolean> {
-  if (!myUid || !targetUid || myUid === targetUid) return false;
-  const followId = `${myUid}__${targetUid}`;
+  await waitForAuthReady().catch(() => null);
+  const resolvedUid = auth.currentUser?.uid || myUid;
+  if (!resolvedUid || !targetUid || resolvedUid === targetUid) return false;
+  const followId = `${resolvedUid}__${targetUid}`;
   const path = `follows/${followId}`;
   try {
     const snap = await getDoc(doc(db, 'follows', followId));
@@ -704,14 +813,26 @@ export async function isFollowingUser(myUid: string, targetUid: string): Promise
 }
 
 export async function fetchFollowingUids(myUid: string): Promise<Set<string>> {
-  if (!myUid) return new Set();
+  await waitForAuthReady().catch(() => null);
+  const resolvedUid = auth.currentUser?.uid || myUid;
+  if (!resolvedUid) return new Set();
   try {
-    const q = query(collection(db, 'follows'), where('followerUid', '==', myUid), limit(200));
-    const snap = await getDocs(q);
+    const [byUidSnap, byIdSnap] = await Promise.all([
+      getDocs(query(collection(db, 'follows'), where('followerUid', '==', resolvedUid), limit(200))),
+      getDocs(query(collection(db, 'follows'), where('followerId', '==', resolvedUid), limit(200))).catch(() => null),
+    ]);
     const next = new Set<string>();
-    for (const d of snap.docs) {
-      const data = d.data() as { targetUid?: unknown };
-      if (typeof data.targetUid === 'string') next.add(data.targetUid);
+    for (const d of byUidSnap.docs) {
+      const data = d.data() as { targetUid?: unknown; followingId?: unknown };
+      const target = typeof data.targetUid === 'string' ? data.targetUid : typeof data.followingId === 'string' ? data.followingId : '';
+      if (target) next.add(target);
+    }
+    if (byIdSnap) {
+      for (const d of byIdSnap.docs) {
+        const data = d.data() as { targetUid?: unknown; followingId?: unknown };
+        const target = typeof data.targetUid === 'string' ? data.targetUid : typeof data.followingId === 'string' ? data.followingId : '';
+        if (target) next.add(target);
+      }
     }
     return next;
   } catch {
@@ -727,69 +848,113 @@ export async function toggleFollowUser(params: {
   currentlyFollowing: boolean;
 }): Promise<boolean> {
   const { actorUid, actorName, actorAvatarUrl, targetUid, currentlyFollowing } = params;
-  if (!actorUid || !targetUid || actorUid === targetUid) return currentlyFollowing;
+  await waitForAuthReady();
+  const currentUser = auth.currentUser;
+  const effectiveActorUid = currentUser?.uid || actorUid;
+  if (!currentUser || !effectiveActorUid || !targetUid || effectiveActorUid === targetUid) {
+    if (!currentUser) {
+      throw new Error('Please log in again to follow members.');
+    }
+    return currentlyFollowing;
+  }
 
-  const followId = `${actorUid}__${targetUid}`;
+  // Ensure fresh Firebase Auth ID token before Firestore mutation
+  await getFreshIdToken(false).catch(() => null);
+
+  const followId = `${effectiveActorUid}__${targetUid}`;
   const followRef = doc(db, 'follows', followId);
-  const actorProfileRef = doc(db, 'profiles', actorUid);
+  const actorProfileRef = doc(db, 'profiles', effectiveActorUid);
   const targetProfileRef = doc(db, 'profiles', targetUid);
 
   try {
-    const [targetSnap, followSnap] = await Promise.all([
-      getDoc(targetProfileRef),
+    const [actorSnap, targetSnap, followSnap] = await Promise.all([
+      getDoc(actorProfileRef).catch(() => null),
+      getDoc(targetProfileRef).catch(() => null),
       getDoc(followRef),
     ]);
-    const alreadyFollowing = followSnap.exists();
-    const batch = writeBatch(db);
 
+    if (!actorSnap || !actorSnap.exists()) {
+      await ensureMemberProfileWithUsername({
+        uid: effectiveActorUid,
+        displayName: actorName || currentUser.displayName || 'Member',
+        avatarUrl: actorAvatarUrl || currentUser.photoURL || '',
+      }).catch(() => null);
+    }
+
+    const actorData = actorSnap?.exists() ? (actorSnap.data() as Record<string, unknown>) : null;
+    const currentFollowingCount = Math.max(0, Number(actorData?.followingCount) || 0);
+    const targetData = targetSnap?.exists() ? (targetSnap.data() as Record<string, unknown>) : null;
+    const currentTargetFollowers = Math.max(0, Number(targetData?.followersCount) || 0);
+
+    const alreadyFollowing = followSnap.exists();
     if (alreadyFollowing) {
-      batch.delete(followRef);
-      batch.update(actorProfileRef, {
-        followingCount: increment(-1),
-        updatedAt: serverTimestamp(),
-      });
-      if (targetSnap.exists()) {
-        batch.update(targetProfileRef, {
-          followersCount: increment(-1),
-          updatedAt: serverTimestamp(),
-        });
+      try {
+        const batch = writeBatch(db);
+        batch.delete(followRef);
+        if (actorSnap?.exists() && currentFollowingCount > 0) {
+          batch.update(actorProfileRef, {
+            followingCount: increment(-1),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        if (targetSnap?.exists() && currentTargetFollowers > 0) {
+          batch.update(targetProfileRef, {
+            followersCount: increment(-1),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      } catch {
+        // Fallback: always delete follow relationship even if legacy profile counters differ
+        await deleteDoc(followRef);
       }
-      await batch.commit();
       return false;
     }
 
-    batch.set(followRef, {
+    const followPayload = {
       followId,
-      followerUid: actorUid,
+      followerId: effectiveActorUid,
+      followingId: targetUid,
+      followerUid: effectiveActorUid,
       targetUid,
       createdAt: serverTimestamp(),
-    });
-    batch.update(actorProfileRef, {
-      followingCount: increment(1),
-      updatedAt: serverTimestamp(),
-    });
-    if (targetSnap.exists()) {
-      batch.update(targetProfileRef, {
-        followersCount: increment(1),
+    };
+
+    try {
+      const batch = writeBatch(db);
+      batch.set(followRef, followPayload);
+      batch.update(actorProfileRef, {
+        followingCount: increment(1),
         updatedAt: serverTimestamp(),
       });
+      if (targetSnap?.exists()) {
+        batch.update(targetProfileRef, {
+          followersCount: increment(1),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      const notifId = makeId('notif');
+      batch.set(doc(db, 'users', targetUid, 'notifications', notifId), {
+        notificationId: notifId,
+        recipientUid: targetUid,
+        actorUid: effectiveActorUid,
+        actorName: actorName.slice(0, 40) || 'Member',
+        actorAvatarUrl: actorAvatarUrl.slice(0, 1000),
+        type: 'follow' as NotificationType,
+        targetId: effectiveActorUid,
+        previewText: 'started following you',
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+    } catch {
+      // Fallback: ensure the follow doc itself persists reliably in Firestore
+      await setDoc(followRef, followPayload);
+      await updateDoc(actorProfileRef, {
+        followingCount: increment(1),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
     }
-
-    const notifId = makeId('notif');
-    batch.set(doc(db, 'users', targetUid, 'notifications', notifId), {
-      notificationId: notifId,
-      recipientUid: targetUid,
-      actorUid,
-      actorName: actorName.slice(0, 40) || 'Member',
-      actorAvatarUrl: actorAvatarUrl.slice(0, 1000),
-      type: 'follow' as NotificationType,
-      targetId: actorUid,
-      previewText: 'started following you',
-      read: false,
-      createdAt: serverTimestamp(),
-    });
-
-    await batch.commit();
     return true;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `follows/${followId}`);
@@ -887,58 +1052,86 @@ export async function uploadReelVideo(params: {
     getAuthToken,
   } = params;
 
+  await waitForAuthReady();
+  const currentUser = auth.currentUser;
+  const effectiveUid = currentUser?.uid || authorUid;
+  if (!currentUser || !effectiveUid) {
+    throw new Error('Please log in to upload a Reel.');
+  }
+  await (getAuthToken ? getAuthToken(false) : getFreshIdToken(false)).catch(() => null);
+
+  const timestamp = Date.now();
   const reelId = makeId('reel');
+  const storagePath = `reels/${effectiveUid}/${timestamp}.mp4`;
+  const storageRef = ref(storage, storagePath);
 
-  onStatus?.(
-    file.size > 5 * 1024 * 1024
-      ? 'Uploading Reel via Cloudinary chunked transfer...'
-      : 'Uploading Reel video to Cloudinary...'
-  );
+  onStatus?.('Uploading Reel video to Firebase Storage...');
+  onProgress?.(2);
 
-  const cldResult = await uploadToCloudinaryUnsigned(file, {
-    folder: 'temple-cinema/reels',
-    chunkSizeBytes: 5 * 1024 * 1024,
-    signal,
-    onProgress,
-    onStatus,
-    getAuthToken,
+  const videoUrl = await new Promise<string>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Reel upload cancelled.'));
+      return;
+    }
+
+    const uploadTask = uploadBytesResumable(storageRef, file, {
+      contentType: file.type && file.type.startsWith('video/') ? file.type : 'video/mp4',
+      customMetadata: {
+        userId: effectiveUid,
+        reelId,
+      },
+    });
+
+    const onAbort = () => {
+      uploadTask.cancel();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    uploadTask.on(
+      'state_changed',
+      (snapshot) => {
+        if (snapshot.totalBytes > 0) {
+          const pct = Math.min(95, Math.max(2, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 95)));
+          onProgress?.(pct);
+        }
+      },
+      (err) => {
+        signal?.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+      async () => {
+        signal?.removeEventListener('abort', onAbort);
+        try {
+          const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
+          resolve(downloadUrl);
+        } catch (err) {
+          reject(err);
+        }
+      }
+    );
   });
-
-  // Normalize MOV/non-MP4 reels via Cloudinary f_mp4 delivery when needed for universal playback
-  const rawUrl = cldResult.secure_url;
-  const videoUrl =
-    cldResult.format && !['mp4', 'webm'].includes(cldResult.format.toLowerCase()) && rawUrl.includes('/video/upload/')
-      ? rawUrl.replace('/video/upload/', '/video/upload/f_mp4,q_auto:good/').replace(/\.[^/.?#]+(\?.*)?$/i, '.mp4')
-      : rawUrl;
-  const storagePath = `cloudinary/${cldResult.public_id}`.slice(0, 300);
-  const storageRef = ref(storage, `reels/${authorUid}/${reelId}.mp4`);
 
   let uploadedThumbUrl = '';
   if (thumbnailBlob && thumbnailBlob.size > 0) {
     onStatus?.('Saving reel cover thumbnail...');
     try {
-      const thumbFile = new File([thumbnailBlob], `${reelId}_thumb.jpg`, { type: 'image/jpeg' });
-      const thumbRes = await uploadToCloudinaryUnsigned(thumbFile, {
-        folder: 'temple-cinema/reel-thumbnails',
-        signal,
-        getAuthToken,
+      const thumbRef = ref(storage, `reels/${effectiveUid}/${timestamp}_thumb.jpg`);
+      const thumbSnap = await uploadBytes(thumbRef, thumbnailBlob, {
+        contentType: 'image/jpeg',
       });
-      uploadedThumbUrl = thumbRes.secure_url || '';
+      uploadedThumbUrl = await getDownloadURL(thumbSnap.ref);
     } catch {
       uploadedThumbUrl = '';
     }
   }
-  const resolvedThumbUrl =
-    uploadedThumbUrl ||
-    movie?.posterUrl?.trim() ||
-    deriveCloudinaryPosterUrl(videoUrl) ||
-    '';
+  const resolvedThumbUrl = uploadedThumbUrl || movie?.posterUrl?.trim() || '';
 
   const cleanCaption = caption.trim().slice(0, 400);
   const cleanTitle = (title || '').trim().slice(0, 120);
   const docPayload: Record<string, unknown> = {
     reelId,
-    authorUid,
+    userId: effectiveUid,
+    authorUid: effectiveUid,
     authorName: authorName.trim().slice(0, 40) || 'Member',
     authorAvatarUrl: authorAvatarUrl.slice(0, 1000),
     videoUrl: videoUrl.slice(0, 1200),
@@ -969,27 +1162,17 @@ export async function uploadReelVideo(params: {
   }
 
   onStatus?.('Publishing reel to feed...');
+  onProgress?.(98);
   try {
-    const profileRef = doc(db, 'profiles', authorUid);
+    const profileRef = doc(db, 'profiles', effectiveUid);
     const profileSnap = await getDoc(profileRef).catch(() => null);
-    if (profileSnap && !profileSnap.exists()) {
-      const fallbackUsername =
-        (authorUsername && /^[a-zA-Z0-9_.]{3,30}$/.test(authorUsername)
-          ? authorUsername
-          : `temple_${authorUid.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 8) || 'user'}`
-        ).slice(0, 30);
-      await setDoc(profileRef, {
-        uid: authorUid,
+    if (!profileSnap || !profileSnap.exists()) {
+      await ensureMemberProfileWithUsername({
+        uid: effectiveUid,
         displayName: String(docPayload.authorName),
-        username: fallbackUsername,
-        bio: '',
         avatarUrl: String(docPayload.authorAvatarUrl),
-        followersCount: 0,
-        followingCount: 0,
-        reelsCount: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+        preferredUsername: authorUsername,
+      }).catch(() => null);
     }
 
     const batch = writeBatch(db);
@@ -999,16 +1182,19 @@ export async function uploadReelVideo(params: {
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
+    await updateDoc(doc(db, 'users', effectiveUid), {
+      reelsCount: increment(1),
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+    onProgress?.(100);
   } catch (err) {
-    if (!storagePath.startsWith('cloudinary/')) {
-      await deleteObject(storageRef).catch(() => {});
-    }
+    await deleteObject(storageRef).catch(() => {});
     handleFirestoreError(err, OperationType.CREATE, `reels/${reelId}`);
   }
 
   return {
     reelId,
-    authorUid,
+    authorUid: effectiveUid,
     authorName: String(docPayload.authorName),
     authorUsername,
     authorAvatarUrl: String(docPayload.authorAvatarUrl),
@@ -1076,13 +1262,35 @@ export async function fetchReelById(reelId: string): Promise<ReelPost | null> {
 }
 
 export async function fetchUserReels(uid: string): Promise<ReelPost[]> {
+  if (!uid) return [];
+  await waitForAuthReady().catch(() => null);
   const path = 'reels';
   try {
-    const q = query(collection(db, 'reels'), where('authorUid', '==', uid), limit(30));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => mapReelPost(d.id, d.data() as Record<string, unknown>))
-      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+    const [byUserIdSnap, byAuthorSnap] = await Promise.all([
+      getDocs(
+        query(collection(db, 'reels'), where('userId', '==', uid), orderBy('createdAt', 'desc'), limit(30))
+      ).catch(() =>
+        getDocs(query(collection(db, 'reels'), where('userId', '==', uid), limit(30)))
+      ),
+      getDocs(
+        query(collection(db, 'reels'), where('authorUid', '==', uid), orderBy('createdAt', 'desc'), limit(30))
+      ).catch(() =>
+        getDocs(query(collection(db, 'reels'), where('authorUid', '==', uid), limit(30)))
+      ),
+    ]);
+
+    const merged = new Map<string, ReelPost>();
+    for (const d of byUserIdSnap.docs) {
+      const mapped = mapReelPost(d.id, d.data() as Record<string, unknown>);
+      merged.set(mapped.reelId, mapped);
+    }
+    for (const d of byAuthorSnap.docs) {
+      const mapped = mapReelPost(d.id, d.data() as Record<string, unknown>);
+      if (!merged.has(mapped.reelId)) {
+        merged.set(mapped.reelId, mapped);
+      }
+    }
+    return Array.from(merged.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -1579,30 +1787,109 @@ export function subscribeChatMessages(
   onChange: (messages: PrivateChatMessage[]) => void,
   onError?: (err: unknown) => void
 ): () => void {
-  const path = `chats/${chatId}/messages`;
-  // Query strictly by chat subcollection ordered by createdAt (NO sender/participant UID filter!)
-  const q = query(
+  if (!chatId || !myUid) {
+    onChange([]);
+    return () => {};
+  }
+
+  const directMap = new Map<string, PrivateChatMessage>();
+  const legacyMap = new Map<string, PrivateChatMessage>();
+  let directReady = false;
+  let legacyReady = false;
+
+  const emitMerged = () => {
+    const combined = new Map<string, PrivateChatMessage>(legacyMap);
+    for (const [id, msg] of directMap.entries()) {
+      combined.set(id, msg);
+    }
+    const list = Array.from(combined.values()).sort((a, b) => a.createdAtMs - b.createdAtMs);
+    onChange(list);
+  };
+
+  let unsubDirect: (() => void) | null = null;
+  let unsubFallback: (() => void) | null = null;
+
+  const attachFallbackDirectQuery = () => {
+    const qFallback = query(
+      collection(db, 'messages'),
+      where('participants', 'array-contains', myUid),
+      limit(250)
+    );
+    unsubFallback = onSnapshot(
+      qFallback,
+      (snap) => {
+        directMap.clear();
+        for (const d of snap.docs) {
+          const mapped = mapChatMessage(d.id, d.data() as Record<string, unknown>);
+          if (mapped.chatId === chatId) {
+            directMap.set(mapped.messageId, mapped);
+          }
+        }
+        directReady = true;
+        emitMerged();
+      },
+      (err) => {
+        console.error('[PrivateChat listener] Fallback direct query error:', err);
+        if (!legacyReady) onError?.(err);
+      }
+    );
+  };
+
+  const qDirect = query(
+    collection(db, 'messages'),
+    where('participants', 'array-contains', myUid),
+    where('chatId', '==', chatId),
+    orderBy('createdAt', 'asc'),
+    limit(200)
+  );
+
+  unsubDirect = onSnapshot(
+    qDirect,
+    (snap) => {
+      directMap.clear();
+      for (const d of snap.docs) {
+        const mapped = mapChatMessage(d.id, d.data() as Record<string, unknown>);
+        directMap.set(mapped.messageId, mapped);
+      }
+      directReady = true;
+      emitMerged();
+    },
+    (err) => {
+      console.warn('[PrivateChat listener] Primary messages query fallback triggered:', err);
+      unsubDirect?.();
+      unsubDirect = null;
+      attachFallbackDirectQuery();
+    }
+  );
+
+  const legacyPath = `chats/${chatId}/messages`;
+  const qLegacy = query(
     collection(db, 'chats', chatId, 'messages'),
     orderBy('createdAt', 'asc'),
     limit(200)
   );
-  return onSnapshot(
-    q,
+  const unsubLegacy = onSnapshot(
+    qLegacy,
     (snap) => {
-      const list = snap.docs
-        .map((d) => mapChatMessage(d.id, d.data() as Record<string, unknown>))
-        .sort((a, b) => a.createdAtMs - b.createdAtMs);
-      const fromOtherUsers = list.filter((m) => m.senderUid !== myUid).length;
-      console.info(
-        `[PrivateChat listener] path=${path} totalDocs=${list.length} fromOtherUsers=${fromOtherUsers}`
-      );
-      onChange(list);
+      legacyMap.clear();
+      for (const d of snap.docs) {
+        const mapped = mapChatMessage(d.id, d.data() as Record<string, unknown>);
+        legacyMap.set(mapped.messageId, mapped);
+      }
+      legacyReady = true;
+      emitMerged();
     },
     (err) => {
-      console.error(`[PrivateChat listener] Error on ${path}:`, err);
-      onError?.(err);
+      console.warn(`[PrivateChat listener] Legacy subcollection warning on ${legacyPath}:`, err);
+      if (!directReady) onError?.(err);
     }
   );
+
+  return () => {
+    unsubDirect?.();
+    unsubFallback?.();
+    unsubLegacy();
+  };
 }
 
 export async function markChatAsRead(chatId: string, myUid: string): Promise<void> {
@@ -1632,7 +1919,15 @@ export async function sendPrivateMessage(params: {
   sharedMovie?: SharedMovieCard;
 }): Promise<string> {
   const { sender, recipient, text, messageType = 'text', sharedReel, sharedMovie } = params;
-  const { chatId, participantA, participantB } = buildPrivateChatId(sender.uid, recipient.uid);
+  await waitForAuthReady();
+  const currentUser = auth.currentUser;
+  const senderUid = currentUser?.uid || sender.uid;
+  if (!currentUser || !senderUid) {
+    throw new Error('Please log in to send messages.');
+  }
+  await getFreshIdToken(false).catch(() => null);
+
+  const { chatId, participantA, participantB } = buildPrivateChatId(senderUid, recipient.uid);
   const cleanText = text.trim().slice(0, 1000);
   const previewText =
     cleanText ||
@@ -1644,18 +1939,18 @@ export async function sendPrivateMessage(params: {
 
   const chatRef = doc(db, 'chats', chatId);
   const messageId = makeId('pmsg');
-  const messageRef = doc(db, 'chats', chatId, 'messages', messageId);
+  const directMessageRef = doc(db, 'messages', messageId);
 
   try {
     const chatSnap = await getDoc(chatRef);
     const batch = writeBatch(db);
 
     const participantNames = {
-      [sender.uid]: sender.displayName.slice(0, 40) || 'Member',
+      [senderUid]: sender.displayName.slice(0, 40) || 'Member',
       [recipient.uid]: recipient.displayName.slice(0, 40) || 'Member',
     };
     const participantAvatars = {
-      [sender.uid]: (sender.avatarUrl || '').slice(0, 1000),
+      [senderUid]: (sender.avatarUrl || '').slice(0, 1000),
       [recipient.uid]: (recipient.avatarUrl || '').slice(0, 1000),
     };
 
@@ -1669,10 +1964,10 @@ export async function sendPrivateMessage(params: {
         participantAvatars,
         lastMessageText: previewText.slice(0, 300),
         lastMessageType: messageType,
-        lastSenderUid: sender.uid,
+        lastSenderUid: senderUid,
         lastMessageAt: serverTimestamp(),
         unreadCounts: {
-          [sender.uid]: 0,
+          [senderUid]: 0,
           [recipient.uid]: 1,
         },
         createdAt: serverTimestamp(),
@@ -1686,24 +1981,28 @@ export async function sendPrivateMessage(params: {
         participantAvatars,
         lastMessageText: previewText.slice(0, 300),
         lastMessageType: messageType,
-        lastSenderUid: sender.uid,
+        lastSenderUid: senderUid,
         lastMessageAt: serverTimestamp(),
         unreadCounts: {
-          [sender.uid]: 0,
+          [senderUid]: 0,
           [recipient.uid]: prevRecipientUnread + 1,
         },
         updatedAt: serverTimestamp(),
       });
     }
 
-    const msgPayload: Record<string, unknown> = {
+    const directMsgPayload: Record<string, unknown> = {
       messageId,
+      id: messageId,
       chatId,
       participantA,
       participantB,
       participants: [participantA, participantB],
-      senderUid: sender.uid,
+      senderId: senderUid,
+      receiverId: recipient.uid,
+      senderUid,
       senderName: sender.displayName.slice(0, 40) || 'Member',
+      senderAvatar: (sender.avatarUrl || '').slice(0, 1000),
       text: cleanText,
       messageType,
       reactions: {},
@@ -1711,19 +2010,19 @@ export async function sendPrivateMessage(params: {
       updatedAt: serverTimestamp(),
     };
     if (sender.username && sender.username.trim().length >= 3) {
-      msgPayload.senderUsername = sender.username.trim().slice(0, 30);
+      directMsgPayload.senderUsername = sender.username.trim().slice(0, 30);
     }
-    if (sharedReel) msgPayload.sharedReel = sharedReel;
-    if (sharedMovie) msgPayload.sharedMovie = sharedMovie;
+    if (sharedReel) directMsgPayload.sharedReel = sharedReel;
+    if (sharedMovie) directMsgPayload.sharedMovie = sharedMovie;
 
-    batch.set(messageRef, msgPayload);
+    batch.set(directMessageRef, directMsgPayload);
 
-    if (recipient.uid !== sender.uid) {
+    if (recipient.uid !== senderUid) {
       const notifId = makeId('notif');
       batch.set(doc(db, 'users', recipient.uid, 'notifications', notifId), {
         notificationId: notifId,
         recipientUid: recipient.uid,
-        actorUid: sender.uid,
+        actorUid: senderUid,
         actorName: sender.displayName.slice(0, 40) || 'Member',
         actorAvatarUrl: (sender.avatarUrl || '').slice(0, 1000),
         type: 'message' as NotificationType,
@@ -1739,7 +2038,7 @@ export async function sendPrivateMessage(params: {
     if (messageType === 'text' && cleanText) {
       void createMentionNotifications({
         text: cleanText,
-        actorUid: sender.uid,
+        actorUid: senderUid,
         actorName: sender.displayName,
         actorAvatarUrl: sender.avatarUrl,
         targetId: chatId,
@@ -1749,7 +2048,7 @@ export async function sendPrivateMessage(params: {
 
     return chatId;
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `chats/${chatId}/messages/${messageId}`);
+    handleFirestoreError(err, OperationType.WRITE, `messages/${messageId}`);
   }
 }
 
@@ -1757,16 +2056,22 @@ export async function softDeletePrivateChatMessage(
   chatId: string,
   messageId: string
 ): Promise<void> {
-  const path = `chats/${chatId}/messages/${messageId}`;
+  const directPath = `messages/${messageId}`;
+  const patch = {
+    deleted: true,
+    deletedAt: serverTimestamp(),
+    text: '[Message deleted]',
+    updatedAt: serverTimestamp(),
+  };
   try {
-    await updateDoc(doc(db, 'chats', chatId, 'messages', messageId), {
-      deleted: true,
-      deletedAt: serverTimestamp(),
-      text: '[Message deleted]',
-      updatedAt: serverTimestamp(),
-    });
+    const directSnap = await getDoc(doc(db, 'messages', messageId)).catch(() => null);
+    if (directSnap?.exists()) {
+      await updateDoc(doc(db, 'messages', messageId), patch);
+      return;
+    }
+    await updateDoc(doc(db, 'chats', chatId, 'messages', messageId), patch);
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+    handleFirestoreError(err, OperationType.UPDATE, directPath);
   }
 }
 
@@ -1796,8 +2101,16 @@ export async function togglePrivateMessageReaction(params: {
     nextReactions[cleanEmoji] = [...current, myUid];
   }
 
-  const path = `chats/${chatId}/messages/${message.messageId}`;
+  const path = `messages/${message.messageId}`;
   try {
+    const directSnap = await getDoc(doc(db, 'messages', message.messageId)).catch(() => null);
+    if (directSnap?.exists()) {
+      await updateDoc(doc(db, 'messages', message.messageId), {
+        reactions: nextReactions,
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
     await updateDoc(doc(db, 'chats', chatId, 'messages', message.messageId), {
       reactions: nextReactions,
       updatedAt: serverTimestamp(),

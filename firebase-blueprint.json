@@ -176,6 +176,18 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "followerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "followingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -189,6 +201,12 @@
       "type": "object",
       "properties": {
         "reelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
@@ -1542,10 +1560,16 @@
     },
     "MessengerUser": {
       "title": "MessengerUser",
-      "description": "Non-PII presence, active-status privacy, and Messenger short-note record for a signed-in user.",
+      "description": "Non-PII user directory, presence, active-status privacy, and Messenger short-note record for a signed-in user.",
       "type": "object",
       "properties": {
         "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
@@ -1556,10 +1580,40 @@
           "minLength": 1,
           "maxLength": 40
         },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-zA-Z0-9_.]+$"
+        },
         "avatar": {
           "type": "string",
           "minLength": 0,
           "maxLength": 1000
+        },
+        "avatarUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "bio": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "followersCount": {
+          "type": "number"
+        },
+        "followingCount": {
+          "type": "number"
+        },
+        "reelsCount": {
+          "type": "number"
         },
         "isOnline": {
           "type": "boolean"
@@ -1581,6 +1635,10 @@
           "maxLength": 80
         },
         "noteUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
           "type": "string",
           "format": "date-time"
         },
@@ -2442,6 +2500,39 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "room", "userId", "username", "text", "likedBy", "reactions", "createdAt", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Top-level 1:1 user-to-user direct message document scoped strictly to sender and receiver.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "chatId": { "type": "string", "minLength": 3, "maxLength": 256 },
+        "participantA": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participantB": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "participants": { "type": "array" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "receiverId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "senderUsername": { "type": "string", "minLength": 3, "maxLength": 30 },
+        "senderAvatar": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "text": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "messageType": { "type": "string", "enum": ["text", "reel", "movie"] },
+        "sharedReel": { "type": "object" },
+        "sharedMovie": { "type": "object" },
+        "reactions": { "type": "object" },
+        "deleted": { "type": "boolean" },
+        "deletedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "messageId", "chatId", "participantA", "participantB", "participants",
+        "senderId", "receiverId", "senderUid", "senderName", "text",
+        "messageType", "reactions", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -2604,6 +2695,10 @@
     "/communityMessages/{messageId}": {
       "schema": { "$ref": "#/entities/CommunityMessage" },
       "description": "Shared community group chat messages across #general, #requests, and #drops."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Top-level 1:1 user-to-user direct messages readable and writable strictly by sender and receiver."
     }
   }
 }

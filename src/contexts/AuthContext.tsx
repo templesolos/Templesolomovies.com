@@ -31,7 +31,9 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
+  authPersistenceReady,
   db,
+  getFreshIdToken,
   googleProvider,
   handleFirestoreError,
   OperationType,
@@ -266,14 +268,42 @@ function ensureUserDocuments(
       if (!mSnap.exists()) {
         await setDoc(messengerUserRef, {
           id: user.uid,
+          uid: user.uid,
           name: displayName,
+          displayName,
+          username: syncedUsername,
           avatar: existingAvatarUrl,
+          avatarUrl: existingAvatarUrl,
+          bio: existingBio,
+          followersCount: ensuredMember.followersCount ?? 0,
+          followingCount: ensuredMember.followingCount ?? 0,
+          reelsCount: ensuredMember.reelsCount ?? 0,
           isOnline: true,
           lastSeen: serverTimestamp(),
           showActive: true,
           note: '',
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+      } else {
+        const existingM = mSnap.data() as Record<string, unknown>;
+        if (
+          existingM.username !== syncedUsername ||
+          existingM.displayName !== displayName ||
+          existingM.uid !== user.uid ||
+          existingM.avatarUrl !== existingAvatarUrl
+        ) {
+          await updateDoc(messengerUserRef, {
+            uid: user.uid,
+            name: displayName,
+            displayName,
+            username: syncedUsername,
+            avatar: existingAvatarUrl,
+            avatarUrl: existingAvatarUrl,
+            bio: existingBio,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, messengerUserPath);
@@ -355,91 +385,102 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (!nextUser) {
-        setProfile(null);
-        setSavedMovies([]);
-        setIsAdmin(false);
-        return;
-      }
+    let active = true;
+    let unsub: (() => void) | null = null;
 
-      const isBootstrapAdmin = Boolean(
-        nextUser.emailVerified &&
-          nextUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL
-      );
-
-      let cachedDisplayName = sanitizeDisplayName(nextUser.displayName || '', nextUser.email);
-      let cachedAdmin = isBootstrapAdmin;
-      try {
-        const rawHint = localStorage.getItem(`tsm_auth_hint_${nextUser.uid}`);
-        if (rawHint) {
-          const parsed = JSON.parse(rawHint) as { displayName?: string; isAdmin?: boolean };
-          if (parsed.displayName) cachedDisplayName = parsed.displayName;
-          if (!isBootstrapAdmin && typeof parsed.isAdmin === 'boolean') cachedAdmin = parsed.isAdmin;
+    void authPersistenceReady.then(() => {
+      if (!active) return;
+      unsub = onAuthStateChanged(auth, async (nextUser) => {
+        if (!active) return;
+        setUser(nextUser);
+        setAuthReady(true);
+        if (!nextUser) {
+          setProfile(null);
+          setSavedMovies([]);
+          setIsAdmin(false);
+          return;
         }
-      } catch {
-        // Ignore cache read error
-      }
 
-      setIsAdmin(cachedAdmin);
-      setProfile({
-        uid: nextUser.uid,
-        displayName: cachedDisplayName,
-      });
+        const isBootstrapAdmin = Boolean(
+          nextUser.emailVerified &&
+            nextUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL
+        );
 
-      // Run Firestore user doc sync in background so auth & admin UI are instant
-      void ensureUserDocuments(nextUser).catch(() => {
-        // Error already logged cleanly by handleFirestoreError
-      });
-
-      if (!isBootstrapAdmin) {
-        const adminPath = `admins/${nextUser.uid}`;
-        let resolvedAdmin = false;
+        let cachedDisplayName = sanitizeDisplayName(nextUser.displayName || '', nextUser.email);
+        let cachedAdmin = isBootstrapAdmin;
         try {
-          const [adminSnap, memberSnap] = await Promise.all([
-            getDocFromServer(doc(db, 'admins', nextUser.uid)).catch(() => null),
-            getDocFromServer(doc(db, 'profiles', nextUser.uid)).catch(() => null),
-          ]);
-          const hasAdminDoc = Boolean(adminSnap?.exists());
-          const profileRole =
-            memberSnap && memberSnap.exists()
-              ? (memberSnap.data() as { role?: unknown }).role
-              : undefined;
-          resolvedAdmin = hasAdminDoc || profileRole === 'admin';
-          setIsAdmin(resolvedAdmin);
-          console.log('[Auth] Admin role check:', {
-            uid: nextUser.uid,
-            role: resolvedAdmin ? 'admin' : 'user',
-          });
-          try {
-            localStorage.setItem(
-              `tsm_auth_hint_${nextUser.uid}`,
-              JSON.stringify({ displayName: cachedDisplayName, isAdmin: resolvedAdmin })
-            );
-          } catch {
-            // Ignore cache write error
+          const rawHint = localStorage.getItem(`tsm_auth_hint_${nextUser.uid}`);
+          if (rawHint) {
+            const parsed = JSON.parse(rawHint) as { displayName?: string; isAdmin?: boolean };
+            if (parsed.displayName) cachedDisplayName = parsed.displayName;
+            if (!isBootstrapAdmin && typeof parsed.isAdmin === 'boolean') cachedAdmin = parsed.isAdmin;
           }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (!msg.includes('client is offline')) {
+        } catch {
+          // Ignore cache read error
+        }
+
+        setIsAdmin(cachedAdmin);
+        setProfile({
+          uid: nextUser.uid,
+          displayName: cachedDisplayName,
+        });
+
+        // Run Firestore user doc sync in background so auth & admin UI are instant
+        void ensureUserDocuments(nextUser).catch(() => {
+          // Error already logged cleanly by handleFirestoreError
+        });
+
+        if (!isBootstrapAdmin) {
+          const adminPath = `admins/${nextUser.uid}`;
+          let resolvedAdmin = false;
+          try {
+            const [adminSnap, memberSnap] = await Promise.all([
+              getDocFromServer(doc(db, 'admins', nextUser.uid)).catch(() => null),
+              getDocFromServer(doc(db, 'profiles', nextUser.uid)).catch(() => null),
+            ]);
+            const hasAdminDoc = Boolean(adminSnap?.exists());
+            const profileRole =
+              memberSnap && memberSnap.exists()
+                ? (memberSnap.data() as { role?: unknown }).role
+                : undefined;
+            resolvedAdmin = hasAdminDoc || profileRole === 'admin';
+            setIsAdmin(resolvedAdmin);
+            console.log('[Auth] Admin role check:', {
+              uid: nextUser.uid,
+              role: resolvedAdmin ? 'admin' : 'user',
+            });
             try {
-              handleFirestoreError(err, OperationType.GET, adminPath);
+              localStorage.setItem(
+                `tsm_auth_hint_${nextUser.uid}`,
+                JSON.stringify({ displayName: cachedDisplayName, isAdmin: resolvedAdmin })
+              );
             } catch {
-              // Error already logged cleanly by handleFirestoreError; keep auth session alive
+              // Ignore cache write error
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (!msg.includes('client is offline')) {
+              try {
+                handleFirestoreError(err, OperationType.GET, adminPath);
+              } catch {
+                // Error already logged cleanly by handleFirestoreError; keep auth session alive
+              }
             }
           }
+        } else {
+          console.log('[Auth] Admin role check:', {
+            uid: nextUser.uid,
+            role: 'admin',
+            bootstrap: true,
+          });
         }
-      } else {
-        console.log('[Auth] Admin role check:', {
-          uid: nextUser.uid,
-          role: 'admin',
-          bootstrap: true,
-        });
-      }
+      });
     });
-    return unsub;
+
+    return () => {
+      active = false;
+      unsub?.();
+    };
   }, []);
 
   // Sync user's public profile & saved watchlist only when authenticated
@@ -762,10 +803,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       const messengerPayload: Record<string, unknown> = {
+        uid: user.uid,
         name: cleanName,
+        displayName: cleanName,
         updatedAt: serverTimestamp(),
       };
-      if (cleanAvatar !== undefined) messengerPayload.avatar = cleanAvatar;
+      if (resolvedUsername) messengerPayload.username = resolvedUsername;
+      if (cleanBio !== undefined) messengerPayload.bio = cleanBio;
+      if (cleanAvatar !== undefined) {
+        messengerPayload.avatar = cleanAvatar;
+        messengerPayload.avatarUrl = cleanAvatar;
+      }
       await updateDoc(doc(db, 'users', user.uid), messengerPayload).catch(() => {});
     },
     [user, profile?.username, profile?.avatarUrl]
@@ -808,8 +856,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const getIdToken = useCallback(async (forceRefresh = false) => {
-    if (!auth.currentUser) return null;
-    return auth.currentUser.getIdToken(forceRefresh);
+    return getFreshIdToken(forceRefresh);
   }, []);
 
   return (

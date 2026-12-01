@@ -215,7 +215,7 @@ export async function streamGeminiChat(
 
     const resolvedReply = (finalReply || accumulatedText).trim();
     if (!resolvedReply) {
-      throw new Error('Gemini AI returned an empty response. Tap Retry to ask again.');
+      throw new Error('EMPTY_SSE_STREAM');
     }
 
     return {
@@ -229,6 +229,48 @@ export async function streamGeminiChat(
     }
     if (signal?.aborted) {
       throw err;
+    }
+
+    const msg = err instanceof Error ? err.message : String(err || '');
+    const canFallbackToJson =
+      msg === 'EMPTY_SSE_STREAM' ||
+      err instanceof TypeError ||
+      /stream interrupted|Response body unavailable/i.test(msg);
+
+    if (canFallbackToJson && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      try {
+        const fallbackEndpoint = mode === 'concierge' ? '/api/ai/chat' : '/api/gemini';
+        const fallbackResp = await fetch(resolveApiUrl(fallbackEndpoint), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({ message, history }),
+          signal,
+        });
+        if (fallbackResp.ok) {
+          const fallbackData = (await fallbackResp.json()) as {
+            reply?: string;
+            sources?: GeminiSseSource[];
+            model?: string;
+          };
+          if (fallbackData?.reply?.trim()) {
+            onChunk(fallbackData.reply, fallbackData.reply);
+            return {
+              reply: fallbackData.reply,
+              sources: Array.isArray(fallbackData.sources) ? fallbackData.sources : [],
+              model: fallbackData.model,
+            };
+          }
+        }
+      } catch {
+        // Surface standard connectivity error below
+      }
+    }
+
+    if (msg === 'EMPTY_SSE_STREAM') {
+      throw new Error('Gemini AI returned an empty response. Tap Retry to ask again.');
     }
     if (err instanceof TypeError || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
       throw new Error("Connection lost. Check your network and tap Retry.");
