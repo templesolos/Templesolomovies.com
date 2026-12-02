@@ -115,13 +115,10 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
             type="button"
             onClick={() => setIsMinimizedToPill(false)}
             aria-label={`Restore music player for ${currentTrack.title}`}
-            className="min-h-[48px] min-w-[48px] inline-flex items-center gap-2 rounded-full border border-[#E5A93B]/60 bg-[#09090B]/95 px-3 shadow-2xl backdrop-blur-md text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer touch-manipulation"
+            className="studio-glass min-h-[48px] min-w-[48px] inline-flex items-center gap-2 rounded-full border-[#E6A93C]/50 px-3 text-[#FAFAFA] hover:border-[#F5C563] cursor-pointer touch-manipulation transition-all"
           >
-            <span className="relative flex h-8 w-8 items-center justify-center rounded-full bg-[#E5A93B] text-[#09090B] shrink-0">
+            <span className="studio-btn-gold relative flex h-8 w-8 items-center justify-center rounded-full shrink-0">
               <Music2 className="h-4 w-4" aria-hidden="true" />
-              {isPlaying && (
-                <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 border border-[#09090B] animate-pulse" />
-              )}
             </span>
             <span className="max-w-[110px] truncate text-xs font-semibold">
               {currentTrack.title}
@@ -144,12 +141,12 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
               ? { transform: `translateY(${swipeOffsetY}px)` }
               : undefined
           }
-          className="fixed left-2 right-2 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] lg:left-auto lg:right-5 lg:bottom-20 lg:w-[430px] z-30 rounded-2xl border border-[#E5A93B]/45 bg-[#09090B] shadow-md lg:shadow-2xl overflow-hidden touch-manipulation transition-transform duration-150"
+          className="studio-glass fixed left-2 right-2 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] lg:left-auto lg:right-5 lg:bottom-20 lg:w-[430px] z-30 rounded-2xl border-[#E6A93C]/35 overflow-hidden touch-manipulation transition-transform duration-150"
         >
-          {/* Thin Top Progress Line */}
-          <div className="h-1 w-full bg-[#27272A]">
+          {/* Luminous Top Progress Line */}
+          <div className="h-1 w-full bg-white/[0.08]">
             <div
-              className="h-full bg-[#E5A93B] transition-[width] duration-200"
+              className="h-full bg-gradient-to-r from-[#E6A93C] to-[#F5C563] shadow-[0_0_12px_rgba(230,169,60,0.45)] transition-[width] duration-200"
               style={{ width: `${progressPct}%` }}
             />
           </div>
@@ -169,11 +166,11 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                 <img
                   src={currentTrack.artworkUrl}
                   alt={`${currentTrack.title} cover`}
-                  className="h-10 w-10 rounded-lg border border-[#27272A] object-cover shrink-0"
+                  className="h-10 w-10 rounded-xl border border-white/[0.12] object-cover shrink-0 shadow-md"
                 />
               ) : (
-                <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#27272A] bg-[#18181B] shrink-0">
-                  <Music2 className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] shrink-0">
+                  <Music2 className="h-4 w-4 text-[#E6A93C]" aria-hidden="true" />
                 </div>
               )}
 
@@ -191,7 +188,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                 type="button"
                 onClick={() => void togglePlayPause()}
                 aria-label={isPlaying ? 'Pause music' : 'Play music'}
-                className="h-12 w-12 flex items-center justify-center rounded-xl bg-[#E5A93B] text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.96] transition-all touch-manipulation cursor-pointer"
+                className="studio-btn-gold h-12 w-12 flex items-center justify-center rounded-xl active:scale-[0.96] touch-manipulation cursor-pointer"
               >
                 {isPlaying ? (
                   <Pause className="h-5 w-5 fill-current" aria-hidden="true" />
@@ -204,7 +201,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                 type="button"
                 onClick={() => void nextTrack()}
                 aria-label="Next track"
-                className="h-12 w-12 flex items-center justify-center rounded-xl border border-[#27272A] bg-[#111114] text-[#FAFAFA] hover:border-[#E5A93B] hover:text-[#E5A93B] touch-manipulation cursor-pointer"
+                className="h-12 w-12 flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218]/90 text-[#FAFAFA] hover:border-[#E6A93C] hover:text-[#F5C563] touch-manipulation cursor-pointer transition-colors"
               >
                 <SkipForward className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -213,7 +210,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                 type="button"
                 onClick={dismissMiniPlayer}
                 aria-label="Close music mini player"
-                className="h-12 w-12 flex items-center justify-center rounded-xl text-[#71717A] hover:text-[#FAFAFA] touch-manipulation cursor-pointer"
+                className="h-12 w-12 flex items-center justify-center rounded-xl text-[#71717A] hover:text-[#FAFAFA] touch-manipulation cursor-pointer transition-colors"
               >
                 <X className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -233,7 +230,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl border border-[#E5A93B]/45 bg-[#09090B] px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-6 shadow-2xl space-y-5"
+            className="studio-glass studio-stage-aura w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border-[#E6A93C]/35 px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:p-6 space-y-5"
           >
             {/* Header Bar */}
             <div className="flex items-center justify-between gap-2">
@@ -353,7 +350,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                 type="button"
                 onClick={() => void prevTrack()}
                 aria-label="Previous track"
-                className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-full border border-[#27272A] bg-[#111114] text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
+                className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-full border border-white/[0.1] bg-[#121218] text-[#FAFAFA] hover:border-[#E6A93C] cursor-pointer transition-colors"
               >
                 <SkipBack className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -362,7 +359,7 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                 type="button"
                 onClick={() => void togglePlayPause()}
                 aria-label={isPlaying ? 'Pause' : 'Play'}
-                className="h-14 w-14 flex items-center justify-center rounded-full bg-[#E5A93B] text-[#09090B] hover:bg-[#F0B84F] shadow-lg active:scale-[0.96] transition-all cursor-pointer"
+                className="studio-btn-gold h-14 w-14 flex items-center justify-center rounded-full active:scale-[0.96] cursor-pointer"
               >
                 {isPlaying ? (
                   <Pause className="h-6 w-6 fill-current" aria-hidden="true" />
@@ -375,17 +372,17 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                 type="button"
                 onClick={() => void nextTrack()}
                 aria-label="Next track"
-                className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-full border border-[#27272A] bg-[#111114] text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
+                className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-full border border-white/[0.1] bg-[#121218] text-[#FAFAFA] hover:border-[#E6A93C] cursor-pointer transition-colors"
               >
                 <SkipForward className="h-5 w-5" aria-hidden="true" />
               </button>
             </div>
 
             {/* Playback Speed Controls */}
-            <div className="rounded-xl border border-[#27272A] bg-[#111114] p-3 space-y-2">
+            <div className="studio-card rounded-2xl p-3.5 space-y-2.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-[#FAFAFA]">Playback speed</span>
-                <span className="font-mono text-[#E5A93B]">{playbackRate}x</span>
+                <span className="font-mono text-[#F5C563] tabular-nums">{playbackRate}x</span>
               </div>
               <div className="grid grid-cols-5 gap-2">
                 {PLAYBACK_RATES.map((rate) => {
@@ -395,10 +392,10 @@ export const MusicPlayerBar = memo(function MusicPlayerBar() {
                       key={rate}
                       type="button"
                       onClick={() => setPlaybackRate(rate)}
-                      className={`min-h-[48px] rounded-xl font-mono text-xs font-semibold border transition-colors cursor-pointer ${
+                      className={`min-h-[46px] rounded-xl font-mono text-xs font-semibold border transition-all cursor-pointer ${
                         active
-                          ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
-                          : 'border-[#27272A] bg-[#09090B] text-[#D4D4D8] hover:border-[#E5A93B]'
+                          ? 'studio-btn-gold border-transparent font-bold'
+                          : 'border-white/[0.08] bg-[#0B0B10] text-[#D4D4D8] hover:border-[#E6A93C]/50'
                       }`}
                     >
                       {rate}x

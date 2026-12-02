@@ -52,7 +52,7 @@ export interface CodedGameError extends Error {
   code: string;
 }
 
-const VALID_GAME_IDS = new Set<ArcadeGameId>(['ludo', 'runner', 'football', 'blocks']);
+const VALID_GAME_IDS = new Set<ArcadeGameId>(['ludo', 'runner', 'football', 'blocks', 'whot']);
 const ROOM_CODE_REGEX = /^[A-Z0-9_-]{4,24}$/;
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const DEFAULT_GAME_ICE_SERVERS: RTCIceServer[] = [

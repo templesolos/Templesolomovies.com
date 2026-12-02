@@ -2533,6 +2533,23 @@
         "senderId", "receiverId", "senderUid", "senderName", "text",
         "messageType", "reactions", "createdAt", "updatedAt"
       ]
+    },
+    "GameSettings": {
+      "title": "GameSettings",
+      "description": "Per-game preferences (sound, vibration, difficulty, and Nigerian Whot house rules) stored per authenticated user.",
+      "type": "object",
+      "properties": {
+        "gameId": { "type": "string", "enum": ["chess", "football", "blocks", "whot"] },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "soundEnabled": { "type": "boolean" },
+        "vibrationEnabled": { "type": "boolean" },
+        "difficulty": { "type": "string", "enum": ["easy", "normal", "hard"] },
+        "whotPlayerCount": { "type": "number" },
+        "whotHouseRules": { "type": "object" },
+        "updatedAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["gameId", "userId", "soundEnabled", "vibrationEnabled", "difficulty", "updatedAtMs", "updatedAt"]
     }
   },
   "firestore": {
@@ -2699,6 +2716,10 @@
     "/messages/{messageId}": {
       "schema": { "$ref": "#/entities/DirectMessage" },
       "description": "Top-level 1:1 user-to-user direct messages readable and writable strictly by sender and receiver."
+    },
+    "/users/{userId}/gameSettings/{gameId}": {
+      "schema": { "$ref": "#/entities/GameSettings" },
+      "description": "Per-game audio, vibration, difficulty, and Naija Whot house rules preferences synced per signed-in user."
     }
   }
 }

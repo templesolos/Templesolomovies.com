@@ -16,6 +16,7 @@ import { getIceServersFromEnv } from './server/iceServers.ts';
 import {
   handleDeclineCallRequest,
   handleNotifyCallRequest,
+  handleNotifyMessageRequest,
 } from './server/callNotifications.ts';
 import { getErrorCode } from './server/firebaseAdmin.ts';
 import { attachPublicMetaRoutes } from './server/publicMeta.ts';
@@ -3385,6 +3386,85 @@ async function startServer() {
     res.json(buildInfo);
   });
 
+  app.get('/api/image-proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 2048) {
+      res.status(400).json({ error: 'Missing or invalid image URL.' });
+      return;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'Malformed image URL.' });
+      return;
+    }
+
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      res.status(400).json({ error: 'Only HTTP/HTTPS image URLs are supported.' });
+      return;
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    const isBlockedHost =
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      /^(fc|fd|fe80):/i.test(host);
+
+    if (isBlockedHost) {
+      res.status(403).json({ error: 'Private network hosts are not allowed.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const upstream = await fetch(parsed.toString(), {
+        signal: controller.signal,
+        headers: {
+          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8',
+          'User-Agent': 'TempleCinemaStudio/1.0',
+        },
+      });
+      if (!upstream.ok) {
+        res.status(502).json({ error: `Upstream image server returned HTTP ${upstream.status}.` });
+        return;
+      }
+      const contentType = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!contentType.startsWith('image/')) {
+        res.status(415).json({ error: 'Target URL did not return a valid image.' });
+        return;
+      }
+      const contentLen = Number(upstream.headers.get('content-length') || '0');
+      if (contentLen > 20 * 1024 * 1024) {
+        res.status(413).json({ error: 'Remote image exceeds 20 MB limit.' });
+        return;
+      }
+      const arr = await upstream.arrayBuffer();
+      if (arr.byteLength > 20 * 1024 * 1024) {
+        res.status(413).json({ error: 'Remote image exceeds 20 MB limit.' });
+        return;
+      }
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.send(Buffer.from(arr));
+    } catch {
+      res.status(504).json({ error: 'Could not fetch remote image for enhancement.' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   app.get('/api/health', (_req, res) => {
     const buildInfo = getServerBuildInfo();
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -4756,6 +4836,24 @@ async function startServer() {
       const code = getErrorCode(err);
       console.error('[Express /api/calls/push] Error:', code, err);
       res.status(500).json({ error: 'Failed to notify call recipients.', code });
+    }
+  });
+
+  app.post('/api/messages/push', async (req, res) => {
+    try {
+      const result = await handleNotifyMessageRequest({
+        authHeader: req.headers.authorization,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+        fallbackSubs: pushSubscriptionsCache.map((rec) => ({
+          uid: rec.uid,
+          subscription: rec.subscription,
+        })),
+      });
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      const code = getErrorCode(err);
+      console.error('[Express /api/messages/push] Error:', code, err);
+      res.status(500).json({ error: 'Failed to send message notification.', code });
     }
   });
 

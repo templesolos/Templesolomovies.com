@@ -193,7 +193,7 @@ export function FloatingBubbles({ onOpenChat, onSelectLanguage }: FloatingBubble
           onClick={handleToggleCollapsed}
           aria-label="Expand chat and translate bubbles"
           title="Show Chat & Translate bubbles"
-          className={`min-h-[48px] min-w-[48px] flex items-center justify-center border border-[#27272A] bg-[#111114]/95 text-[#E5A93B] shadow-xl backdrop-blur-md cursor-pointer ${
+          className={`min-h-[48px] min-w-[48px] flex items-center justify-center border border-[#27272A] bg-[#111114] text-[#E5A93B] shadow-xl cursor-pointer ${
             config.edge === 'left' ? 'rounded-r-2xl rounded-l-lg' : 'rounded-l-2xl rounded-r-lg'
           }`}
         >
@@ -211,7 +211,7 @@ export function FloatingBubbles({ onOpenChat, onSelectLanguage }: FloatingBubble
             onClick={handleToggleCollapsed}
             aria-label="Collapse floating bubbles"
             title="Minimize bubbles to edge"
-            className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-full border border-[#27272A] bg-[#111114]/90 text-[#A1A1AA] hover:border-[#E5A93B] hover:text-[#FAFAFA] shadow-lg backdrop-blur-md cursor-pointer"
+            className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-full border border-[#27272A] bg-[#111114] text-[#A1A1AA] hover:border-[#E5A93B] hover:text-[#FAFAFA] shadow-lg cursor-pointer"
           >
             {config.edge === 'left' ? (
               <ChevronLeft className="h-5 w-5" aria-hidden="true" />
@@ -230,7 +230,7 @@ export function FloatingBubbles({ onOpenChat, onSelectLanguage }: FloatingBubble
             }}
             aria-label="Open Messages"
             title="Messages"
-            className="h-14 w-14 flex items-center justify-center rounded-full border border-[#E5A93B]/60 bg-[#111114]/95 text-[#E5A93B] hover:bg-[#18181B] shadow-xl backdrop-blur-md cursor-pointer"
+            className="h-14 w-14 flex items-center justify-center rounded-full border border-[#E5A93B]/60 bg-[#111114] text-[#E5A93B] hover:bg-[#18181B] shadow-xl cursor-pointer"
           >
             <MessageCircle className="h-6 w-6" aria-hidden="true" />
           </button>
@@ -245,10 +245,10 @@ export function FloatingBubbles({ onOpenChat, onSelectLanguage }: FloatingBubble
             aria-expanded={translateOpen}
             aria-label={`${t('languageLabel')}: ${currentLang.nativeName}`}
             title={`Translate (${currentLang.shortLabel})`}
-            className={`h-14 w-14 flex flex-col items-center justify-center rounded-full border shadow-xl backdrop-blur-md cursor-pointer transition-colors ${
+            className={`h-14 w-14 flex flex-col items-center justify-center rounded-full border shadow-xl cursor-pointer transition-colors ${
               translateOpen
                 ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
-                : 'border-[#27272A] bg-[#111114]/95 text-[#FAFAFA] hover:border-[#E5A93B]'
+                : 'border-[#27272A] bg-[#111114] text-[#FAFAFA] hover:border-[#E5A93B]'
             }`}
           >
             <Globe className="h-5 w-5" aria-hidden="true" />

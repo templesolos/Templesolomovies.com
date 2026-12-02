@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   ArrowDown,
   ArrowLeft,
@@ -9,11 +10,23 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  Settings,
   Square,
   Trophy,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { GameSettingsModal } from '../../components/GameSettingsModal';
+import { auth } from '../../lib/firebase';
+import {
+  fetchGameSettingsFromFirestore,
+  getDefaultGameSettings,
+  loadLocalGameSettings,
+  persistGameSettings,
+  saveLocalGameSettings,
+  triggerGameVibration,
+  type CommonDifficulty,
+} from '../../services/gameSettingsService';
 
 type GameStatus = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
 type PieceKind = 'I' | 'O' | 'T' | 'S' | 'Z' | 'J' | 'L';
@@ -189,8 +202,18 @@ function MiniPiecePreview({ kind, label }: { kind: PieceKind | null; label?: str
 export function TempleBlockDrop() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const mutedRef = useRef<boolean>(loadMutedFlag());
+  const initialLocalSettings = loadLocalGameSettings(auth.currentUser?.uid, 'blocks');
+  const initialMuted = !initialLocalSettings.soundEnabled;
+  const mutedRef = useRef<boolean>(initialMuted);
+  const vibrationRef = useRef<boolean>(initialLocalSettings.vibrationEnabled);
   const touchStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
+
+  const [signedInUid, setSignedInUid] = useState<string | null>(() => auth.currentUser?.uid ?? null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [vibrationEnabled, setVibrationEnabled] = useState<boolean>(initialLocalSettings.vibrationEnabled);
+  const [settingsDifficulty, setSettingsDifficulty] = useState<CommonDifficulty>(
+    initialLocalSettings.difficulty
+  );
 
   const [status, setStatus] = useState<GameStatus>('TITLE_MENU');
   const statusRef = useRef<GameStatus>('TITLE_MENU');
@@ -205,6 +228,39 @@ export function TempleBlockDrop() {
   const [holdKind, setHoldKind] = useState<PieceKind | null>(null);
   const [nextQueue, setNextQueue] = useState<PieceKind[]>(['T', 'I', 'O']);
   const [bestStats, setBestStats] = useState<BestStats>(() => loadBestStats());
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setSignedInUid(fbUser?.uid ?? null);
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    const local = loadLocalGameSettings(signedInUid, 'blocks');
+    mutedRef.current = !local.soundEnabled;
+    setMuted(!local.soundEnabled);
+    vibrationRef.current = local.vibrationEnabled;
+    setVibrationEnabled(local.vibrationEnabled);
+    setSettingsDifficulty(local.difficulty);
+
+    if (!signedInUid) return;
+    let cancelled = false;
+    void fetchGameSettingsFromFirestore(signedInUid, 'blocks').then((remote) => {
+      if (cancelled || !remote) return;
+      if (remote.updatedAtMs >= local.updatedAtMs) {
+        saveLocalGameSettings(signedInUid, remote);
+        mutedRef.current = !remote.soundEnabled;
+        setMuted(!remote.soundEnabled);
+        vibrationRef.current = remote.vibrationEnabled;
+        setVibrationEnabled(remote.vibrationEnabled);
+        setSettingsDifficulty(remote.difficulty);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [signedInUid]);
 
   const boardRef = useRef<(PieceKind | null)[][]>(createEmptyBoard());
   const activeRef = useRef<ActivePiece | null>(null);
@@ -383,16 +439,18 @@ export function TempleBlockDrop() {
       ctx.globalAlpha = alpha;
       ctx.fillStyle = palette.fill;
       ctx.beginPath();
-      ctx.roundRect(px, py, w, h, 3);
+      ctx.roundRect(px, py, w, h, 4);
       ctx.fill();
 
-      // Top highlight
+      // Crystal top & left bevel highlight
       ctx.fillStyle = palette.edge;
       ctx.fillRect(px + 2, py + 1.5, Math.max(2, w - 4), 2.5);
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(px + 2, py + 4, Math.max(2, w * 0.45), 1.5);
 
       // Subtle inner shadow at bottom
-      ctx.fillStyle = 'rgba(0,0,0,0.28)';
-      ctx.fillRect(px + 1, py + h - 3, Math.max(2, w - 2), 2);
+      ctx.fillStyle = 'rgba(0,0,0,0.34)';
+      ctx.fillRect(px + 1, py + h - 3, Math.max(2, w - 2), 2.5);
       ctx.globalAlpha = 1;
     };
 
@@ -483,6 +541,7 @@ export function TempleBlockDrop() {
       statusRef.current = 'GAME_OVER';
       setStatus('GAME_OVER');
       playTone(170, 0.3, 'sawtooth', 0.12);
+      triggerGameVibration(vibrationRef.current, [60, 40, 90]);
       persistFinalBest(scoreRef.current, linesRef.current, levelRef.current);
       drawBoard();
       return;
@@ -539,6 +598,10 @@ export function TempleBlockDrop() {
         showCallout(`LEVEL ${nextLevel}!`);
       }
       playLineClearSound(clearedCount);
+      triggerGameVibration(
+        vibrationRef.current,
+        clearedCount >= 4 ? [30, 20, 40] : [20]
+      );
     } else {
       comboRef.current = 0;
       setCombo(0);
@@ -553,6 +616,7 @@ export function TempleBlockDrop() {
       statusRef.current = 'GAME_OVER';
       setStatus('GAME_OVER');
       playTone(170, 0.3, 'sawtooth', 0.12);
+      triggerGameVibration(vibrationRef.current, [60, 40, 90]);
       persistFinalBest(scoreRef.current, linesRef.current, levelRef.current);
       drawBoard();
       return;
@@ -597,6 +661,7 @@ export function TempleBlockDrop() {
     statusRef.current = 'PLAYING';
     setStatus('PLAYING');
     playTone(520, 0.08, 'triangle', 0.09);
+    triggerGameVibration(vibrationRef.current, 15);
     drawBoard();
   }, [drawBoard, playTone, pullNextPiece]);
 
@@ -640,6 +705,7 @@ export function TempleBlockDrop() {
       setScore(scoreRef.current);
     }
     playTone(190, 0.06, 'triangle', 0.08);
+    triggerGameVibration(vibrationRef.current, 15);
     lockActivePiece();
   }, [collides, lockActivePiece, playTone]);
 
@@ -694,18 +760,51 @@ export function TempleBlockDrop() {
     }
   }, []);
 
-  const toggleMute = useCallback(() => {
-    setMuted((prev) => {
-      const next = !prev;
-      mutedRef.current = next;
+  const applySettingsUpdate = useCallback(
+    (patch: {
+      soundEnabled?: boolean;
+      vibrationEnabled?: boolean;
+      difficulty?: CommonDifficulty;
+    }) => {
+      const nextSound = patch.soundEnabled ?? !mutedRef.current;
+      const nextVib = patch.vibrationEnabled ?? vibrationRef.current;
+      const nextDiff = patch.difficulty ?? settingsDifficulty;
+
+      mutedRef.current = !nextSound;
+      setMuted(!nextSound);
+      vibrationRef.current = nextVib;
+      setVibrationEnabled(nextVib);
+      setSettingsDifficulty(nextDiff);
+
       try {
-        window.localStorage.setItem(MUTE_KEY, next ? '1' : '0');
+        window.localStorage.setItem(MUTE_KEY, !nextSound ? '1' : '0');
       } catch {
         // Ignore
       }
-      return next;
+
+      void persistGameSettings(signedInUid, {
+        gameId: 'blocks',
+        soundEnabled: nextSound,
+        vibrationEnabled: nextVib,
+        difficulty: nextDiff,
+        updatedAtMs: Date.now(),
+      });
+    },
+    [settingsDifficulty, signedInUid]
+  );
+
+  const handleResetSettings = useCallback(() => {
+    const def = getDefaultGameSettings('blocks');
+    applySettingsUpdate({
+      soundEnabled: def.soundEnabled,
+      vibrationEnabled: def.vibrationEnabled,
+      difficulty: def.difficulty,
     });
-  }, []);
+  }, [applySettingsUpdate]);
+
+  const toggleMute = useCallback(() => {
+    applySettingsUpdate({ soundEnabled: mutedRef.current });
+  }, [applySettingsUpdate]);
 
   // Main game loop (RAF)
   useEffect(() => {
@@ -807,12 +906,12 @@ export function TempleBlockDrop() {
   }, [hardDrop, moveHorizontal, rotatePiece, softDrop, togglePause, triggerHold]);
 
   return (
-    <div className="rounded-2xl border border-[#27272A] bg-[#0A0A0C] p-4 sm:p-6 shadow-2xl">
+    <div className="studio-card studio-stage-aura rounded-2xl p-4 sm:p-6">
       {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#27272A] pb-3.5 mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5 mb-4">
         <div>
           <h2 className="font-display text-lg sm:text-xl font-bold text-[#FAFAFA] flex items-center gap-2">
-            <Crown className="h-5 w-5 text-[#E5A93B]" aria-hidden="true" />
+            <Crown className="h-5 w-5 text-[#F5C563]" aria-hidden="true" />
             <span>Temple Block Drop</span>
           </h2>
           <p className="text-xs text-[#A1A1AA]">
@@ -825,25 +924,35 @@ export function TempleBlockDrop() {
             type="button"
             onClick={toggleMute}
             aria-label={muted ? 'Unmute puzzle audio' : 'Mute puzzle audio'}
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#FAFAFA] cursor-pointer"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] cursor-pointer"
           >
-            {muted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4 text-[#E5A93B]" />}
+            {muted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4 text-[#E6A93C]" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Open Block Drop settings"
+            title="Game Settings"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#F5C563] cursor-pointer"
+          >
+            <Settings className="h-4 w-4" />
           </button>
 
           {(status === 'PLAYING' || status === 'PAUSED') && (
             <button
               type="button"
               onClick={togglePause}
-              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#27272A] bg-[#111114] px-3.5 py-2 text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
+              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#121218] px-3.5 py-2 text-xs font-semibold text-[#FAFAFA] hover:border-[#E6A93C] cursor-pointer"
             >
               {status === 'PAUSED' ? (
                 <>
-                  <Play className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
+                  <Play className="h-4 w-4 text-[#F5C563]" aria-hidden="true" />
                   <span>Resume</span>
                 </>
               ) : (
                 <>
-                  <Pause className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
+                  <Pause className="h-4 w-4 text-[#F5C563]" aria-hidden="true" />
                   <span>Pause</span>
                 </>
               )}
@@ -853,7 +962,7 @@ export function TempleBlockDrop() {
           <button
             type="button"
             onClick={startNewGame}
-            className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-[#E5A93B] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
+            className="studio-btn-gold min-h-[44px] inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold cursor-pointer"
           >
             <RotateCcw className="h-4 w-4" aria-hidden="true" />
             <span>{status === 'TITLE_MENU' ? 'Start Game' : 'Restart'}</span>
@@ -861,15 +970,30 @@ export function TempleBlockDrop() {
         </div>
       </div>
 
+      {/* Active Settings Strip during match */}
+      {status !== 'TITLE_MENU' && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#A1A1AA]">
+          <span className="rounded-lg border border-white/[0.08] bg-[#0B0B10] px-2.5 py-1">
+            Sound: <strong className="text-[#FAFAFA]">{muted ? 'Off' : 'On'}</strong>
+          </span>
+          <span className="rounded-lg border border-white/[0.08] bg-[#0B0B10] px-2.5 py-1">
+            Vibration: <strong className="text-[#FAFAFA]">{vibrationEnabled ? 'On' : 'Off'}</strong>
+          </span>
+          <span className="rounded-lg border border-white/[0.08] bg-[#0B0B10] px-2.5 py-1">
+            Level: <strong className="text-[#F5C563]">{level}</strong>
+          </span>
+        </div>
+      )}
+
       {/* Main Arena Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-[160px_minmax(0,320px)_1fr] gap-4 items-start justify-center">
         {/* Left: Hold + Live Score Telemetry (Desktop) */}
         <div className="grid grid-cols-3 lg:grid-cols-1 gap-2.5">
           <MiniPiecePreview kind={holdKind} label="Hold (C)" />
 
-          <div className="rounded-xl border border-[#27272A] bg-[#111114] p-3">
+          <div className="studio-card rounded-xl p-3">
             <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">Score</p>
-            <p className="font-mono text-lg sm:text-xl font-bold tabular-nums text-[#E5A93B]">
+            <p className="font-mono text-lg sm:text-xl font-bold tabular-nums text-[#F5C563]">
               {score.toLocaleString()}
             </p>
             {combo > 1 && (
@@ -879,7 +1003,7 @@ export function TempleBlockDrop() {
             )}
           </div>
 
-          <div className="rounded-xl border border-[#27272A] bg-[#111114] p-3 flex lg:flex-col justify-between gap-2">
+          <div className="studio-card rounded-xl p-3 flex lg:flex-col justify-between gap-2">
             <div>
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#71717A]">Level</p>
               <p className="font-mono text-base font-bold tabular-nums text-[#FAFAFA]">{level}</p>
@@ -894,7 +1018,7 @@ export function TempleBlockDrop() {
         {/* Center: 10x20 Game Canvas */}
         <div className="mx-auto w-full max-w-[320px]">
           <div
-            className="relative aspect-[1/2] w-full rounded-2xl border-2 border-[#27272A] bg-[#070709] overflow-hidden shadow-2xl"
+            className="relative aspect-[1/2] w-full rounded-2xl border border-[#E6A93C]/35 bg-[#050508] overflow-hidden shadow-[0_0_50px_rgba(230,169,60,0.12),inset_0_0_32px_rgba(0,0,0,0.85)]"
             style={{ touchAction: 'none' }}
             onPointerDown={(e) => {
               touchStartRef.current = { x: e.clientX, y: e.clientY, t: performance.now() };
@@ -920,15 +1044,15 @@ export function TempleBlockDrop() {
 
             {callout && status === 'PLAYING' && (
               <div className="pointer-events-none absolute inset-x-3 top-6 flex justify-center">
-                <span className="rounded-xl border border-[#E5A93B] bg-[#09090B]/92 px-3 py-1.5 font-mono text-xs font-bold text-[#E5A93B] shadow-lg">
+                <span className="studio-glass rounded-xl border-[#E6A93C] px-3 py-1.5 font-mono text-xs font-bold text-[#F5C563]">
                   {callout}
                 </span>
               </div>
             )}
 
             {status === 'TITLE_MENU' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#09090B]/88 p-5 text-center backdrop-blur-[2px]">
-                <Crown className="h-10 w-10 text-[#E5A93B] mb-2" aria-hidden="true" />
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#050507]/85 p-5 text-center backdrop-blur-sm">
+                <Crown className="h-10 w-10 text-[#F5C563] mb-2" aria-hidden="true" />
                 <h3 className="font-display text-xl font-bold text-[#FAFAFA]">Ready to Drop?</h3>
                 <p className="text-xs text-[#A1A1AA] mt-1.5 max-w-[230px]">
                   Clear 4 lines at once for a Temple Quad bonus. Tap or use arrows to rotate and stack!
@@ -936,7 +1060,7 @@ export function TempleBlockDrop() {
                 <button
                   type="button"
                   onClick={startNewGame}
-                  className="mt-4 min-h-[48px] w-full max-w-[200px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] px-5 py-2.5 text-sm font-bold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
+                  className="studio-btn-gold mt-4 min-h-[48px] w-full max-w-[200px] inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold cursor-pointer"
                 >
                   <Play className="h-4 w-4 fill-current" aria-hidden="true" />
                   <span>Play Now</span>
@@ -945,13 +1069,13 @@ export function TempleBlockDrop() {
             )}
 
             {status === 'PAUSED' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#09090B]/85 p-5 text-center backdrop-blur-sm">
-                <Pause className="h-9 w-9 text-[#E5A93B] mb-2" aria-hidden="true" />
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#050507]/85 p-5 text-center backdrop-blur-sm">
+                <Pause className="h-9 w-9 text-[#F5C563] mb-2" aria-hidden="true" />
                 <h3 className="font-display text-xl font-bold text-[#FAFAFA]">Game Paused</h3>
                 <button
                   type="button"
                   onClick={togglePause}
-                  className="mt-4 min-h-[46px] inline-flex items-center gap-2 rounded-xl bg-[#E5A93B] px-5 py-2.5 text-sm font-bold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
+                  className="studio-btn-gold mt-4 min-h-[46px] inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold cursor-pointer"
                 >
                   <Play className="h-4 w-4 fill-current" aria-hidden="true" />
                   <span>Resume Game</span>
@@ -960,10 +1084,10 @@ export function TempleBlockDrop() {
             )}
 
             {status === 'GAME_OVER' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#09090B]/92 p-5 text-center backdrop-blur-sm">
-                <Trophy className="h-10 w-10 text-[#E5A93B] mb-2" aria-hidden="true" />
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#050507]/92 p-5 text-center backdrop-blur-sm">
+                <Trophy className="h-10 w-10 text-[#F5C563] mb-2" aria-hidden="true" />
                 <h3 className="font-display text-xl font-bold text-[#FAFAFA]">Stack Topped Out</h3>
-                <p className="mt-1 font-mono text-sm text-[#E5A93B] tabular-nums">
+                <p className="mt-1 font-mono text-sm text-[#F5C563] tabular-nums">
                   Final Score: {score.toLocaleString()}
                 </p>
                 <p className="font-mono text-xs text-[#A1A1AA] tabular-nums">
@@ -972,7 +1096,7 @@ export function TempleBlockDrop() {
                 <button
                   type="button"
                   onClick={startNewGame}
-                  className="mt-4 min-h-[48px] w-full max-w-[200px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] px-5 py-2.5 text-sm font-bold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
+                  className="studio-btn-gold mt-4 min-h-[48px] w-full max-w-[200px] inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold cursor-pointer"
                 >
                   <RotateCcw className="h-4 w-4" aria-hidden="true" />
                   <span>Play Again</span>
@@ -1095,6 +1219,21 @@ export function TempleBlockDrop() {
           </div>
         </div>
       </div>
+
+      <GameSettingsModal
+        open={settingsOpen}
+        gameId="blocks"
+        gameTitle="Temple Block Drop"
+        soundEnabled={!muted}
+        vibrationEnabled={vibrationEnabled}
+        difficulty={settingsDifficulty}
+        supportsDifficulty={false}
+        onChangeSound={(next) => applySettingsUpdate({ soundEnabled: next })}
+        onChangeVibration={(next) => applySettingsUpdate({ vibrationEnabled: next })}
+        onChangeDifficulty={(next) => applySettingsUpdate({ difficulty: next })}
+        onResetDefaults={handleResetSettings}
+        onClose={() => setSettingsOpen(false)}
+      />
     </div>
   );
 }

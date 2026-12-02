@@ -430,6 +430,17 @@ export function MessagesShell({
     [messages, optimisticMsgs]
   );
 
+  const latestSeenSentId = useMemo(() => {
+    if (!user?.uid) return null;
+    for (let i = renderedMessages.length - 1; i >= 0; i--) {
+      const m = renderedMessages[i];
+      if (m.senderId === user.uid && !m.optimistic) {
+        return m.seen ? m.id : null;
+      }
+    }
+    return null;
+  }, [renderedMessages, user?.uid]);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [
@@ -961,16 +972,6 @@ export function MessagesShell({
       longPressTimerRef.current = null;
     }
   };
-
-  const latestSeenSentId = useMemo(() => {
-    for (let i = renderedMessages.length - 1; i >= 0; i--) {
-      const m = renderedMessages[i];
-      if (m.senderId === user.uid && !m.optimistic) {
-        return m.seen ? m.id : null;
-      }
-    }
-    return null;
-  }, [renderedMessages, user.uid]);
 
   return (
     <section

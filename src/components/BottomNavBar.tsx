@@ -1,18 +1,10 @@
 import { memo, type ComponentType } from 'react';
-import { Clapperboard, Download, Gamepad2, Menu, MessageCircle, Search, User } from 'lucide-react';
+import { Clapperboard, Menu, MessageCircle, Search } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { TempleNavHomeIcon } from './TempleLogo';
 
-export type MobileNavTab =
-  | 'home'
-  | 'reels'
-  | 'chat'
-  | 'search'
-  | 'downloads'
-  | 'games'
-  | 'profile'
-  | 'menu';
+export type MobileNavTab = 'home' | 'reels' | 'chat' | 'search' | 'menu';
 
 interface BottomNavBarProps {
   activeTab: MobileNavTab;
@@ -23,9 +15,6 @@ interface BottomNavBarProps {
   onSelectReels: () => void;
   onSelectChat: () => void;
   onSelectSearch: () => void;
-  onSelectDownloads: () => void;
-  onSelectGames: () => void;
-  onSelectProfile: () => void;
   onSelectMenu: () => void;
 }
 
@@ -38,9 +27,6 @@ export const BottomNavBar = memo(function BottomNavBar({
   onSelectReels,
   onSelectChat,
   onSelectSearch,
-  onSelectDownloads,
-  onSelectGames,
-  onSelectProfile,
   onSelectMenu,
 }: BottomNavBarProps) {
   const { t } = useLanguage();
@@ -49,6 +35,8 @@ export const BottomNavBar = memo(function BottomNavBar({
   if (isMicBusy) {
     return null;
   }
+
+  const menuBadgeCount = menuNotificationCount + activeDownloadsCount;
 
   const tabs: Array<{
     id: MobileNavTab;
@@ -60,18 +48,15 @@ export const BottomNavBar = memo(function BottomNavBar({
     { id: 'reels', label: 'Reels', icon: Clapperboard, onClick: onSelectReels },
     { id: 'chat', label: 'Messages', icon: MessageCircle, onClick: onSelectChat },
     { id: 'search', label: t('navSearch'), icon: Search, onClick: onSelectSearch },
-    { id: 'downloads', label: t('navDownloads'), icon: Download, onClick: onSelectDownloads },
-    { id: 'games', label: 'Games', icon: Gamepad2, onClick: onSelectGames },
-    { id: 'profile', label: t('navProfile'), icon: User, onClick: onSelectProfile },
     { id: 'menu', label: 'Menu', icon: Menu, onClick: onSelectMenu },
   ];
 
   return (
     <nav
       aria-label="Primary navigation"
-      className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#27272A] bg-[#0A0A0C]/98 pb-[env(safe-area-inset-bottom)] touch-manipulation overflow-hidden"
+      className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/[0.09] bg-[#07070A]/94 backdrop-blur-md [transform:translateZ(0)] pb-[env(safe-area-inset-bottom)] touch-manipulation overflow-hidden shadow-[0_-12px_36px_rgba(0,0,0,0.65)]"
     >
-      <div className="grid grid-cols-8 items-center min-h-[60px] max-w-2xl mx-auto px-0.5">
+      <div className="grid grid-cols-5 items-center min-h-[60px] max-w-2xl mx-auto px-1">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -81,29 +66,37 @@ export const BottomNavBar = memo(function BottomNavBar({
               type="button"
               onClick={tab.onClick}
               aria-current={active ? 'page' : undefined}
-              className={`relative min-h-[48px] min-w-0 flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
-                active ? 'text-[#E6A93C]' : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
+              className={`relative min-h-[48px] min-w-0 flex flex-col items-center justify-center gap-1 transition-all active:scale-95 cursor-pointer ${
+                active ? 'text-[#F5C563]' : 'text-[#8E8E98] hover:text-[#FAFAFA]'
               }`}
             >
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 h-[2px] w-7 rounded-full bg-[#E6A93C] shadow-[0_0_10px_rgba(230,169,60,0.85)]"
+                />
+              )}
+
               <span className="relative">
-                <Icon className="h-4.5 w-4.5 shrink-0" aria-hidden="true" />
-                {tab.id === 'downloads' && activeDownloadsCount > 0 && (
-                  <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E6A93C] px-1 font-mono text-[9px] font-bold text-[#0A0A0C]">
-                    {activeDownloadsCount}
-                  </span>
-                )}
+                <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
                 {tab.id === 'chat' && unreadChatCount > 0 && (
-                  <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[9px] font-bold text-white">
+                  <span className="absolute -right-2.5 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 font-mono text-[9px] font-bold text-white shadow">
                     {unreadChatCount > 99 ? '99+' : unreadChatCount}
                   </span>
                 )}
-                {tab.id === 'menu' && menuNotificationCount > 0 && (
-                  <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 font-mono text-[9px] font-bold text-white">
-                    {menuNotificationCount > 99 ? '99+' : menuNotificationCount}
+                {tab.id === 'menu' && menuBadgeCount > 0 && (
+                  <span
+                    className={`absolute -right-2.5 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[9px] font-bold shadow ${
+                      menuNotificationCount > 0
+                        ? 'bg-rose-500 text-white'
+                        : 'bg-[#E6A93C] text-[#050507]'
+                    }`}
+                  >
+                    {menuBadgeCount > 99 ? '99+' : menuBadgeCount}
                   </span>
                 )}
               </span>
-              <span className="text-[9.5px] font-medium tracking-tight leading-none max-w-full truncate px-0.5">
+              <span className="text-[11px] font-medium tracking-tight leading-none max-w-full truncate px-1">
                 {tab.label}
               </span>
             </button>

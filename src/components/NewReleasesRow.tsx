@@ -1,7 +1,7 @@
 import { memo, useMemo, useState } from 'react';
 import { ArrowRight, Bookmark, Download, Film, Play, Sparkles, Star } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
-import { getOptimizedPosterUrl } from '../services/cloudinary';
+import { getOptimizedPosterSrcSet, getOptimizedPosterUrl } from '../services/cloudinary';
 import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { Movie } from '../types/cinema';
@@ -36,9 +36,13 @@ function NewReleasePoster({ posterUrl, title }: { posterUrl: string; title: stri
     );
   }
 
+  const srcSet = resolvedSrc ? getOptimizedPosterSrcSet(resolvedSrc) : '';
+
   return (
     <img
       src={getOptimizedPosterUrl(resolvedSrc, 360)}
+      srcSet={srcSet || undefined}
+      sizes="(max-width: 640px) 46vw, (max-width: 1024px) 32vw, 16vw"
       alt={`${title} poster`}
       loading="lazy"
       decoding="async"
@@ -80,12 +84,12 @@ export const NewReleasesRow = memo(function NewReleasesRow({
     <section
       id="new-releases"
       aria-labelledby="new-releases-heading"
-      className="perf-section perf-row border-b border-[#27272A]/80 bg-[#0A0A0C]"
+      className="perf-section perf-row border-b border-white/[0.06] bg-[#050507]"
     >
-      <div className="mx-auto max-w-[1440px] px-4 py-7 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 lg:px-8">
         <div className="flex items-end justify-between gap-4 mb-5">
           <div>
-            <div className="flex items-center gap-1.5 text-xs font-medium text-[#E6A93C] mb-1">
+            <div className="flex items-center gap-1.5 text-xs font-mono uppercase tracking-[0.16em] text-[#E6A93C] mb-1">
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t('newReleasesEyebrow')}</span>
             </div>
@@ -107,7 +111,7 @@ export const NewReleasesRow = memo(function NewReleasesRow({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5 sm:gap-4">
+        <div className="flex overflow-x-auto snap-x snap-mandatory gap-3.5 pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 sm:pb-0 sm:grid sm:grid-cols-3 lg:grid-cols-6 sm:gap-4 no-scrollbar">
           {recentMovies.map((movie) => {
             const isSaved = savedMovieIds.has(movie.id);
             const ratingSummary = ratingsByMovie[movie.id];
@@ -118,7 +122,7 @@ export const NewReleasesRow = memo(function NewReleasesRow({
             return (
               <article
                 key={movie.id}
-                className="group flex flex-col overflow-hidden rounded-xl border border-[#27272A] bg-[#111114] transition-transform duration-200 hover:-translate-y-0.5 hover:border-[#E6A93C]/60"
+                className="studio-card perf-card group w-[46vw] min-w-[162px] max-w-[210px] shrink-0 snap-start sm:w-auto sm:max-w-none flex flex-col overflow-hidden rounded-2xl md:hover:-translate-y-0.5"
               >
                 <div
                   onClick={() => onSelectMovie(movie)}
@@ -131,12 +135,12 @@ export const NewReleasesRow = memo(function NewReleasesRow({
                     }
                   }}
                   aria-label={`Play ${movie.title}`}
-                  className="relative aspect-[3/4] w-full overflow-hidden bg-[#18181B] cursor-pointer"
+                  className="relative aspect-[3/4] w-full overflow-hidden bg-[#14141A] cursor-pointer"
                 >
                   <NewReleasePoster posterUrl={movie.posterUrl} title={movie.title} />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0C] via-[#0A0A0C]/25 to-black/20" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/25 to-black/20" />
 
-                  <span className="absolute top-2 left-2 rounded-md border border-[#E6A93C]/40 bg-[#0A0A0C]/85 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#E6A93C]">
+                  <span className="absolute top-2.5 left-2.5 font-mono text-[11px] font-semibold tabular-nums text-[#F5C563] drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]">
                     {movie.year}
                   </span>
 
@@ -151,10 +155,10 @@ export const NewReleasesRow = memo(function NewReleasesRow({
                         ? `Remove ${movie.title} from My List`
                         : `Add ${movie.title} to My List`
                     }
-                    className={`absolute top-2 right-2 min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                    className={`absolute top-2 right-2 min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
                       isSaved
-                        ? 'bg-[#E6A93C] border-[#E6A93C] text-[#0A0A0C]'
-                        : 'bg-[#0A0A0C]/80 border-[#27272A] text-[#FAFAFA] hover:border-[#E6A93C]'
+                        ? 'bg-[#E6A93C] border-[#E6A93C] text-[#050507]'
+                        : 'bg-[#050507]/85 border-white/[0.14] text-[#FAFAFA] hover:border-[#E6A93C]'
                     }`}
                   >
                     <Bookmark
@@ -163,28 +167,28 @@ export const NewReleasesRow = memo(function NewReleasesRow({
                     />
                   </button>
 
-                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                    <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#E6A93C]/95 text-[#0A0A0C] shadow-lg">
-                      <Play className="h-4 w-4 fill-current ml-0.5" aria-hidden="true" />
+                  <div className="pointer-events-none hidden sm:flex absolute inset-0 items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                    <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-[#050507]/85 text-[#F5C563] shadow-lg">
+                      <Play className="h-4.5 w-4.5 fill-current ml-0.5" aria-hidden="true" />
                     </span>
                   </div>
                 </div>
 
-                <div className="flex flex-1 flex-col justify-between p-2.5 sm:p-3">
+                <div className="flex flex-1 flex-col justify-between p-3">
                   <div>
                     <h3 className="font-display text-xs sm:text-sm font-semibold text-[#FAFAFA] line-clamp-1">
                       <button
                         type="button"
                         onClick={() => onSelectMovie(movie)}
-                        className="text-left hover:text-[#E6A93C] transition-colors cursor-pointer"
+                        className="text-left hover:text-[#F5C563] transition-colors cursor-pointer"
                       >
                         {movie.title}
                       </button>
                     </h3>
-                    <div className="mt-1 flex items-center justify-between gap-1 text-[11px] font-mono tabular-nums text-[#A1A1AA]">
+                    <div className="mt-1 flex items-center justify-between gap-1 text-[11px] font-mono tabular-nums text-[#8E8E98]">
                       <span className="truncate">{movie.genre}</span>
-                      <span className="inline-flex items-center gap-0.5 text-[#E6A93C] shrink-0">
-                        <Star className="h-2.5 w-2.5 fill-[#E6A93C]" aria-hidden="true" />
+                      <span className="inline-flex items-center gap-0.5 text-[#F5C563] shrink-0">
+                        <Star className="h-2.5 w-2.5 fill-[#F5C563]" aria-hidden="true" />
                         <span>{ratingLabel}</span>
                       </span>
                     </div>
@@ -193,7 +197,7 @@ export const NewReleasesRow = memo(function NewReleasesRow({
                   <button
                     type="button"
                     onClick={() => onDownload(movie)}
-                    className="mt-2.5 min-h-[44px] w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#27272A] bg-[#18181B] px-2.5 py-2 text-xs font-medium text-[#FAFAFA] hover:border-[#E6A93C] hover:text-[#E6A93C] transition-colors cursor-pointer"
+                    className="mt-2.5 min-h-[40px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#14141B] px-2.5 py-2 text-xs font-medium text-[#FAFAFA] hover:border-[#E6A93C]/70 hover:text-[#F5C563] transition-colors cursor-pointer"
                   >
                     <Download className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
                     <span>{t('download')}</span>

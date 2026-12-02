@@ -1381,6 +1381,17 @@ export function getOptimizedPosterUrl(url: string, width = 540, forceDataSaver =
   return url.replace('/upload/', `/upload/f_auto,${qualityParam},w_${targetWidth},c_limit/`);
 }
 
+export function getOptimizedPosterSrcSet(url: string, forceDataSaver = false): string {
+  if (!url || !url.includes('res.cloudinary.com') || !url.includes('/upload/')) {
+    return '';
+  }
+  const lowData = forceDataSaver || isDeviceSaveDataPreferred();
+  const widths = lowData ? [280, 420] : [320, 540, 800];
+  return widths
+    .map((w) => `${getOptimizedPosterUrl(url, w, forceDataSaver)} ${w}w`)
+    .join(', ');
+}
+
 export function getOptimizedVideoUrl(
   url: string,
   qualitySetting: 'auto' | '360p' | '480p' | '720p' | '1080p',

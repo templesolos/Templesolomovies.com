@@ -89,6 +89,10 @@ function normalizePushPayload(raw) {
     url: String(nestedData.url || raw.url || '/'),
     submissionId: String(nestedData.submissionId || raw.submissionId || ''),
     callerAvatar: String(nestedData.callerAvatar || raw.callerAvatar || ''),
+    senderUid: String(nestedData.senderUid || raw.senderUid || ''),
+    senderAvatar: String(nestedData.senderAvatar || raw.senderAvatar || ''),
+    conversationId: String(nestedData.conversationId || raw.conversationId || ''),
+    isGroup: String(nestedData.isGroup || raw.isGroup || ''),
   };
 }
 
@@ -163,18 +167,23 @@ self.addEventListener('push', (event) => {
   }
 
   if (payload.title || payload.body) {
+    const isMessage = payload.type === 'new_message' || payload.kind === 'new_message';
     event.waitUntil(
       self.registration.showNotification(payload.title || 'Temple Cinema', {
         body: payload.body || 'New update waiting for you.',
-        icon: '/app-icon.jpg',
+        icon: (isMessage ? payload.senderAvatar : '') || '/app-icon.jpg',
         badge: '/app-icon.jpg',
-        tag: payload.tag || 'temple-submission-alert',
+        tag: payload.tag || (isMessage ? 'temple-msg-alert' : 'temple-submission-alert'),
         renotify: true,
         data: {
           url: payload.url || '/',
           submissionId: payload.submissionId || '',
           kind: payload.kind || '',
+          type: payload.type || '',
           callId: payload.callId || '',
+          senderUid: payload.senderUid || '',
+          conversationId: payload.conversationId || '',
+          isGroup: payload.isGroup === 'true',
         },
       })
     );
@@ -280,6 +289,7 @@ self.addEventListener('notificationclick', (event) => {
 
   notification.close();
   const targetUrl = typeof data.url === 'string' && data.url ? data.url : '/';
+  const isNewMessage = data.type === 'new_message' || data.kind === 'new_message';
   event.waitUntil(
     (async () => {
       const clientList = await self.clients.matchAll({
@@ -289,6 +299,19 @@ self.addEventListener('notificationclick', (event) => {
       for (const client of clientList) {
         if ('focus' in client) {
           await client.focus();
+          if (isNewMessage) {
+            client.postMessage({
+              type: 'TEMPLE_OPEN_CHAT',
+              senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',
+              conversationId: typeof data.conversationId === 'string' ? data.conversationId : '',
+              isGroup: Boolean(data.isGroup),
+            });
+          } else if (typeof data.submissionId === 'string' && data.submissionId) {
+            client.postMessage({
+              type: 'TEMPLE_OPEN_SUBMISSION',
+              submissionId: data.submissionId,
+            });
+          }
           return;
         }
       }

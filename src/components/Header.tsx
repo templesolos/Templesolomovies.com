@@ -50,6 +50,7 @@ interface HeaderProps {
 }
 
 export const Header = memo(function Header({
+  activeView = 'home',
   unreadNotificationsCount = 0,
   onSelectView,
   onOpenAuth,
@@ -63,26 +64,69 @@ export const Header = memo(function Header({
   const avatarUrl = profile?.avatarUrl || user?.photoURL || '';
   const displayName = profile?.displayName || user?.displayName || 'Profile';
 
+  const desktopLinks: Array<{ id: AppMainView; label: string; anchor?: string }> = [
+    { id: 'home', label: t('navHome'), anchor: 'spotlight' },
+    { id: 'search', label: t('navSearch'), anchor: 'search-page' },
+    { id: 'downloads', label: t('navDownloads'), anchor: 'catalog' },
+    { id: 'games', label: 'Games', anchor: 'games-section' },
+    { id: 'lounge', label: 'Lounge', anchor: 'lounge-hub' },
+  ];
+
   return (
     <header
       className={
         isMicBusy
-          ? 'relative border-b border-[#27272A] bg-[#09090B] pt-[env(safe-area-inset-top)] overflow-hidden'
-          : 'sticky top-0 z-40 border-b border-[#27272A] bg-[#09090B] pt-[env(safe-area-inset-top)] overflow-hidden'
+          ? 'relative border-b border-white/[0.08] bg-[#060608]/95 pt-[env(safe-area-inset-top)] overflow-hidden'
+          : 'sticky top-0 z-40 border-b border-white/[0.08] bg-[#060608]/92 backdrop-blur-md [transform:translateZ(0)] pt-[env(safe-area-inset-top)] overflow-hidden shadow-[0_10px_32px_rgba(0,0,0,0.45)]'
       }
     >
-      <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-6 lg:px-8 min-w-0">
-        {/* Left: Temple Cinema Brand */}
+      {/* Subtle overhead specular champagne-gold hairline */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#E6A93C]/50 to-transparent"
+      />
+
+      <div className="mx-auto flex h-14 sm:h-16 max-w-[1440px] items-center justify-between gap-4 sm:gap-8 px-3 sm:px-6 lg:px-8 min-w-0">
+        {/* Zone 1: Brand Wordmark */}
         <button
           type="button"
           onClick={() => onSelectView('home', 'spotlight')}
-          className="min-h-[48px] inline-flex items-center gap-2 pr-2 text-xs sm:text-base font-bold tracking-[0.08em] sm:tracking-[0.14em] uppercase text-[#E6A93C] whitespace-nowrap shrink-0 font-display cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E6A93C]"
+          className="min-h-[44px] inline-flex items-center gap-2.5 pr-2 text-xs sm:text-base font-extrabold tracking-[0.1em] sm:tracking-[0.16em] uppercase text-[#F5C563] whitespace-nowrap shrink-0 font-display cursor-pointer transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E6A93C]"
         >
-          <TempleLogoIcon className="h-6 w-6 sm:h-7 sm:w-7 shrink-0" />
+          <TempleLogoIcon className="h-6 w-6 sm:h-7 sm:w-7 shrink-0 rounded-lg ring-1 ring-[#E6A93C]/35" />
           <span className="truncate">{t('templeBrand')}</span>
         </button>
 
-        {/* Right: Bell (with unread badge) + Profile Avatar */}
+        {/* Zone 2: Clean Editorial Desktop Navigation */}
+        <nav
+          aria-label="Desktop primary navigation"
+          className="hidden md:flex items-center gap-7 text-sm font-medium"
+        >
+          {desktopLinks.map((item) => {
+            const active = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectView(item.id, item.anchor)}
+                aria-current={active ? 'page' : undefined}
+                className={`relative py-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  active ? 'text-[#F5C563]' : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
+                }`}
+              >
+                <span>{item.label}</span>
+                <span
+                  aria-hidden="true"
+                  className={`absolute inset-x-0 -bottom-0.5 h-[2px] rounded-full transition-opacity duration-200 ${
+                    active ? 'bg-[#E6A93C] opacity-100' : 'opacity-0'
+                  }`}
+                />
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Zone 3: Member Controls */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
@@ -95,11 +139,11 @@ export const Header = memo(function Header({
             }}
             aria-label="Notifications"
             title="Notifications"
-            className="relative inline-flex min-h-[48px] min-w-[48px] items-center justify-center rounded-xl border border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#FAFAFA] transition-colors shrink-0 touch-manipulation cursor-pointer"
+            className="relative inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-white/[0.08] bg-[#111116]/90 text-[#D4D4D8] hover:border-[#E5A93B]/60 hover:text-[#FAFAFA] active:scale-[0.96] transition-all shrink-0 touch-manipulation cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
           >
-            <Bell className="h-5 w-5 text-[#E5A93B] shrink-0" aria-hidden="true" />
+            <Bell className="h-4.5 w-4.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
             {unreadNotificationsCount > 0 && (
-              <span className="absolute right-1.5 top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E5A93B] px-1 font-mono text-[9px] font-bold text-[#09090B]">
+              <span className="absolute right-1.5 top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#E5A93B] px-1 font-mono text-[9px] font-bold text-[#050507] shadow">
                 {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
               </span>
             )}
@@ -116,17 +160,17 @@ export const Header = memo(function Header({
             }}
             aria-label={user ? `Open profile for ${displayName}` : t('logIn')}
             title={user ? displayName : t('logIn')}
-            className="inline-flex min-h-[48px] min-w-[48px] items-center justify-center rounded-xl border border-[#27272A] bg-[#18181B] text-[#FAFAFA] hover:border-[#E5A93B] transition-colors shrink-0 touch-manipulation cursor-pointer"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-white/[0.08] bg-[#14141A]/90 text-[#FAFAFA] hover:border-[#E5A93B]/60 active:scale-[0.96] transition-all shrink-0 touch-manipulation cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
           >
             {user && avatarUrl ? (
               <img
                 src={avatarUrl}
                 alt={displayName}
                 referrerPolicy="no-referrer"
-                className="h-8 w-8 rounded-full object-cover border border-[#E5A93B]/60"
+                className="h-7.5 w-7.5 rounded-full object-cover ring-1 ring-[#E5A93B]/70"
               />
             ) : (
-              <UserIcon className="h-5 w-5 text-[#E5A93B] shrink-0" aria-hidden="true" />
+              <UserIcon className="h-4.5 w-4.5 text-[#E5A93B] shrink-0" aria-hidden="true" />
             )}
           </button>
         </div>

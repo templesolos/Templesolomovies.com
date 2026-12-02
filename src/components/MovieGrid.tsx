@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   Play,
@@ -12,7 +12,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
-import { getOptimizedPosterUrl } from '../services/cloudinary';
+import { getOptimizedPosterSrcSet, getOptimizedPosterUrl } from '../services/cloudinary';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { Movie, MovieGenre, WatchProgressEntry } from '../types/cinema';
 import { formatFileSize, formatPlaybackTime } from '../utils/format';
@@ -81,9 +81,13 @@ function MoviePosterImage({ posterUrl, title }: { posterUrl: string; title: stri
     );
   }
 
+  const srcSet = getOptimizedPosterSrcSet(posterUrl);
+
   return (
     <img
       src={getOptimizedPosterUrl(posterUrl, 420)}
+      srcSet={srcSet || undefined}
+      sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 22vw"
       alt={`${title} poster`}
       loading="lazy"
       decoding="async"
@@ -220,64 +224,144 @@ export const MovieGrid = memo(function MovieGrid({
     onChangeCollectionView('all');
   };
 
+  const createdAtMsById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const m of movies) {
+      map.set(m.id, new Date(m.createdAt).getTime() || 0);
+    }
+    return map;
+  }, [movies]);
+
   const offlineSearchResult = useMemo(
     () => searchOfflineIndex(searchQuery, movies),
     [searchQuery, movies]
   );
 
-  const scopedMovies = movies.filter((m) => {
-    if (collectionView === 'saved' && !savedMovieIds.has(m.id)) return false;
-    if (collectionView === 'uploads' && (!currentUserId || m.ownerUid !== currentUserId)) {
-      return false;
-    }
-    if (selectedDirector !== 'All' && m.director.trim() !== selectedDirector) {
-      return false;
-    }
-    if (selectedCountry !== 'All' && (m.country?.trim() || 'International') !== selectedCountry) {
-      return false;
-    }
-    if (yearFrom !== '' && m.year < Number(yearFrom)) {
-      return false;
-    }
-    if (yearTo !== '' && m.year > Number(yearTo)) {
-      return false;
-    }
-    const score = m.imdbRating ?? 7.8;
-    if (imdbMin !== '' && score < Number(imdbMin)) {
-      return false;
-    }
-    if (imdbMax !== '' && score > Number(imdbMax)) {
-      return false;
-    }
-    if (!searchQuery.trim()) return true;
-    return offlineSearchResult.matchedIds.has(m.id);
-  });
+  const scopedMovies = useMemo(() => {
+    const hasQuery = Boolean(searchQuery.trim());
+    const minYear = yearFrom !== '' ? Number(yearFrom) : null;
+    const maxYear = yearTo !== '' ? Number(yearTo) : null;
+    const minScore = imdbMin !== '' ? Number(imdbMin) : null;
+    const maxScore = imdbMax !== '' ? Number(imdbMax) : null;
 
-  const categoryCounts = GENRES.reduce<Record<string, number>>((acc, genre) => {
-    acc[genre] =
-      genre === 'All'
-        ? scopedMovies.length
-        : scopedMovies.filter((m) => movieHasGenre(m, genre)).length;
-    return acc;
-  }, {});
-
-  const filtered = scopedMovies
-    .filter((m) => {
-      if (selectedGenre === 'All') return true;
-      return movieHasGenre(m, selectedGenre);
-    })
-    .sort((a, b) => {
-      if (searchQuery.trim()) {
-        const rankDiff =
-          (offlineSearchResult.scores.get(b.id) || 0) -
-          (offlineSearchResult.scores.get(a.id) || 0);
-        if (rankDiff !== 0) return rankDiff;
+    return movies.filter((m) => {
+      if (collectionView === 'saved' && !savedMovieIds.has(m.id)) return false;
+      if (collectionView === 'uploads' && (!currentUserId || m.ownerUid !== currentUserId)) {
+        return false;
       }
-      if (sortBy === 'imdb') return (b.imdbRating ?? 7.8) - (a.imdbRating ?? 7.8);
-      if (sortBy === 'downloads') return b.downloads - a.downloads;
-      if (sortBy === 'title') return a.title.localeCompare(b.title);
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      if (selectedDirector !== 'All' && m.director.trim() !== selectedDirector) {
+        return false;
+      }
+      if (selectedCountry !== 'All' && (m.country?.trim() || 'International') !== selectedCountry) {
+        return false;
+      }
+      if (minYear !== null && m.year < minYear) {
+        return false;
+      }
+      if (maxYear !== null && m.year > maxYear) {
+        return false;
+      }
+      const score = m.imdbRating ?? 7.8;
+      if (minScore !== null && score < minScore) {
+        return false;
+      }
+      if (maxScore !== null && score > maxScore) {
+        return false;
+      }
+      if (!hasQuery) return true;
+      return offlineSearchResult.matchedIds.has(m.id);
     });
+  }, [
+    movies,
+    collectionView,
+    savedMovieIds,
+    currentUserId,
+    selectedDirector,
+    selectedCountry,
+    yearFrom,
+    yearTo,
+    imdbMin,
+    imdbMax,
+    searchQuery,
+    offlineSearchResult,
+  ]);
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = { All: scopedMovies.length };
+    for (const genre of GENRES) {
+      if (genre !== 'All') counts[genre] = 0;
+    }
+    for (const m of scopedMovies) {
+      for (const genre of GENRES) {
+        if (genre !== 'All' && movieHasGenre(m, genre)) {
+          counts[genre] = (counts[genre] || 0) + 1;
+        }
+      }
+    }
+    return counts;
+  }, [scopedMovies]);
+
+  const filtered = useMemo(() => {
+    const hasQuery = Boolean(searchQuery.trim());
+    return scopedMovies
+      .filter((m) => (selectedGenre === 'All' ? true : movieHasGenre(m, selectedGenre)))
+      .sort((a, b) => {
+        if (hasQuery) {
+          const rankDiff =
+            (offlineSearchResult.scores.get(b.id) || 0) -
+            (offlineSearchResult.scores.get(a.id) || 0);
+          if (rankDiff !== 0) return rankDiff;
+        }
+        if (sortBy === 'imdb') return (b.imdbRating ?? 7.8) - (a.imdbRating ?? 7.8);
+        if (sortBy === 'downloads') return b.downloads - a.downloads;
+        if (sortBy === 'title') return a.title.localeCompare(b.title);
+        return (createdAtMsById.get(b.id) || 0) - (createdAtMsById.get(a.id) || 0);
+      });
+  }, [scopedMovies, selectedGenre, searchQuery, offlineSearchResult, sortBy, createdAtMsById]);
+
+  const GRID_BATCH_SIZE = 18;
+  const [visibleCount, setVisibleCount] = useState(GRID_BATCH_SIZE);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVisibleCount(GRID_BATCH_SIZE);
+  }, [
+    collectionView,
+    selectedGenre,
+    searchQuery,
+    sortBy,
+    selectedDirector,
+    selectedCountry,
+    yearFrom,
+    yearTo,
+    imdbMin,
+    imdbMax,
+  ]);
+
+  const visibleFiltered = useMemo(
+    () => filtered.slice(0, visibleCount),
+    [filtered, visibleCount]
+  );
+  const hasMoreGridMovies = visibleCount < filtered.length;
+
+  useEffect(() => {
+    if (!hasMoreGridMovies) return;
+    const sentinel = loadMoreRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') {
+      setVisibleCount(filtered.length);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(filtered.length, prev + GRID_BATCH_SIZE));
+        }
+      },
+      { rootMargin: '650px 0px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMoreGridMovies, filtered.length]);
 
   return (
     <section id="catalog" className="py-8 w-full max-w-full min-w-0 overflow-x-clip">
@@ -312,7 +396,7 @@ export const MovieGrid = memo(function MovieGrid({
                 onChange={(e) => onSearchChange(e.target.value)}
                 placeholder={t('searchPlaceholder')}
                 aria-label={t('searchPlaceholder')}
-                className="w-full rounded-lg border border-[#27272A] bg-[#111114] py-2 pl-9 pr-3 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
+                className="w-full rounded-xl border border-white/[0.1] bg-[#0B0B10]/90 py-2.5 pl-9 pr-3 text-sm text-[#FAFAFA] placeholder:text-[#71717A] shadow-inner focus:border-[#E6A93C] focus:outline-none transition-colors"
               />
             </div>
 
@@ -320,7 +404,7 @@ export const MovieGrid = memo(function MovieGrid({
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as CatalogSortOption)}
               aria-label="Sort movies"
-              className="rounded-lg border border-[#27272A] bg-[#111114] px-3 py-2 text-sm text-[#FAFAFA] focus:border-[#E5A93B] focus:outline-none cursor-pointer"
+              className="rounded-xl border border-white/[0.1] bg-[#0B0B10]/90 px-3 py-2.5 text-sm text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none cursor-pointer transition-colors"
             >
               <option value="newest">{t('sortNewest')}</option>
               <option value="imdb">{t('sortImdb')}</option>
@@ -333,10 +417,10 @@ export const MovieGrid = memo(function MovieGrid({
               onClick={() => setFiltersOpen((prev) => !prev)}
               aria-expanded={filtersOpen}
               aria-controls="catalog-advanced-filters"
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 filtersOpen || activeAdvancedCount > 0
-                  ? 'border-[#E5A93B]/60 bg-[#E5A93B]/10 text-[#E5A93B]'
-                  : 'border-[#27272A] bg-[#111114] text-[#FAFAFA] hover:border-[#3F3F46]'
+                  ? 'border-[#E6A93C]/65 bg-[#E6A93C]/12 text-[#F5C563] shadow-[0_0_18px_rgba(230,169,60,0.14)]'
+                  : 'border-white/[0.1] bg-[#0B0B10]/90 text-[#FAFAFA] hover:border-[#E6A93C]/45'
               }`}
             >
               <SlidersHorizontal className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -352,7 +436,7 @@ export const MovieGrid = memo(function MovieGrid({
         {filtersOpen && (
           <div
             id="catalog-advanced-filters"
-            className="rounded-xl border border-[#27272A] bg-[#111114] p-4"
+            className="studio-glass rounded-2xl p-4 sm:p-5"
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {/* Release Year Range */}
@@ -490,7 +574,7 @@ export const MovieGrid = memo(function MovieGrid({
 
         {/* Collection Scope + Genre Filter Tabs */}
         <div className="flex flex-wrap items-center justify-between gap-3 min-w-0">
-          <div className="flex max-w-full items-center gap-1 overflow-x-auto no-scrollbar rounded-lg border border-[#27272A] bg-[#111114] p-1">
+          <div className="studio-glass flex max-w-full items-center gap-1 overflow-x-auto no-scrollbar rounded-xl p-1">
             {(
               [
                 { id: 'all', label: t('allMovies') },
@@ -504,10 +588,10 @@ export const MovieGrid = memo(function MovieGrid({
                   key={tab.id}
                   type="button"
                   onClick={() => onChangeCollectionView(tab.id)}
-                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`rounded-lg px-3.5 py-1.5 text-xs transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                     active
-                      ? 'bg-[#E5A93B] text-[#09090B] font-semibold'
-                      : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
+                      ? 'studio-btn-gold font-bold'
+                      : 'text-[#A1A1AA] hover:text-[#FAFAFA] font-medium'
                   }`}
                 >
                   {tab.label}
@@ -521,7 +605,7 @@ export const MovieGrid = memo(function MovieGrid({
               <button
                 type="button"
                 onClick={onOpenRequestMovie}
-                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-lg border border-[#E6A93C]/50 bg-[#E6A93C]/10 px-3.5 py-2 text-xs font-semibold text-[#E6A93C] hover:bg-[#E6A93C]/20 transition-colors whitespace-nowrap cursor-pointer"
+                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#E6A93C]/50 bg-[#E6A93C]/10 px-3.5 py-2 text-xs font-semibold text-[#F5C563] hover:bg-[#E6A93C]/20 transition-colors whitespace-nowrap cursor-pointer"
               >
                 <Film className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Request a Movie</span>
@@ -532,16 +616,16 @@ export const MovieGrid = memo(function MovieGrid({
               <button
                 type="button"
                 onClick={onOpenUpload}
-                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#18181B] px-3.5 py-2 text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] transition-colors whitespace-nowrap cursor-pointer"
+                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#121218] px-3.5 py-2 text-xs font-semibold text-[#FAFAFA] hover:border-[#E6A93C] transition-colors whitespace-nowrap cursor-pointer"
               >
-                <Upload className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />
+                <Upload className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
                 <span>{t('uploadNewMovie')}</span>
               </button>
             )}
           </div>
         </div>
 
-        <div className="border-b border-[#27272A] min-w-0 max-w-full">
+        <div className="border-b border-white/[0.08] min-w-0 max-w-full">
           <div
             className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full"
             role="tablist"
@@ -559,14 +643,14 @@ export const MovieGrid = memo(function MovieGrid({
                   onClick={() => setSelectedGenre(genre)}
                   className={`relative inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
-                      ? 'border-[#E5A93B] text-[#FAFAFA] font-semibold'
-                      : 'border-transparent text-[#A1A1AA] hover:text-[#FAFAFA] hover:border-[#3F3F46]'
+                      ? 'border-[#E6A93C] text-[#FAFAFA] font-semibold'
+                      : 'border-transparent text-[#A1A1AA] hover:text-[#FAFAFA] hover:border-white/20'
                   }`}
                 >
                   <span>{genre === 'All' ? t('allCategory') : genre}</span>
                   <span
                     className={`font-mono text-[11px] tabular-nums ${
-                      active ? 'text-[#E5A93B]' : 'text-[#71717A]'
+                      active ? 'text-[#F5C563]' : 'text-[#71717A]'
                     }`}
                   >
                     ({count})
@@ -628,7 +712,7 @@ export const MovieGrid = memo(function MovieGrid({
 
       {/* Movie Grid */}
       {filtered.length === 0 ? (
-        <div className="rounded-xl border border-[#27272A] bg-[#111114] py-16 px-6 text-center">
+        <div className="studio-card rounded-2xl py-16 px-6 text-center">
           <Film className="mx-auto h-9 w-9 text-[#71717A] mb-3" aria-hidden="true" />
           <p className="text-base font-medium text-[#FAFAFA] mb-1">
             {collectionView === 'saved'
@@ -650,7 +734,7 @@ export const MovieGrid = memo(function MovieGrid({
             <button
               type="button"
               onClick={resetAllFilters}
-              className="rounded-lg border border-[#27272A] bg-[#18181B] px-4 py-2 text-xs font-medium text-[#FAFAFA] hover:bg-[#27272A] cursor-pointer"
+              className="rounded-xl border border-white/[0.1] bg-[#121218] px-4 py-2 text-xs font-medium text-[#FAFAFA] hover:border-[#E6A93C]/50 cursor-pointer"
             >
               {t('viewAllMovies')}
             </button>
@@ -658,7 +742,7 @@ export const MovieGrid = memo(function MovieGrid({
               <button
                 type="button"
                 onClick={onOpenUpload}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-4 py-2 text-xs font-semibold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
+                className="studio-btn-gold inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold cursor-pointer"
               >
                 <Upload className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t('uploadMovie')}</span>
@@ -667,8 +751,9 @@ export const MovieGrid = memo(function MovieGrid({
           </div>
         </div>
       ) : (
+        <>
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-6">
-          {filtered.map((movie) => {
+          {visibleFiltered.map((movie) => {
             const isSaved = savedMovieIds.has(movie.id);
             const imdbScore = (movie.imdbRating ?? 7.8).toFixed(1);
             const watchProgress = progressByMovie[movie.id];
@@ -682,7 +767,7 @@ export const MovieGrid = memo(function MovieGrid({
             return (
               <article
                 key={movie.id}
-                className="group flex flex-col overflow-hidden rounded-xl border border-[#27272A] bg-[#111114] transition-transform duration-200 hover:-translate-y-0.5 hover:border-[#3F3F46]"
+                className="studio-card perf-grid-card group flex flex-col overflow-hidden rounded-2xl md:hover:-translate-y-0.5"
               >
                 <div
                   onClick={() => onSelectMovie(movie)}
@@ -695,11 +780,11 @@ export const MovieGrid = memo(function MovieGrid({
                     }
                   }}
                   aria-label={`Open details for ${movie.title}`}
-                  className="relative aspect-[3/4] w-full overflow-hidden bg-[#18181B] cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#E5A93B]"
+                  className="relative aspect-[3/4] w-full overflow-hidden bg-[#121218] cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#E6A93C]"
                 >
                   <MoviePosterImage posterUrl={movie.posterUrl} title={movie.title} />
 
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#09090B] via-transparent to-transparent opacity-80" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/30 to-transparent" />
 
                   <button
                     type="button"
@@ -709,10 +794,10 @@ export const MovieGrid = memo(function MovieGrid({
                     }}
                     aria-label={isSaved ? `Remove ${movie.title} from watchlist` : `Save ${movie.title} to watchlist`}
                     title={isSaved ? 'Saved in watchlist' : 'Save to watchlist'}
-                    className={`absolute top-3 right-3 rounded-lg p-2 border transition-colors cursor-pointer ${
+                    className={`absolute top-3 right-3 rounded-xl p-2 border transition-colors cursor-pointer ${
                       isSaved
-                        ? 'bg-[#E5A93B] border-[#E5A93B] text-[#09090B]'
-                        : 'bg-[#09090B]/85 border-[#27272A] text-[#FAFAFA] hover:border-[#E5A93B]'
+                        ? 'bg-[#E6A93C] border-[#F5C563] text-[#050507] shadow-md'
+                        : 'bg-[#050507]/85 border-white/[0.15] text-[#FAFAFA] hover:border-[#E6A93C]'
                     }`}
                   >
                     <Bookmark
@@ -721,30 +806,36 @@ export const MovieGrid = memo(function MovieGrid({
                     />
                   </button>
 
-                  <div className="absolute bottom-3 left-3.5 right-3.5 flex items-center justify-between gap-2 text-xs font-mono tabular-nums text-[#D4D4D8]">
+                  <div className="hidden sm:flex absolute inset-0 items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none">
+                    <span className="flex h-12 w-12 items-center justify-center rounded-full border border-[#F5C563]/65 bg-[#050507]/85 text-[#F5C563] shadow-lg">
+                      <Play className="h-5 w-5 fill-current ml-0.5" aria-hidden="true" />
+                    </span>
+                  </div>
+
+                  <div className="absolute bottom-3 left-3.5 right-3.5 flex items-center justify-between gap-2 text-xs font-mono tabular-nums text-[#E4E4E7]">
                     <span>
                       {movie.quality} · IMDb {imdbScore}
                       {watchProgress
                         ? ` · ${t('resumePlayback')} ${formatPlaybackTime(watchProgress.progressSeconds)}`
                         : ''}
                     </span>
-                    <span className="inline-flex items-center gap-1 text-[#FAFAFA] opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                      <Play className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />
+                    <span className="inline-flex items-center gap-1 text-[#F5C563] opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
                       {t('preview')}
                     </span>
                   </div>
 
                   {progressPct > 0 && (
-                    <div className="absolute bottom-0 inset-x-0 h-1 bg-[#27272A]">
+                    <div className="absolute bottom-0 inset-x-0 h-1 bg-white/10">
                       <div
-                        className="h-full bg-[#E5A93B]"
+                        className="h-full bg-gradient-to-r from-[#E6A93C] to-[#F5C563] shadow-[0_0_10px_rgba(230,169,60,0.55)]"
                         style={{ width: `${progressPct}%` }}
                       />
                     </div>
                   )}
                 </div>
 
-                <div className="flex flex-1 flex-col justify-between p-4">
+                <div className="flex flex-1 flex-col justify-between p-4 sm:p-5">
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#A1A1AA] mb-1.5">
                       <span>{movie.genre}</span>
@@ -764,7 +855,7 @@ export const MovieGrid = memo(function MovieGrid({
                       <button
                         type="button"
                         onClick={() => onSelectMovie(movie)}
-                        className="text-left hover:text-[#E5A93B] transition-colors cursor-pointer"
+                        className="text-left hover:text-[#F5C563] transition-colors cursor-pointer"
                       >
                         {movie.title}
                       </button>
@@ -779,7 +870,7 @@ export const MovieGrid = memo(function MovieGrid({
                     </p>
                   </div>
 
-                  <div className="pt-3 border-t border-[#27272A]/80">
+                  <div className="pt-3 border-t border-white/[0.08]">
                     <div className="flex items-center justify-between gap-2 text-xs font-mono tabular-nums text-[#71717A] mb-3">
                       <span className="truncate">
                         {formatFileSize(movie.fileSizeBytes)} · {movie.downloads.toLocaleString()} dl
@@ -788,7 +879,7 @@ export const MovieGrid = memo(function MovieGrid({
                         <Star
                           className={`h-3.5 w-3.5 ${
                             ratingsByMovie[movie.id]?.count
-                              ? 'text-[#E5A93B] fill-[#E5A93B]'
+                              ? 'text-[#E6A93C] fill-[#E6A93C]'
                               : 'text-[#52525B]'
                           }`}
                           aria-hidden="true"
@@ -810,7 +901,7 @@ export const MovieGrid = memo(function MovieGrid({
                       <button
                         type="button"
                         onClick={() => onDownload(movie)}
-                        className="flex-1 inline-flex items-center justify-center gap-2 rounded-lg bg-[#E5A93B] px-3.5 py-2 text-xs font-semibold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
+                        className="studio-btn-gold flex-1 inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold active:scale-[0.98] whitespace-nowrap cursor-pointer"
                       >
                         <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>{t('download')}</span>
@@ -819,7 +910,7 @@ export const MovieGrid = memo(function MovieGrid({
                       <button
                         type="button"
                         onClick={() => onSelectMovie(movie)}
-                        className="inline-flex items-center justify-center rounded-lg border border-[#27272A] bg-[#18181B] px-3 py-2 text-xs font-medium text-[#FAFAFA] hover:bg-[#27272A] transition-colors whitespace-nowrap cursor-pointer"
+                        className="inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] px-3 py-2 text-xs font-medium text-[#FAFAFA] hover:border-[#E6A93C]/50 transition-colors whitespace-nowrap cursor-pointer"
                       >
                         {t('watch')}
                       </button>
@@ -829,7 +920,7 @@ export const MovieGrid = memo(function MovieGrid({
                           type="button"
                           onClick={() => onPlayTrailer(movie)}
                           title="Watch trailer preview"
-                          className="inline-flex items-center justify-center rounded-lg border border-[#27272A] bg-[#18181B] px-2.5 py-2 text-xs font-medium text-[#E6A93C] hover:border-[#E6A93C] transition-colors whitespace-nowrap cursor-pointer"
+                          className="inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] px-2.5 py-2 text-xs font-medium text-[#F5C563] hover:border-[#E6A93C] transition-colors whitespace-nowrap cursor-pointer"
                         >
                           Trailer
                         </button>
@@ -840,7 +931,7 @@ export const MovieGrid = memo(function MovieGrid({
                         onClick={() => onShareToChat(movie)}
                         aria-label={`Share ${movie.title} in chat`}
                         title="Share to community chat"
-                        className="inline-flex items-center justify-center rounded-lg border border-[#27272A] bg-[#18181B] p-2 text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-[#27272A] transition-colors cursor-pointer"
+                        className="inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] p-2 text-[#A1A1AA] hover:text-[#FAFAFA] hover:border-[#E6A93C]/50 transition-colors cursor-pointer"
                       >
                         <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -851,6 +942,18 @@ export const MovieGrid = memo(function MovieGrid({
             );
           })}
         </div>
+        {hasMoreGridMovies && (
+          <div ref={loadMoreRef} className="mt-6 flex justify-center">
+            <button
+              type="button"
+              onClick={() => setVisibleCount(filtered.length)}
+              className="min-h-[44px] rounded-xl border border-white/[0.1] bg-[#101016] px-5 py-2 text-xs font-semibold text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#F5C563] transition-colors cursor-pointer"
+            >
+              Show more ({filtered.length - visibleCount} remaining)
+            </button>
+          </div>
+        )}
+        </>
       )}
     </section>
   );

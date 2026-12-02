@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import {
   Battery,
   BatteryCharging,
@@ -90,8 +90,22 @@ import { TrendingNow } from './components/TrendingNow';
 import { MovieGrid, type CollectionFilter } from './components/MovieGrid';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { MusicPlayerBar } from './components/MusicPlayerBar';
+import { MiniVideoPlayerBar, type MiniVideoPlayerSession } from './components/MiniVideoPlayerBar';
 import { TempleLogoIcon } from './components/TempleLogo';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import {
+  loadMenuTheme,
+  MENU_THEME_EVENT,
+  MENU_THEME_STORAGE_KEY,
+  type MenuThemeMode,
+} from './utils/menuTheme';
+import {
+  NewMonthDecemberModal,
+  getNewMonthEdition,
+  hasSeenNewMonthGreeting,
+  markNewMonthGreetingSeen,
+} from './components/NewMonthDecemberModal';
+import loungeVaultHero from './assets/images/lounge_cinema_vault_1796251495627.jpg';
 import {
   createMentionNotifications,
   resolveProfileByHandleClient,
@@ -128,119 +142,192 @@ import {
   subscribeAdminPendingSubmissions,
   subscribeMySubmissions,
 } from './services/submissionsService';
-import { registerPushSubscriptionForUser } from './services/pushNotificationsService';
+import {
+  registerPushSubscriptionForUser,
+  showBrowserMessageNotification,
+} from './services/pushNotificationsService';
+import { ProfileViewModal } from './components/ProfileViewModal';
+import type { AdminMovieUpdatePayload } from './components/AdminUploadModal';
 import type { ActiveMessengerPartner } from './components/messenger/MessagesShell';
 import type { UserWatchStats } from './components/MyStatsModal';
 
-const ComingSoon = lazy(() =>
+function lazyWithRetry<T extends ComponentType<any>>(
+  importer: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await importer();
+      } catch (err) {
+        lastError = err;
+        if (attempt < 2) {
+          await new Promise((resolve) => window.setTimeout(resolve, 250 * (attempt + 1)));
+        }
+      }
+    }
+    throw lastError;
+  });
+}
+
+interface IncomingMessagePopup {
+  id: string;
+  conversationId: string;
+  senderUid: string;
+  senderName: string;
+  senderAvatar: string;
+  previewText: string;
+  isGroup: boolean;
+  groupName?: string;
+}
+
+function playIncomingMessageChime() {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 880, start: 0, dur: 0.14 },
+      { freq: 1174.66, start: 0.11, dur: 0.22 },
+    ];
+    for (const note of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(note.freq, now + note.start);
+      gain.gain.setValueAtTime(0.0001, now + note.start);
+      gain.gain.exponentialRampToValueAtTime(0.09, now + note.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + note.start);
+      osc.stop(now + note.start + note.dur + 0.02);
+    }
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 650);
+  } catch {
+    // Ignore Web Audio restrictions when autoplay is blocked
+  }
+}
+
+const ComingSoon = lazyWithRetry(() =>
   import('./components/ComingSoon').then((m) => ({ default: m.ComingSoon }))
 );
-const SearchPage = lazy(() =>
+const SearchPage = lazyWithRetry(() =>
   import('./components/SearchPage').then((m) => ({ default: m.SearchPage }))
 );
-const DownloadsManagerPanel = lazy(() =>
+const DownloadsManagerPanel = lazyWithRetry(() =>
   import('./components/DownloadsManagerPanel').then((m) => ({ default: m.DownloadsManagerPanel }))
 );
-const CommunityChat = lazy(() =>
+const CommunityChat = lazyWithRetry(() =>
   import('./components/CommunityChat').then((m) => ({ default: m.CommunityChat }))
 );
-const MusicShowcaseRow = lazy(() =>
+const MusicShowcaseRow = lazyWithRetry(() =>
   import('./components/MusicShowcaseRow').then((m) => ({ default: m.MusicShowcaseRow }))
 );
-const PhoneMediaSection = lazy(() =>
+const PhoneMediaSection = lazyWithRetry(() =>
   import('./components/PhoneMediaSection').then((m) => ({ default: m.PhoneMediaSection }))
 );
-const UploadMovieModal = lazy(() =>
+const UploadMovieModal = lazyWithRetry(() =>
   import('./components/UploadMovieModal').then((m) => ({ default: m.UploadMovieModal }))
 );
-const AdminUploadModal = lazy(() =>
+const AdminUploadModal = lazyWithRetry(() =>
   import('./components/AdminUploadModal').then((m) => ({ default: m.AdminUploadModal }))
 );
-const AdminApprovalsView = lazy(() =>
+const AdminApprovalsView = lazyWithRetry(() =>
   import('./components/AdminApprovalsView').then((m) => ({ default: m.AdminApprovalsView }))
 );
-const MySubmissionsModal = lazy(() =>
+const MySubmissionsModal = lazyWithRetry(() =>
   import('./components/MySubmissionsModal').then((m) => ({ default: m.MySubmissionsModal }))
 );
-import type { AdminMovieUpdatePayload } from './components/AdminUploadModal';
-const MovieDetailModal = lazy(() =>
+const MovieDetailModal = lazyWithRetry(() =>
   import('./components/MovieDetailModal').then((m) => ({ default: m.MovieDetailModal }))
 );
-const DownloadQualityModal = lazy(() =>
+const DownloadQualityModal = lazyWithRetry(() =>
   import('./components/DownloadQualityModal').then((m) => ({ default: m.DownloadQualityModal }))
 );
-const RequestMovieModal = lazy(() =>
+const RequestMovieModal = lazyWithRetry(() =>
   import('./components/RequestMovieModal').then((m) => ({ default: m.RequestMovieModal }))
 );
-const AuthModal = lazy(() =>
+const AuthModal = lazyWithRetry(() =>
   import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
 );
-const MyStatsModal = lazy(() =>
+const MyStatsModal = lazyWithRetry(() =>
   import('./components/MyStatsModal').then((m) => ({ default: m.MyStatsModal }))
 );
-const SettingsModal = lazy(() =>
+const SettingsModal = lazyWithRetry(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
 );
-const WatchPartyModal = lazy(() =>
+const WatchPartyModal = lazyWithRetry(() =>
   import('./components/WatchPartyModal').then((m) => ({ default: m.WatchPartyModal }))
 );
-const ChessLounge = lazy(() =>
+const ChessLounge = lazyWithRetry(() =>
   import('./components/ChessLounge').then((m) => ({ default: m.ChessLounge }))
 );
-const CinemaAIStudio = lazy(() =>
+const CinemaAIStudio = lazyWithRetry(() =>
   import('./components/CinemaAIStudio').then((m) => ({ default: m.CinemaAIStudio }))
 );
-const CinemaStage3D = lazy(() =>
+const CinemaStage3D = lazyWithRetry(() =>
   import('./components/CinemaStage3D').then((m) => ({ default: m.CinemaStage3D }))
 );
-const CinemaLocationsMap = lazy(() =>
+const CinemaLocationsMap = lazyWithRetry(() =>
   import('./components/CinemaLocationsMap').then((m) => ({ default: m.CinemaLocationsMap }))
 );
-const GamesHub = lazy(() =>
+const GamesHub = lazyWithRetry(() =>
   import('./components/GamesHub').then((m) => ({ default: m.GamesHub }))
 );
-const ImageEnhancerStudio = lazy(() =>
+const ImageEnhancerStudio = lazyWithRetry(() =>
   import('./components/ImageEnhancerStudio').then((m) => ({ default: m.ImageEnhancerStudio }))
 );
-const LegalPage = lazy(() =>
+const LegalPage = lazyWithRetry(() =>
   import('./components/LegalPage').then((m) => ({ default: m.LegalPage }))
 );
-const ReelsView = lazy(() =>
+const ReelsView = lazyWithRetry(() =>
   import('./components/ReelsView').then((m) => ({ default: m.ReelsView }))
 );
-const MessagesShell = lazy(() =>
+const MessagesShell = lazyWithRetry(() =>
   import('./components/messenger/MessagesShell').then((m) => ({ default: m.MessagesShell }))
 );
-const MenuView = lazy(() =>
+const MenuView = lazyWithRetry(() =>
   import('./components/menu/MenuView').then((m) => ({ default: m.MenuView }))
 );
-const GeminiAIChatView = lazy(() =>
+const GeminiAIChatView = lazyWithRetry(() =>
   import('./components/menu/GeminiAIChatView').then((m) => ({ default: m.GeminiAIChatView }))
 );
-const ProfileViewModal = lazy(() =>
-  import('./components/ProfileViewModal').then((m) => ({ default: m.ProfileViewModal }))
-);
-const NotificationsView = lazy(() =>
+const NotificationsView = lazyWithRetry(() =>
   import('./components/NotificationsView').then((m) => ({ default: m.NotificationsView }))
 );
-const ShareToPrivateChatModal = lazy(() =>
+const ShareToPrivateChatModal = lazyWithRetry(() =>
   import('./components/ShareToPrivateChatModal').then((m) => ({
     default: m.ShareToPrivateChatModal,
   }))
 );
-const PublicProfileView = lazy(() =>
+const PublicProfileView = lazyWithRetry(() =>
   import('./components/social/PublicProfileView').then((m) => ({
     default: m.PublicProfileView,
   }))
 );
-const UsernameConfirmModal = lazy(() =>
+const UsernameConfirmModal = lazyWithRetry(() =>
   import('./components/social/UsernameConfirmModal').then((m) => ({
     default: m.UsernameConfirmModal,
   }))
 );
-const FloatingBubbles = lazy(() =>
+const FloatingBubbles = lazyWithRetry(() =>
   import('./components/FloatingBubbles').then((m) => ({
     default: m.FloatingBubbles,
+  }))
+);
+const FloatingMenuButton = lazyWithRetry(() =>
+  import('./components/FloatingMenuButton').then((m) => ({
+    default: m.FloatingMenuButton,
   }))
 );
 
@@ -416,17 +503,18 @@ function getOrCreateGuestName(): string {
 function toMobileNavTab(view: AppMainView): MobileNavTab {
   if (view === 'reels') return 'reels';
   if (view === 'chat') return 'chat';
-  if (view === 'menu' || view === 'gemini-ai') return 'menu';
+  if (view === 'search') return 'search';
   if (
-    view === 'lounge' ||
-    view === 'terms' ||
-    view === 'disclaimer' ||
-    view === 'dmca' ||
-    view === 'enhancer'
+    view === 'menu' ||
+    view === 'gemini-ai' ||
+    view === 'downloads' ||
+    view === 'games' ||
+    view === 'enhancer' ||
+    view === 'lounge'
   ) {
-    return 'home';
+    return 'menu';
   }
-  return view;
+  return 'home';
 }
 
 function parsePublicOrReelPath(pathnameRaw?: string): {
@@ -658,6 +746,9 @@ export default function App() {
 
   const [selectedMovie, setSelectedMovie] = useState<Movie | null>(null);
   const [selectedMovieInitialTrailer, setSelectedMovieInitialTrailer] = useState(false);
+  const [selectedMovieResumeSeconds, setSelectedMovieResumeSeconds] = useState(0);
+  const [miniVideoSession, setMiniVideoSession] = useState<MiniVideoPlayerSession | null>(null);
+  const [menuTheme, setMenuTheme] = useState<MenuThemeMode>(() => loadMenuTheme());
   const handledDeepLinkIdRef = useRef<string | null>(null);
   const [downloadPickerMovie, setDownloadPickerMovie] = useState<Movie | null>(null);
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
@@ -677,7 +768,16 @@ export default function App() {
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
   const [watchedIds, setWatchedIds] = useState<string[]>([]);
   const [pendingMovieRef, setPendingMovieRef] = useState<MovieChatReference | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notices, setNotices] = useState<Array<{ id: string; text: string }>>([]);
+  const [newMonthEdition] = useState(() => getNewMonthEdition());
+  const [isNewMonthModalOpen, setIsNewMonthModalOpen] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return !hasSeenNewMonthGreeting(getNewMonthEdition().monthKey);
+  });
+  const handleCloseNewMonthModal = useCallback(() => {
+    markNewMonthGreetingSeen(newMonthEdition.monthKey);
+    setIsNewMonthModalOpen(false);
+  }, [newMonthEdition.monthKey]);
 
   // Social state: Profiles, Reels, Messenger (Friends, 1:1 Chat & 24h Status), Blocks & Notifications
   const [blockedUids, setBlockedUids] = useState<Set<string>>(() => new Set());
@@ -725,6 +825,29 @@ export default function App() {
       : 'unsupported'
   );
   const previousMainViewRef = useRef<AppMainView>('home');
+  const [incomingMessagePopup, setIncomingMessagePopup] =
+    useState<IncomingMessagePopup | null>(null);
+  const incomingMessageTimerRef = useRef<number | null>(null);
+  const lastSeenIncomingMsgTsRef = useRef<Map<string, number>>(new Map());
+  const convsBaselineReadyRef = useRef(false);
+  const groupsBaselineReadyRef = useRef(false);
+  const promptedPushInChatRef = useRef(false);
+  const pendingOpenChatRef = useRef<{
+    senderUid?: string;
+    conversationId?: string;
+    isGroup?: boolean;
+  } | null>(
+    typeof window !== 'undefined'
+      ? (() => {
+          const params = new URLSearchParams(window.location.search);
+          const openChat = params.get('openChat');
+          const openGroup = params.get('openGroup');
+          if (openChat) return { senderUid: openChat, isGroup: false };
+          if (openGroup) return { conversationId: openGroup, isGroup: true };
+          return null;
+        })()
+      : null
+  );
 
   const myMusicSubmissions = useMemo(
     () =>
@@ -779,10 +902,31 @@ export default function App() {
 
   useEffect(() => {
     if (isMicBusy) {
-      setNotice(null);
+      setNotices([]);
       pauseMusic();
     }
   }, [isMicBusy, pauseMusic]);
+
+  useEffect(() => {
+    const syncTheme = () => setMenuTheme(loadMenuTheme());
+    const onThemeChange = (e: Event) => {
+      const detail = (e as CustomEvent<MenuThemeMode>).detail;
+      if (detail === 'dark' || detail === 'light') {
+        setMenuTheme(detail);
+      } else {
+        syncTheme();
+      }
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === MENU_THEME_STORAGE_KEY) syncTheme();
+    };
+    window.addEventListener(MENU_THEME_EVENT, onThemeChange);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(MENU_THEME_EVENT, onThemeChange);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   useEffect(() => {
     setBusyActivity('upload', Boolean(isUploadOpen || isAdminPanelOpen || isAdminApprovalsOpen));
@@ -870,10 +1014,15 @@ export default function App() {
     [downloadManager.tasks]
   );
 
+  const dismissNotice = useCallback((id: string) => {
+    setNotices((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
   const showNotice = useCallback((text: string) => {
-    setNotice(text);
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setNotices((prev) => [...prev.slice(-2), { id, text }]);
     window.setTimeout(() => {
-      setNotice((current) => (current === text ? null : current));
+      setNotices((prev) => prev.filter((item) => item.id !== id));
     }, 3500);
   }, []);
 
@@ -904,6 +1053,10 @@ export default function App() {
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
+      lastSeenIncomingMsgTsRef.current.clear();
+      convsBaselineReadyRef.current = false;
+      groupsBaselineReadyRef.current = false;
+      setIncomingMessagePopup(null);
       setBlockedUids(new Set());
       setFriendships([]);
       setConversations([]);
@@ -921,10 +1074,40 @@ export default function App() {
       setIsMySubmissionsOpen(false);
       return;
     }
+    lastSeenIncomingMsgTsRef.current.clear();
+    convsBaselineReadyRef.current = false;
+    groupsBaselineReadyRef.current = false;
+    let sawInitialConvs = false;
+    let sawInitialGroups = false;
+
     const unsubBlocks = subscribeMyBlocks(user.uid, (next) => setBlockedUids(next));
     const unsubFriendships = subscribeMyFriendships(user.uid, (items) => setFriendships(items));
-    const unsubConversations = subscribeMyConversations(user.uid, (items) => setConversations(items));
-    const unsubGroups = subscribeMyGroupConversations(user.uid, (items) => setGroupConversations(items));
+    const unsubConversations = subscribeMyConversations(user.uid, (items) => {
+      if (!sawInitialConvs) {
+        sawInitialConvs = true;
+        for (const conv of items) {
+          const ts = conv.lastMessage?.timestampMs || 0;
+          if (ts > 0) {
+            lastSeenIncomingMsgTsRef.current.set(`dm:${conv.id}`, ts);
+          }
+        }
+        convsBaselineReadyRef.current = true;
+      }
+      setConversations(items);
+    });
+    const unsubGroups = subscribeMyGroupConversations(user.uid, (items) => {
+      if (!sawInitialGroups) {
+        sawInitialGroups = true;
+        for (const grp of items) {
+          const ts = grp.lastMessage?.timestampMs || 0;
+          if (ts > 0) {
+            lastSeenIncomingMsgTsRef.current.set(`grp:${grp.id}`, ts);
+          }
+        }
+        groupsBaselineReadyRef.current = true;
+      }
+      setGroupConversations(items);
+    });
     const unsubStatuses = subscribeVisibleStatuses(user.uid, (items) => setStatuses(items));
     const unsubMyMessenger = subscribeMessengerUser(user.uid, (docUser) =>
       setMyMessengerUser(docUser)
@@ -1152,17 +1335,258 @@ export default function App() {
     openSubmissionTarget(subId);
   }, [authReady, user, handleRequireSocialAuth, openSubmissionTarget]);
 
+  const clearOpenChatParams = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('openChat') || url.searchParams.has('openGroup')) {
+        url.searchParams.delete('openChat');
+        url.searchParams.delete('openGroup');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // Ignore history API errors
+    }
+  }, []);
+
+  const openIncomingChatTarget = useCallback(
+    (target: {
+      senderUid?: string;
+      senderName?: string;
+      senderAvatar?: string;
+      conversationId?: string;
+      isGroup?: boolean;
+    }) => {
+      if (!user) {
+        pendingOpenChatRef.current = {
+          senderUid: target.senderUid,
+          conversationId: target.conversationId,
+          isGroup: target.isGroup,
+        };
+        handleRequireSocialAuth();
+        return;
+      }
+      if (incomingMessageTimerRef.current) {
+        window.clearTimeout(incomingMessageTimerRef.current);
+        incomingMessageTimerRef.current = null;
+      }
+      setIncomingMessagePopup(null);
+      setMessengerInitialTab('inbox');
+
+      if (!target.isGroup) {
+        const matchedConv =
+          (target.conversationId
+            ? conversations.find((c) => c.id === target.conversationId)
+            : undefined) ||
+          (target.senderUid
+            ? conversations.find((c) => c.participants.includes(target.senderUid!))
+            : undefined);
+        const partnerUid =
+          target.senderUid ||
+          matchedConv?.participants.find((id) => id !== user.uid) ||
+          '';
+        if (partnerUid) {
+          setActiveMessengerPartner({
+            uid: partnerUid,
+            displayName:
+              target.senderName ||
+              matchedConv?.participantNames[partnerUid] ||
+              'Member',
+            avatarUrl:
+              target.senderAvatar ||
+              matchedConv?.participantAvatars[partnerUid] ||
+              '',
+          });
+        }
+      } else {
+        setActiveMessengerPartner(null);
+      }
+
+      clearOpenChatParams();
+      setMainView((prev) => {
+        if (prev !== 'chat') {
+          previousMainViewRef.current = prev;
+        }
+        return 'chat';
+      });
+      setMobileNavTab(toMobileNavTab('chat'));
+      syncMainViewInUrl('chat');
+    },
+    [user, conversations, clearOpenChatParams, handleRequireSocialAuth]
+  );
+
+  useEffect(() => {
+    if (!authReady || !pendingOpenChatRef.current) return;
+    const pending = pendingOpenChatRef.current;
+    if (!user) {
+      handleRequireSocialAuth();
+      return;
+    }
+    pendingOpenChatRef.current = null;
+    openIncomingChatTarget(pending);
+  }, [authReady, user, handleRequireSocialAuth, openIncomingChatTarget]);
+
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
     const onSwMessage = (event: MessageEvent) => {
-      const data = event.data as { type?: string; submissionId?: string } | undefined;
+      const data = event.data as
+        | {
+            type?: string;
+            submissionId?: string;
+            senderUid?: string;
+            conversationId?: string;
+            isGroup?: boolean;
+          }
+        | undefined;
       if (data?.type === 'TEMPLE_OPEN_SUBMISSION' && data.submissionId) {
         openSubmissionTarget(data.submissionId);
+      } else if (data?.type === 'TEMPLE_OPEN_CHAT') {
+        openIncomingChatTarget({
+          senderUid: data.senderUid,
+          conversationId: data.conversationId,
+          isGroup: Boolean(data.isGroup),
+        });
       }
     };
     navigator.serviceWorker.addEventListener('message', onSwMessage);
     return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
-  }, [openSubmissionTarget]);
+  }, [openSubmissionTarget, openIncomingChatTarget]);
+
+  useEffect(() => {
+    return () => {
+      if (incomingMessageTimerRef.current) {
+        window.clearTimeout(incomingMessageTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const now = Date.now();
+    let newestIncoming:
+      | (IncomingMessagePopup & { ts: number })
+      | null = null;
+
+    if (convsBaselineReadyRef.current) {
+      for (const conv of conversations) {
+        const lastMsg = conv.lastMessage;
+        const ts = lastMsg?.timestampMs || 0;
+        const senderUid = lastMsg?.senderId || '';
+        if (!ts || !senderUid) continue;
+        const key = `dm:${conv.id}`;
+        const prevSeen = lastSeenIncomingMsgTsRef.current.get(key) || 0;
+        if (ts <= prevSeen) continue;
+        lastSeenIncomingMsgTsRef.current.set(key, ts);
+
+        if (
+          senderUid === user.uid ||
+          lastMsg.type === 'call_log' ||
+          blockedUids.has(senderUid) ||
+          now - ts > 10 * 60_000
+        ) {
+          continue;
+        }
+        const isViewingThisDm =
+          mainView === 'chat' &&
+          typeof document !== 'undefined' &&
+          !document.hidden &&
+          activeMessengerPartner?.uid === senderUid;
+        if (!chatNotificationsEnabled || isViewingThisDm) continue;
+
+        if (!newestIncoming || ts > newestIncoming.ts) {
+          newestIncoming = {
+            id: `${key}:${ts}`,
+            conversationId: conv.id,
+            senderUid,
+            senderName: conv.participantNames[senderUid] || 'Member',
+            senderAvatar: conv.participantAvatars[senderUid] || '',
+            previewText: lastMsg.text || 'Sent you a message',
+            isGroup: false,
+            ts,
+          };
+        }
+      }
+    }
+
+    if (groupsBaselineReadyRef.current) {
+      for (const grp of groupConversations) {
+        const lastMsg = grp.lastMessage;
+        const ts = lastMsg?.timestampMs || 0;
+        const senderUid = lastMsg?.senderId || '';
+        if (!ts || !senderUid) continue;
+        const key = `grp:${grp.id}`;
+        const prevSeen = lastSeenIncomingMsgTsRef.current.get(key) || 0;
+        if (ts <= prevSeen) continue;
+        lastSeenIncomingMsgTsRef.current.set(key, ts);
+
+        if (
+          senderUid === user.uid ||
+          lastMsg.type === 'call_log' ||
+          blockedUids.has(senderUid) ||
+          now - ts > 10 * 60_000
+        ) {
+          continue;
+        }
+        const isViewingGroupThread =
+          mainView === 'chat' &&
+          typeof document !== 'undefined' &&
+          !document.hidden &&
+          activeMessengerPartner === null;
+        if (!chatNotificationsEnabled || isViewingGroupThread) continue;
+
+        if (!newestIncoming || ts > newestIncoming.ts) {
+          newestIncoming = {
+            id: `${key}:${ts}`,
+            conversationId: grp.id,
+            senderUid,
+            senderName: grp.participantNames[senderUid] || 'Member',
+            senderAvatar: grp.participantAvatars[senderUid] || grp.avatar || '',
+            previewText: lastMsg.text || 'Sent a group message',
+            isGroup: true,
+            groupName: grp.name || 'Group Chat',
+            ts,
+          };
+        }
+      }
+    }
+
+    if (!newestIncoming) return;
+
+    const { ts: _ts, ...popupData } = newestIncoming;
+    setIncomingMessagePopup(popupData);
+    if (incomingMessageTimerRef.current) {
+      window.clearTimeout(incomingMessageTimerRef.current);
+    }
+    incomingMessageTimerRef.current = window.setTimeout(() => {
+      setIncomingMessagePopup(null);
+      incomingMessageTimerRef.current = null;
+    }, 6500);
+
+    if (typeof document !== 'undefined' && !document.hidden) {
+      playIncomingMessageChime();
+    }
+    if (typeof document !== 'undefined' && (document.hidden || mainView !== 'chat')) {
+      void showBrowserMessageNotification({
+        senderUid: popupData.senderUid,
+        senderName: popupData.senderName,
+        senderAvatar: popupData.senderAvatar,
+        previewText: popupData.previewText,
+        conversationId: popupData.conversationId,
+        isGroup: popupData.isGroup,
+        groupName: popupData.groupName,
+        onSelectChat: () => openIncomingChatTarget(popupData),
+      });
+    }
+  }, [
+    user,
+    conversations,
+    groupConversations,
+    blockedUids,
+    chatNotificationsEnabled,
+    mainView,
+    activeMessengerPartner,
+    openIncomingChatTarget,
+  ]);
 
   const tryDailyNotifyRef = useRef(tryDispatchDailyNotification);
   useEffect(() => {
@@ -1886,6 +2310,7 @@ export default function App() {
 
   const handleStartMovieWatchParty = useCallback(
     (movie: Movie) => {
+      setMiniVideoSession(null);
       const code = Math.random().toString(36).slice(2, 8).toUpperCase();
       handleJoinOrCreateParty(code, movie.id);
       showNotice(`Started Watch Party room ${code} for "${movie.title}".`);
@@ -2257,16 +2682,49 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [movies]);
 
-  const handleOpenMovie = useCallback((movie: Movie, trailerMode = false) => {
-    handledDeepLinkIdRef.current = movie.id;
-    setSelectedMovieInitialTrailer(trailerMode);
-    setSelectedMovie(movie);
-    if (typeof window !== 'undefined') {
-      const nextUrl = new URL(window.location.href);
-      nextUrl.searchParams.set('movie', movie.id);
-      window.history.replaceState({}, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
-    }
-  }, []);
+  const handleOpenMovie = useCallback(
+    (movie: Movie, trailerMode = false, resumeSeconds = 0) => {
+      handledDeepLinkIdRef.current = movie.id;
+      setMiniVideoSession(null);
+      setSelectedMovieResumeSeconds(resumeSeconds);
+      setSelectedMovieInitialTrailer(trailerMode);
+      setSelectedMovie(movie);
+      if (typeof window !== 'undefined') {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set('movie', movie.id);
+        window.history.replaceState({}, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
+      }
+    },
+    []
+  );
+
+  const handleMinimizeToMiniPlayer = useCallback(
+    (movie: Movie, currentTimeSec: number, wasTrailerMode: boolean) => {
+      handledDeepLinkIdRef.current = null;
+      pauseMusic();
+      setSelectedMovie(null);
+      setSelectedMovieInitialTrailer(false);
+      setSelectedMovieResumeSeconds(0);
+      setMiniVideoSession({
+        movie,
+        currentTimeSec,
+        isTrailerMode: wasTrailerMode,
+      });
+      if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('movie')) {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.delete('movie');
+        window.history.replaceState({}, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
+      }
+    },
+    [pauseMusic]
+  );
+
+  const handleExpandMiniVideo = useCallback(
+    (movie: Movie, latestTimeSec: number, wasTrailerMode: boolean) => {
+      handleOpenMovie(movie, wasTrailerMode, latestTimeSec);
+    },
+    [handleOpenMovie]
+  );
 
   const handleOpenMovieDirect = useCallback(
     (movie: Movie) => handleOpenMovie(movie, false),
@@ -2740,7 +3198,38 @@ export default function App() {
     }
   }, [mainView]);
 
+  const pushPromptContextRef = useRef({
+    user,
+    isAdmin,
+    getIdToken,
+  });
+  pushPromptContextRef.current = { user, isAdmin, getIdToken };
+
   const navigateToView = useCallback((view: AppMainView, anchorId?: string) => {
+    if (
+      view === 'chat' &&
+      !promptedPushInChatRef.current &&
+      pushPromptContextRef.current.user &&
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      window.Notification.permission === 'default'
+    ) {
+      promptedPushInChatRef.current = true;
+      const { user: currentUser, isAdmin: currentIsAdmin, getIdToken: getTok } =
+        pushPromptContextRef.current;
+      void registerPushSubscriptionForUser({
+        uid: currentUser.uid,
+        role: currentIsAdmin ? 'admin' : 'user',
+        getIdToken: getTok,
+        requestPermissionIfDefault: true,
+      })
+        .then(() => {
+          if (typeof window !== 'undefined' && 'Notification' in window) {
+            setPushPermission(window.Notification.permission);
+          }
+        })
+        .catch(() => {});
+    }
     setMainView((prev) => {
       if (
         (view === 'reels' || view === 'menu' || view === 'chat') &&
@@ -2876,6 +3365,79 @@ export default function App() {
   }, [navigateToView]);
 
   const handleOpenRequestModal = useCallback(() => setIsRequestModalOpen(true), []);
+
+  const handleHeaderOpenAdminPanel = useCallback(() => {
+    setFocusedSubmissionId(null);
+    setIsAdminApprovalsOpen(true);
+  }, []);
+
+  const handleHeaderOpenAuth = useCallback((mode: 'login' | 'signup') => {
+    setAuthModalState({ open: true, mode });
+  }, []);
+
+  const handleHeaderOpenStats = useCallback(() => setIsStatsOpen(true), []);
+
+  const handleHeaderOpenMyProfile = useCallback(() => {
+    if (!user) {
+      handleRequireSocialAuth();
+      return;
+    }
+    setViewedProfileUid(user.uid);
+  }, [user, handleRequireSocialAuth]);
+
+  const handleHeaderOpenNotifications = useCallback(() => {
+    if (!user) {
+      handleRequireSocialAuth();
+      return;
+    }
+    setIsNotificationsOpen(true);
+  }, [user, handleRequireSocialAuth]);
+
+  const handleHeaderOpenSettings = useCallback(() => setIsSettingsOpen(true), []);
+  const handleHeaderOpenWatchParty = useCallback(() => setIsWatchPartyOpen(true), []);
+
+  const handleHeaderLoggedOut = useCallback(() => {
+    setCollectionView('all');
+    showNotice('You have logged out.');
+  }, [showNotice]);
+
+  const handleNavSelectHome = useCallback(() => {
+    setCollectionView('all');
+    setSelectedGenre('All');
+    navigateToView('home', 'spotlight');
+  }, [navigateToView]);
+
+  const handleNavSelectReels = useCallback(() => navigateToView('reels'), [navigateToView]);
+
+  const handleNavSelectChat = useCallback(() => {
+    setMessengerInitialTab('inbox');
+    navigateToView('chat');
+  }, [navigateToView]);
+
+  const handleFloatingChatOpen = useCallback(() => {
+    setMessengerInitialTab('inbox');
+    setActiveMessengerPartner(null);
+    navigateToView('chat');
+  }, [navigateToView]);
+
+  const handleNavSelectSearch = useCallback(
+    () => navigateToView('search', 'search-page'),
+    [navigateToView]
+  );
+
+  const handleNavSelectDownloads = useCallback(() => {
+    setCollectionView('all');
+    setSelectedGenre('All');
+    setCatalogSort('downloads');
+    navigateToView('downloads', 'catalog');
+  }, [navigateToView]);
+
+  const handleNavSelectGames = useCallback(
+    () => navigateToView('games', 'games-section'),
+    [navigateToView]
+  );
+
+  const handleNavSelectMenu = useCallback(() => navigateToView('menu'), [navigateToView]);
 
   const savedMoviesList = useMemo(
     () => movies.filter((m) => savedMovieIds.has(m.id)),
@@ -3112,7 +3674,7 @@ export default function App() {
           }`;
 
   return (
-    <div className="min-h-screen w-full max-w-full bg-[#0A0A0C] text-[#FAFAFA] flex flex-col">
+    <div className="min-h-screen w-full max-w-full bg-[#050507] text-[#FAFAFA] flex flex-col">
       {mapsQuotaExceeded && (
         <div
           className={`bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center shadow-sm ${
@@ -3146,38 +3708,20 @@ export default function App() {
           onSelectView={navigateToView}
           onSearchChange={handleGlobalSearchChange}
           onOpenUpload={handleOpenUpload}
-          onOpenAdminPanel={() => {
-            setFocusedSubmissionId(null);
-            setIsAdminApprovalsOpen(true);
-          }}
+          onOpenAdminPanel={handleHeaderOpenAdminPanel}
           pendingMusicApprovalsCount={adminPendingCount}
-          onOpenAuth={(mode) => setAuthModalState({ open: true, mode })}
-          onOpenStats={() => setIsStatsOpen(true)}
-          onOpenMyProfile={() => {
-            if (!user) {
-              handleRequireSocialAuth();
-              return;
-            }
-            setViewedProfileUid(user.uid);
-          }}
-          onOpenNotifications={() => {
-            if (!user) {
-              handleRequireSocialAuth();
-              return;
-            }
-            setIsNotificationsOpen(true);
-          }}
-          onOpenSettings={() => setIsSettingsOpen(true)}
-          onOpenWatchParty={() => setIsWatchPartyOpen(true)}
+          onOpenAuth={handleHeaderOpenAuth}
+          onOpenStats={handleHeaderOpenStats}
+          onOpenMyProfile={handleHeaderOpenMyProfile}
+          onOpenNotifications={handleHeaderOpenNotifications}
+          onOpenSettings={handleHeaderOpenSettings}
+          onOpenWatchParty={handleHeaderOpenWatchParty}
           onScrollToChat={scrollToChat}
           onSelectCollection={handleSelectCollection}
           onSelectLanguage={updateLanguagePreference}
           activeMovie={selectedMovie}
-          onShareSite={() => handleShareSiteLink(selectedMovie)}
-          onLoggedOut={() => {
-            setCollectionView('all');
-            showNotice('You have logged out.');
-          }}
+          onShareSite={handleShareSiteLink}
+          onLoggedOut={handleHeaderLoggedOut}
         />
       )}
 
@@ -3261,24 +3805,111 @@ export default function App() {
         </div>
       )}
 
-      {notice && !isMicBusy && (
+      {incomingMessagePopup && !isMicBusy && (
         <div
           role="status"
-          className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] lg:bottom-5 left-1/2 z-[80] -translate-x-1/2 max-w-[calc(100vw-2rem)] break-words text-center rounded-lg border border-[#E5A93B]/40 bg-[#18181B] px-4 py-2.5 text-xs font-medium text-[#FAFAFA] shadow-xl"
+          aria-live="polite"
+          className="fixed top-[calc(4.4rem+env(safe-area-inset-top))] right-3 sm:right-5 left-3 sm:left-auto z-[90] sm:w-[376px] rounded-2xl border border-[#E5A93B]/45 bg-[#111216]/95 p-3 shadow-[0_20px_50px_rgba(0,0,0,0.7)] backdrop-blur-xl"
         >
-          {notice}
+          <div className="flex items-start gap-3">
+            {incomingMessagePopup.senderAvatar ? (
+              <img
+                src={incomingMessagePopup.senderAvatar}
+                alt={incomingMessagePopup.senderName}
+                className="h-10 w-10 shrink-0 rounded-xl border border-[#E5A93B]/40 object-cover"
+              />
+            ) : (
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#E5A93B]/40 bg-[#E5A93B]/15 text-sm font-bold text-[#F5C563]">
+                {incomingMessagePopup.senderName.charAt(0).toUpperCase() || (
+                  <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                )}
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#F5C563]">
+                  <MessageCircle className="h-3 w-3" aria-hidden="true" />
+                  Temple Cinema · New Message
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (incomingMessageTimerRef.current) {
+                      window.clearTimeout(incomingMessageTimerRef.current);
+                      incomingMessageTimerRef.current = null;
+                    }
+                    setIncomingMessagePopup(null);
+                  }}
+                  aria-label="Dismiss message notification"
+                  className="rounded-lg p-1 text-[#A1A1AA] hover:bg-[#27272A] hover:text-[#FAFAFA] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+              <p className="mt-0.5 truncate text-xs font-semibold text-[#FAFAFA]">
+                {incomingMessagePopup.isGroup && incomingMessagePopup.groupName
+                  ? `${incomingMessagePopup.senderName} · ${incomingMessagePopup.groupName}`
+                  : incomingMessagePopup.senderName}
+              </p>
+              <p className="mt-0.5 line-clamp-2 text-xs text-[#D4D4D8]">
+                You received a message on Temple Cinema:{' '}
+                <span className="text-[#FAFAFA]">
+                  “{incomingMessagePopup.previewText}”
+                </span>
+              </p>
+              <div className="mt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => openIncomingChatTarget(incomingMessagePopup)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3 py-1.5 text-[11px] font-bold text-[#09090B] hover:bg-[#F5C563] cursor-pointer"
+                >
+                  Open Message
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {notices.length > 0 && !isMicBusy && (
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-[calc(5rem+env(safe-area-inset-bottom))] lg:bottom-5 left-1/2 z-[80] -translate-x-1/2 flex w-[min(92vw,420px)] flex-col items-center gap-2"
+        >
+          {notices.map((item) => (
+            <div
+              key={item.id}
+              role="status"
+              className="pointer-events-auto flex w-full items-center justify-between gap-3 rounded-xl border border-[#E6A93C]/45 bg-[#111118]/95 px-4 py-2.5 text-xs font-medium text-[#FAFAFA] shadow-[0_14px_34px_rgba(0,0,0,0.65)] backdrop-blur-md"
+            >
+              <span className="min-w-0 flex-1 break-words">{item.text}</span>
+              <button
+                type="button"
+                onClick={() => dismissNotice(item.id)}
+                aria-label="Dismiss notification"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[#A1A1AA] hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          ))}
         </div>
       )}
 
       <main
         className={`flex-1 w-full max-w-full ${
-          mainView === 'menu' || mainView === 'gemini-ai' || mainView === 'chat'
+          mainView === 'chat'
             ? 'bg-[#F0F2F5]'
-            : ''
+            : mainView === 'menu' || mainView === 'gemini-ai'
+              ? menuTheme === 'dark'
+                ? 'bg-[#050507]'
+                : 'bg-[#F0F2F5]'
+              : ''
         } ${
           isMicBusy || mainView === 'reels' || isFullScreenCall
             ? 'pb-6'
-            : currentTrack && !isMiniDismissed && !selectedMovie && !isWatchPartyOpen
+            : (currentTrack && !isMiniDismissed && !selectedMovie && !isWatchPartyOpen) ||
+                (miniVideoSession && !selectedMovie && !isWatchPartyOpen)
               ? 'pb-36 lg:pb-24'
               : 'pb-20 lg:pb-6'
         }`}
@@ -3286,8 +3917,18 @@ export default function App() {
         {mainView === 'home' && (
           <>
             {isLoading && movies.length === 0 ? (
-              <div className="mx-auto max-w-[1440px] px-4 py-20 sm:px-6 lg:px-8 text-center text-sm text-[#A1A1AA]">
-                Loading movie vault...
+              <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 space-y-8">
+                <div className="skeleton-shimmer h-[360px] sm:h-[440px] w-full rounded-2xl" />
+                <div className="flex gap-2.5 overflow-hidden">
+                  {[0, 1, 2, 3, 4].map((idx) => (
+                    <div key={idx} className="skeleton-shimmer h-9 w-24 shrink-0 rounded-xl" />
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  {[0, 1, 2, 3].map((idx) => (
+                    <div key={idx} className="skeleton-shimmer aspect-[2/3] rounded-2xl" />
+                  ))}
+                </div>
               </div>
             ) : (
               <>
@@ -3450,8 +4091,13 @@ export default function App() {
           <ErrorBoundary sectionName="Search">
             <Suspense
               fallback={
-                <div className="mx-auto max-w-[1440px] px-4 py-10 sm:px-6 lg:px-8 text-xs text-[#A1A1AA]">
-                  Loading search catalog...
+                <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 lg:px-8 space-y-6">
+                  <div className="skeleton-shimmer h-12 w-full rounded-2xl" />
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+                    {[0, 1, 2, 3, 4].map((idx) => (
+                      <div key={idx} className="skeleton-shimmer aspect-[2/3] rounded-2xl" />
+                    ))}
+                  </div>
                 </div>
               }
             >
@@ -3569,8 +4215,13 @@ export default function App() {
           <ErrorBoundary sectionName="Temple Cinema Arcade">
             <Suspense
               fallback={
-                <div className="mx-auto max-w-[1440px] px-4 py-12 sm:px-6 lg:px-8 text-xs text-[#A1A1AA]">
-                  Loading Temple Cinema Arcade...
+                <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 lg:px-8 space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                    {[0, 1, 2, 3].map((idx) => (
+                      <div key={idx} className="skeleton-shimmer aspect-[16/9] rounded-2xl" />
+                    ))}
+                  </div>
+                  <div className="skeleton-shimmer h-[340px] w-full rounded-2xl" />
                 </div>
               }
             >
@@ -3667,8 +4318,13 @@ export default function App() {
           <ErrorBoundary sectionName="Menu">
             <Suspense
               fallback={
-                <div className="mx-auto max-w-[440px] px-4 py-12 text-xs text-[#65676B]">
-                  Loading Menu...
+                <div className="mx-auto max-w-[780px] px-4 py-6 space-y-3">
+                  <div className="skeleton-shimmer h-16 w-full rounded-2xl" />
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5">
+                    {[0, 1, 2, 3, 4, 5].map((idx) => (
+                      <div key={idx} className="skeleton-shimmer h-20 rounded-xl" />
+                    ))}
+                  </div>
                 </div>
               }
             >
@@ -3676,6 +4332,7 @@ export default function App() {
                 unreadNotificationsCount={unreadNotifCount}
                 unreadChatCount={unreadChatCount}
                 pendingFriendRequestsCount={pendingFriendRequestsCount}
+                activeDownloadsCount={activeDownloadsCount}
                 showActive={myMessengerUser?.showActive !== false}
                 isAdmin={isAdmin}
                 pendingApprovalsCount={adminPendingCount}
@@ -3702,6 +4359,10 @@ export default function App() {
                 }}
                 onOpenReels={() => navigateToView('reels')}
                 onOpenGeminiAI={() => navigateToView('gemini-ai')}
+                onOpenDownloads={handleNavSelectDownloads}
+                onOpenGames={handleNavSelectGames}
+                onOpenEnhancer={() => navigateToView('enhancer')}
+                onOpenLounge={() => navigateToView('lounge', 'chess-game')}
                 onOpenNotifications={() => {
                   if (!user) {
                     handleRequireSocialAuth();
@@ -3742,8 +4403,9 @@ export default function App() {
           <ErrorBoundary sectionName="Gemini AI">
             <Suspense
               fallback={
-                <div className="mx-auto max-w-[440px] px-4 py-12 text-xs text-[#65676B]">
-                  Loading Gemini AI...
+                <div className="mx-auto max-w-[680px] px-4 py-6 space-y-3">
+                  <div className="skeleton-shimmer h-14 w-full rounded-2xl" />
+                  <div className="skeleton-shimmer h-[420px] w-full rounded-2xl" />
                 </div>
               }
             >
@@ -3756,8 +4418,9 @@ export default function App() {
           <ErrorBoundary sectionName="Image Enhancer Studio">
             <Suspense
               fallback={
-                <div className="mx-auto max-w-[1440px] px-4 py-12 sm:px-6 lg:px-8 text-xs text-[#A1A1AA]">
-                  Loading Image Enhancer Studio...
+                <div className="mx-auto max-w-[1440px] px-4 py-10 sm:px-6 lg:px-8 space-y-4">
+                  <div className="skeleton-shimmer h-14 w-72 rounded-xl" />
+                  <div className="skeleton-shimmer h-[400px] w-full rounded-2xl" />
                 </div>
               }
             >
@@ -3771,17 +4434,32 @@ export default function App() {
 
         {mainView === 'lounge' && (
           <div id="lounge-hub">
-            <section className="border-b border-[#27272A] bg-[#0A0A0C]">
-              <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
+            <section className="relative overflow-hidden border-b border-white/[0.08] bg-[#050507]">
+              <img
+                src={loungeVaultHero}
+                alt="Temple Cinema private theater lounge interior"
+                referrerPolicy="no-referrer"
+                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#050507] via-[#050507]/82 to-[#050507]/70"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#050507] via-transparent to-[#050507]/75"
+              />
+
+              <div className="relative mx-auto max-w-[1440px] px-4 py-8 sm:px-6 lg:px-8">
                 <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
                   <div>
-                    <p className="font-mono text-[11px] uppercase tracking-widest text-[#E6A93C] mb-1">
+                    <p className="font-mono text-[11px] uppercase tracking-[0.22em] text-[#F5C563] mb-1.5">
                       {t('loungeEyebrow')}
                     </p>
-                    <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#FAFAFA]">
+                    <h1 className="font-display text-2xl sm:text-4xl font-extrabold tracking-tight text-[#FAFAFA]">
                       {t('loungeTitle')}
                     </h1>
-                    <p className="text-xs sm:text-sm text-[#A1A1AA] mt-1">
+                    <p className="text-xs sm:text-sm text-[#D4D4D8] mt-1.5 max-w-2xl">
                       {t('loungeSubtitle')}
                     </p>
                   </div>
@@ -3789,14 +4467,14 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => navigateToView('home', 'spotlight')}
-                    className="min-h-[44px] self-start sm:self-auto inline-flex items-center gap-2 rounded-xl border border-[#27272A] bg-[#111114] px-4 py-2 text-xs font-medium text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] transition-colors cursor-pointer shrink-0"
+                    className="studio-glass min-h-[44px] self-start sm:self-auto inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold text-[#FAFAFA] hover:border-[#E6A93C] hover:text-[#F5C563] transition-colors cursor-pointer shrink-0"
                   >
                     <span>← {t('navHome')}</span>
                   </button>
                 </div>
 
                 {/* Quick Lounge Section Anchors */}
-                <div className="mt-4 flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                <div className="mt-6 flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                   {[
                     { id: 'community-chat', label: t('navChat') },
                     { id: 'chess-game', label: t('navChess') },
@@ -3807,7 +4485,7 @@ export default function App() {
                     <a
                       key={item.id}
                       href={`#${item.id}`}
-                      className="min-h-[44px] inline-flex items-center rounded-xl border border-[#27272A] bg-[#111114] px-4 py-2 text-xs font-semibold text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#E6A93C] whitespace-nowrap shrink-0 transition-colors"
+                      className="studio-glass min-h-[44px] inline-flex items-center rounded-xl px-4 py-2 text-xs font-semibold text-[#E4E4E7] hover:border-[#E6A93C]/65 hover:text-[#F5C563] whitespace-nowrap shrink-0 transition-all"
                     >
                       {item.label}
                     </a>
@@ -3815,22 +4493,22 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => navigateToView('enhancer', 'image-enhancer')}
-                    className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-[#27272A] bg-[#111114] px-4 py-2 text-xs font-semibold text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#E6A93C] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                    className="studio-glass min-h-[44px] inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-[#E4E4E7] hover:border-[#E6A93C]/65 hover:text-[#F5C563] whitespace-nowrap shrink-0 cursor-pointer transition-all"
                   >
-                    <Sparkles className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />
+                    <Sparkles className="h-3.5 w-3.5 text-[#F5C563]" aria-hidden="true" />
                     <span>Enhance HD</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => navigateToView('lounge', 'ai-transcribe')}
-                    className="min-h-[44px] inline-flex items-center rounded-xl border border-[#27272A] bg-[#111114] px-4 py-2 text-xs font-semibold text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#E6A93C] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                    className="studio-glass min-h-[44px] inline-flex items-center rounded-xl px-4 py-2 text-xs font-semibold text-[#E4E4E7] hover:border-[#E6A93C]/65 hover:text-[#F5C563] whitespace-nowrap shrink-0 cursor-pointer transition-all"
                   >
                     Audio Transcribe
                   </button>
                   <button
                     type="button"
                     onClick={() => setIsWatchPartyOpen(true)}
-                    className="min-h-[44px] inline-flex items-center rounded-xl border border-[#E6A93C]/50 bg-[#E6A93C]/10 px-4 py-2 text-xs font-semibold text-[#E6A93C] hover:bg-[#E6A93C]/20 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                    className="studio-btn-gold min-h-[44px] inline-flex items-center rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {t('navWatchParty')}
                   </button>
@@ -3879,7 +4557,7 @@ export default function App() {
                 <div className="lg:col-span-5 min-w-0">
                   <section
                     id="archive-info"
-                    className="rounded-xl border border-[#27272A] bg-[#111114] p-6"
+                    className="studio-card rounded-2xl p-6"
                   >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
                       <div>
@@ -4005,7 +4683,7 @@ export default function App() {
 
       {mainView !== 'reels' && mainView !== 'menu' && mainView !== 'gemini-ai' && mainView !== 'chat' && (
       <footer
-        className={`border-t border-[#27272A] bg-[#0A0A0C] ${
+        className={`border-t border-white/[0.08] bg-[#050507] ${
           currentTrack && !isMiniDismissed
             ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] lg:pb-20'
             : 'pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0'
@@ -4113,6 +4791,15 @@ export default function App() {
               >
                 {t('settingsTitle')}
               </button>
+              <button
+                type="button"
+                onClick={() => setIsNewMonthModalOpen(true)}
+                className="text-[#F5C563] hover:text-[#FAFAFA] transition-colors cursor-pointer"
+              >
+                {newMonthEdition.isDecember
+                  ? 'December Wishes'
+                  : `${newMonthEdition.monthName} Wishes`}
+              </button>
               <PWAInstallButton variant="footer" />
               {isAdmin && (
                 <button
@@ -4128,7 +4815,7 @@ export default function App() {
 
           <section
             aria-label="Official Channels"
-            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#27272A] bg-[#111114]/80 px-4 py-3.5"
+            className="studio-card flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl px-4 py-3.5"
           >
             <div className="space-y-0.5 text-center sm:text-left">
               <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#E6A93C]">
@@ -4333,6 +5020,7 @@ export default function App() {
             movie={selectedMovie}
             allMovies={movies}
             initialTrailerMode={selectedMovieInitialTrailer}
+            initialResumeSeconds={selectedMovieResumeSeconds}
             isSaved={isMovieSaved(selectedMovie.id)}
             canManage={Boolean(isAdmin && selectedMovie)}
             isAuthenticated={Boolean(user)}
@@ -4365,12 +5053,14 @@ export default function App() {
               handledDeepLinkIdRef.current = null;
               setSelectedMovie(null);
               setSelectedMovieInitialTrailer(false);
+              setSelectedMovieResumeSeconds(0);
               if (new URLSearchParams(window.location.search).has('movie')) {
                 const nextUrl = new URL(window.location.href);
                 nextUrl.searchParams.delete('movie');
                 window.history.replaceState({}, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
               }
             }}
+            onMinimizeToMiniPlayer={handleMinimizeToMiniPlayer}
             onSelectMovie={(m) => handleOpenMovie(m, false)}
             onDownload={handleDownloadMovie}
             onShareToChat={handleShareToChat}
@@ -4587,14 +5277,36 @@ export default function App() {
       </Suspense>
       </ErrorBoundary>
 
+      {isNewMonthModalOpen &&
+        !isFullScreenCall &&
+        !isMicBusy &&
+        !publicProfileHandle && (
+          <NewMonthDecemberModal
+            isOpen={isNewMonthModalOpen}
+            recipientName={activeUsername}
+            onClose={handleCloseNewMonthModal}
+            onNotify={showNotice}
+          />
+        )}
+
+      {mainView === 'home' &&
+        !isFullScreenCall &&
+        !isMicBusy &&
+        !publicProfileHandle &&
+        !selectedMovie &&
+        !isWatchPartyOpen && (
+          <Suspense fallback={null}>
+            <FloatingMenuButton
+              menuNotificationCount={menuNotificationCount}
+              onOpenMenu={handleNavSelectMenu}
+            />
+          </Suspense>
+        )}
+
       {mainView !== 'reels' && mainView !== 'chat' && !isFullScreenCall && !isMicBusy && !publicProfileHandle && (
         <Suspense fallback={null}>
           <FloatingBubbles
-            onOpenChat={() => {
-              setMessengerInitialTab('inbox');
-              setActiveMessengerPartner(null);
-              navigateToView('chat');
-            }}
+            onOpenChat={handleFloatingChatOpen}
             onSelectLanguage={updateLanguagePreference}
           />
         </Suspense>
@@ -4602,48 +5314,27 @@ export default function App() {
 
       {mainView !== 'reels' && !isFullScreenCall && (
         <>
-          {!selectedMovie && !isWatchPartyOpen && <MusicPlayerBar />}
+          {miniVideoSession && !selectedMovie && !isWatchPartyOpen ? (
+            <MiniVideoPlayerBar
+              session={miniVideoSession}
+              isLowNetwork={isLowNetwork || settings.videoQuality === '360p'}
+              onExpand={handleExpandMiniVideo}
+              onClose={() => setMiniVideoSession(null)}
+            />
+          ) : (
+            !selectedMovie && !isWatchPartyOpen && <MusicPlayerBar />
+          )}
 
           <BottomNavBar
             activeTab={mobileNavTab}
             activeDownloadsCount={activeDownloadsCount}
             unreadChatCount={unreadChatCount}
             menuNotificationCount={menuNotificationCount}
-            onSelectHome={() => {
-              setCollectionView('all');
-              setSelectedGenre('All');
-              navigateToView('home', 'spotlight');
-            }}
-            onSelectReels={() => {
-              navigateToView('reels');
-            }}
-            onSelectChat={() => {
-              setMessengerInitialTab('inbox');
-              navigateToView('chat');
-            }}
-            onSelectSearch={() => {
-              navigateToView('search', 'search-page');
-            }}
-            onSelectDownloads={() => {
-              setCollectionView('all');
-              setSelectedGenre('All');
-              setCatalogSort('downloads');
-              navigateToView('downloads', 'catalog');
-            }}
-            onSelectGames={() => {
-              navigateToView('games', 'games-section');
-            }}
-            onSelectProfile={() => {
-              setMobileNavTab('profile');
-              if (user) {
-                setViewedProfileUid(user.uid);
-              } else {
-                setIsStatsOpen(true);
-              }
-            }}
-            onSelectMenu={() => {
-              navigateToView('menu');
-            }}
+            onSelectHome={handleNavSelectHome}
+            onSelectReels={handleNavSelectReels}
+            onSelectChat={handleNavSelectChat}
+            onSelectSearch={handleNavSelectSearch}
+            onSelectMenu={handleNavSelectMenu}
           />
         </>
       )}

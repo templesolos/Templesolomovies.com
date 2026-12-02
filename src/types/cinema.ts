@@ -292,7 +292,7 @@ export interface ChessRoomState {
   updatedAt: number;
 }
 
-export type ArcadeGameId = 'ludo' | 'runner' | 'football' | 'blocks';
+export type ArcadeGameId = 'ludo' | 'runner' | 'football' | 'blocks' | 'whot';
 
 export interface ArcadeRoomParticipant {
   userId: string;

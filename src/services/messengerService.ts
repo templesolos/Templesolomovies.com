@@ -31,6 +31,7 @@ import {
   waitForAuthReady,
 } from '../lib/firebase';
 import { uploadToCloudinaryUnsigned } from './cloudinary';
+import { dispatchNewMessagePush } from './pushNotificationsService';
 import { createMentionNotifications } from './socialService';
 import type {
   CallHistoryLog,
@@ -997,6 +998,17 @@ export async function sendConversationMessage(params: {
 
     await batch.commit();
 
+    if (recipient.uid !== sender.uid && type !== 'call_log') {
+      void dispatchNewMessagePush({
+        recipientUids: [recipient.uid],
+        conversationId,
+        senderName: sender.displayName || 'Member',
+        senderAvatar: sender.avatarUrl,
+        previewText,
+        isGroup: false,
+      });
+    }
+
     if (type === 'text' && cleanContent) {
       void createMentionNotifications({
         text: cleanContent,
@@ -1553,6 +1565,18 @@ export async function sendGroupMessage(params: {
 
   try {
     await batch.commit();
+    const otherRecipients = group.participantUids.filter((u) => u && u !== sender.uid);
+    if (otherRecipients.length > 0 && type !== 'call_log') {
+      void dispatchNewMessagePush({
+        recipientUids: otherRecipients,
+        conversationId: group.id,
+        senderName: sender.displayName || 'Member',
+        senderAvatar: sender.avatarUrl,
+        previewText,
+        isGroup: true,
+        groupName: group.name,
+      });
+    }
     if (type === 'text' && cleanContent) {
       void createMentionNotifications({
         text: cleanContent,

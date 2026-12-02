@@ -67,35 +67,35 @@ export const TrendingNow = memo(function TrendingNow({ movies, onDownload, onSel
     <section
       id="trending-now"
       aria-labelledby="trending-heading"
-      className="perf-section perf-row border-b border-[#27272A] bg-[#09090B]"
+      className="perf-section perf-row border-b border-white/[0.06] bg-[#050507]"
     >
-      <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-[1440px] px-4 py-9 sm:px-6 lg:px-8">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-6">
           <div>
-            <div className="flex items-center gap-2 text-xs font-medium text-[#E5A93B] mb-1">
+            <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-[0.16em] text-[#E5A93B] mb-1.5">
               <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t('trendingEyebrow')}</span>
             </div>
             <h2
               id="trending-heading"
-              className="font-display text-2xl font-bold tracking-tight text-[#FAFAFA]"
+              className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#FAFAFA]"
             >
               {t('trendingHeading')}
             </h2>
           </div>
 
-          <p className="text-xs text-[#71717A] font-mono tabular-nums">
+          <p className="text-xs text-[#8E8E98] font-mono tabular-nums">
             {t('trendingSubtitle', { count: topFive.length })}
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 sm:gap-5">
           {topFive.map((movie, index) => {
             const rank = String(index + 1).padStart(2, '0');
             return (
               <article
                 key={movie.id}
-                className="group flex flex-col overflow-hidden rounded-xl border border-[#27272A] bg-[#111114] transition-transform duration-200 hover:-translate-y-0.5 hover:border-[#3F3F46]"
+                className="studio-card perf-card group flex flex-col overflow-hidden rounded-2xl md:hover:-translate-y-0.5"
               >
                 <div
                   onClick={() => onSelectMovie(movie)}
@@ -108,22 +108,22 @@ export const TrendingNow = memo(function TrendingNow({ movies, onDownload, onSel
                     }
                   }}
                   aria-label={`Preview ${movie.title}`}
-                  className="relative aspect-[4/3] w-full overflow-hidden bg-[#18181B] cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#E5A93B]"
+                  className="relative aspect-[4/3] w-full overflow-hidden bg-[#14141A] cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#E5A93B]"
                 >
                   <TrendingPoster posterUrl={movie.posterUrl} title={movie.title} />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#09090B]/90 via-[#09090B]/20 to-transparent" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/25 to-black/20" />
 
-                  <span className="absolute top-2.5 left-3 font-mono text-sm font-semibold tabular-nums text-[#E5A93B]">
+                  <span className="absolute top-2.5 left-3.5 font-display text-2xl font-extrabold tabular-nums tracking-tight text-[#F5C563] drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]">
                     {rank}
                   </span>
 
                   <span className="absolute bottom-2.5 right-3 inline-flex items-center gap-1 text-[11px] font-medium text-[#FAFAFA] opacity-0 group-hover:opacity-100 transition-opacity">
-                    <Play className="h-3 w-3 text-[#E5A93B]" aria-hidden="true" />
+                    <Play className="h-3 w-3 text-[#F5C563] fill-current" aria-hidden="true" />
                     {t('preview')}
                   </span>
                 </div>
 
-                <div className="flex flex-1 flex-col justify-between p-3.5">
+                <div className="flex flex-1 flex-col justify-between p-4">
                   <div>
                     <div className="flex items-center gap-1.5 text-[11px] text-[#A1A1AA] mb-1">
                       <span>{movie.genre}</span>
@@ -135,14 +135,14 @@ export const TrendingNow = memo(function TrendingNow({ movies, onDownload, onSel
                       <button
                         type="button"
                         onClick={() => onSelectMovie(movie)}
-                        className="text-left hover:text-[#E5A93B] transition-colors cursor-pointer"
+                        className="text-left hover:text-[#F5C563] transition-colors cursor-pointer"
                       >
                         {movie.title}
                       </button>
                     </h3>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[#27272A]/80">
+                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/[0.06]">
                     <span className="font-mono text-xs tabular-nums text-[#D4D4D8]">
                       {movie.downloads.toLocaleString()} {t('downloadsLabel')}
                     </span>
@@ -152,7 +152,7 @@ export const TrendingNow = memo(function TrendingNow({ movies, onDownload, onSel
                       onClick={() => onDownload(movie)}
                       aria-label={`Download ${movie.title}`}
                       title={`Download ${movie.title}`}
-                      className="inline-flex items-center justify-center rounded-md bg-[#E5A93B] p-1.5 text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.97] transition-all cursor-pointer"
+                      className="studio-btn-gold inline-flex items-center justify-center rounded-lg p-2 active:scale-[0.96] cursor-pointer"
                     >
                       <Download className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>

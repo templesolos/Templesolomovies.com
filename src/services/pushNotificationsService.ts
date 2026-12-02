@@ -9,7 +9,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { getMessaging, getToken, isSupported, onMessage } from 'firebase/messaging';
-import { app, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { app, db, getFreshIdToken, handleFirestoreError, OperationType } from '../lib/firebase';
 import { resolveApiUrl } from './cloudinary';
 import type { NotificationType, SubmissionRecord } from '../types/cinema';
 
@@ -537,3 +537,102 @@ export async function notifyUserOfSubmissionDecision(params: {
     submissionId: submission.id,
   });
 }
+
+export async function dispatchNewMessagePush(params: {
+  recipientUids: string[];
+  conversationId: string;
+  senderName: string;
+  senderAvatar?: string;
+  previewText: string;
+  isGroup?: boolean;
+  groupName?: string;
+}): Promise<void> {
+  if (params.recipientUids.length === 0) return;
+  try {
+    const idToken = await getFreshIdToken();
+    if (!idToken) return;
+    await fetch(resolveApiUrl('/api/messages/push'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        recipientUids: params.recipientUids,
+        conversationId: params.conversationId,
+        senderName: params.senderName,
+        senderAvatar: params.senderAvatar || '',
+        previewText: params.previewText,
+        isGroup: Boolean(params.isGroup),
+        groupName: params.groupName || '',
+      }),
+    });
+  } catch (err) {
+    console.warn('[Push] dispatchNewMessagePush failed:', getFirebaseErrorCode(err));
+  }
+}
+
+export async function showBrowserMessageNotification(params: {
+  senderUid: string;
+  senderName: string;
+  senderAvatar?: string;
+  previewText: string;
+  conversationId: string;
+  isGroup?: boolean;
+  groupName?: string;
+  onSelectChat?: () => void;
+}): Promise<void> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (window.Notification.permission !== 'granted') return;
+
+  const title =
+    params.isGroup && params.groupName
+      ? `${params.senderName} · ${params.groupName}`
+      : `New message from ${params.senderName}`;
+  const cleanPreview = params.previewText.replace(/\s+/g, ' ').trim().slice(0, 140);
+  const body = cleanPreview
+    ? `You received a message on Temple Cinema: "${cleanPreview}"`
+    : `${params.senderName} sent you a message on Temple Cinema.`;
+  const tag = `temple-msg-${params.conversationId || params.senderUid}`;
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg =
+        (await navigator.serviceWorker.getRegistration('/').catch(() => null)) ||
+        (await navigator.serviceWorker.getRegistration().catch(() => null));
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(title, {
+          body,
+          icon: params.senderAvatar || '/app-icon.jpg',
+          badge: '/app-icon.jpg',
+          tag,
+          data: {
+            type: 'new_message',
+            kind: 'new_message',
+            senderUid: params.senderUid,
+            conversationId: params.conversationId,
+            isGroup: Boolean(params.isGroup),
+            url: params.isGroup
+              ? `/?openGroup=${encodeURIComponent(params.conversationId)}`
+              : `/?openChat=${encodeURIComponent(params.senderUid)}`,
+          },
+        });
+        return;
+      }
+    }
+
+    const notif = new window.Notification(title, {
+      body,
+      icon: params.senderAvatar || '/app-icon.jpg',
+      tag,
+    });
+    notif.onclick = () => {
+      window.focus();
+      params.onSelectChat?.();
+      notif.close();
+    };
+  } catch {
+    // Ignore browser restriction in headless/private windows
+  }
+}
+

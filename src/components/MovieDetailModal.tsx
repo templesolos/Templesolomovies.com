@@ -7,12 +7,14 @@ import {
   Copy,
   Download,
   Edit3,
+  FileUp,
   Film,
   History,
   ListVideo,
   Maximize2,
   MessageCircle,
   MessageSquare,
+  Minimize2,
   Music2,
   PictureInPicture2,
   Play,
@@ -74,6 +76,7 @@ interface MovieDetailModalProps {
   movie: Movie | null;
   allMovies?: Movie[];
   initialTrailerMode?: boolean;
+  initialResumeSeconds?: number;
   isSaved: boolean;
   canManage: boolean;
   isAuthenticated: boolean;
@@ -94,6 +97,11 @@ interface MovieDetailModalProps {
   onClearProgress?: (movieId: string) => void;
   onClearReadHistory?: (movieId: string) => void;
   onClose: () => void;
+  onMinimizeToMiniPlayer?: (
+    movie: Movie,
+    currentTimeSec: number,
+    wasTrailerMode: boolean
+  ) => void;
   onSelectMovie?: (movie: Movie) => void;
   onDownload: (movie: Movie) => void;
   onShareToChat: (movie: Movie) => void;
@@ -180,6 +188,7 @@ export function MovieDetailModal({
   movie,
   allMovies = [],
   initialTrailerMode = false,
+  initialResumeSeconds = 0,
   isSaved,
   canManage,
   isAuthenticated,
@@ -200,6 +209,7 @@ export function MovieDetailModal({
   onClearProgress,
   onClearReadHistory,
   onClose,
+  onMinimizeToMiniPlayer,
   onSelectMovie,
   onDownload,
   onShareToChat,
@@ -249,6 +259,7 @@ export function MovieDetailModal({
   const [audioLang, setAudioLang] = useState<string>('English');
   const [subtitleLang, setSubtitleLang] = useState<string>('Off');
   const [subtitleVttUrl, setSubtitleVttUrl] = useState<string>('');
+  const [customSubtitle, setCustomSubtitle] = useState<{ label: string; vttUrl: string } | null>(null);
   const [isPipActive, setIsPipActive] = useState<boolean>(false);
 
   const [reportOpen, setReportOpen] = useState<boolean>(false);
@@ -277,6 +288,8 @@ export function MovieDetailModal({
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const subtitleUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const customSubtitleUrlRef = useRef<string | null>(null);
   const orientationLockedRef = useRef<boolean>(false);
   const hasRestoredInitialSeekRef = useRef(false);
   const historyClearedGuardRef = useRef(false);
@@ -500,16 +513,23 @@ export function MovieDetailModal({
     setReportDetails('');
     setReportSent(false);
     setIsPlaying(false);
-    setHasStartedPlaying(initialTrailerMode);
+    setHasStartedPlaying(initialTrailerMode || initialResumeSeconds > 0);
     setShowLandscapeSuggestion(false);
     setLandscapeNoticeDismissed(false);
     hasRestoredInitialSeekRef.current = false;
     historyClearedGuardRef.current = false;
     lastSavedWallMsRef.current = 0;
     latestPlaybackRef.current = null;
-    setResumedFromSeconds(savedProgress?.progressSeconds ?? 0);
+    setResumedFromSeconds(
+      initialResumeSeconds > 0 ? initialResumeSeconds : (savedProgress?.progressSeconds ?? 0)
+    );
     setReadingProgress(0);
     setHistoryCleared(false);
+    if (customSubtitleUrlRef.current) {
+      URL.revokeObjectURL(customSubtitleUrlRef.current);
+      customSubtitleUrlRef.current = null;
+    }
+    setCustomSubtitle(null);
     if (modalScrollRef.current) {
       modalScrollRef.current.scrollTop = 0;
     }
@@ -533,7 +553,7 @@ export function MovieDetailModal({
         setActiveEpisodeId(null);
       }
     }
-  }, [movie?.id, initialTrailerMode]);
+  }, [movie?.id, initialTrailerMode, initialResumeSeconds]);
 
   useEffect(() => {
     if (!movie) return;
@@ -594,10 +614,24 @@ export function MovieDetailModal({
     return () => window.removeEventListener('temple:pause-all-media', onPauseAll);
   }, [pauseMusic]);
 
+  // Clean up uploaded custom subtitle URL on unmount
+  useEffect(() => {
+    return () => {
+      if (customSubtitleUrlRef.current) {
+        URL.revokeObjectURL(customSubtitleUrlRef.current);
+        customSubtitleUrlRef.current = null;
+      }
+    };
+  }, []);
+
   // Generate and clean up WebVTT subtitle track URL when subtitle language or active episode changes
   useEffect(() => {
     if (!movie || subtitleLang === 'Off') {
       setSubtitleVttUrl('');
+      return;
+    }
+    if (subtitleLang === '__custom__' && customSubtitle) {
+      setSubtitleVttUrl(customSubtitle.vttUrl);
       return;
     }
     const url = generateSubtitleVttUrl(movie, subtitleLang, activeEpisode);
@@ -605,7 +639,7 @@ export function MovieDetailModal({
     return () => {
       URL.revokeObjectURL(url);
     };
-  }, [movie, subtitleLang, activeEpisode]);
+  }, [movie, subtitleLang, activeEpisode, customSubtitle]);
 
   // Keep native HTML5 TextTrack visibility synced
   useEffect(() => {
@@ -892,6 +926,53 @@ export function MovieDetailModal({
       onShareSuccess?.('Picture-in-Picture is not supported on this browser.');
     } catch {
       onShareSuccess?.('Start playing the video first to enter Picture-in-Picture mode.');
+    }
+  };
+
+  const handleMinimizeToMini = () => {
+    if (!onMinimizeToMiniPlayer) return;
+    const video = videoRef.current;
+    const currentSec = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
+    if (video && !video.paused) {
+      video.pause();
+    }
+    unlockLandscapeOrientation();
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+    flushPlaybackProgress();
+    onMinimizeToMiniPlayer(movie, currentSec, isTrailerMode);
+  };
+
+  const handleSubtitleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      const cleaned = rawText.replace(/^\uFEFF/, '').replace(/\r+/g, '').trim();
+      if (!cleaned) {
+        onShareSuccess?.('Selected subtitle file is empty.');
+        return;
+      }
+      const isVtt = /^WEBVTT/i.test(cleaned) || file.name.toLowerCase().endsWith('.vtt');
+      const vttContent = isVtt
+        ? /^WEBVTT/i.test(cleaned)
+          ? cleaned
+          : `WEBVTT\n\n${cleaned}`
+        : `WEBVTT\n\n${cleaned.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')}`;
+      const blob = new Blob([vttContent], { type: 'text/vtt;charset=utf-8' });
+      const nextUrl = URL.createObjectURL(blob);
+      if (customSubtitleUrlRef.current) {
+        URL.revokeObjectURL(customSubtitleUrlRef.current);
+      }
+      customSubtitleUrlRef.current = nextUrl;
+      const shortName = file.name.replace(/\.(srt|vtt)$/i, '').slice(0, 22) || 'Custom';
+      setCustomSubtitle({ label: shortName, vttUrl: nextUrl });
+      setSubtitleLang('__custom__');
+      onShareSuccess?.(`Loaded subtitle file: ${file.name}`);
+    } catch {
+      onShareSuccess?.('Unable to read that .srt or .vtt subtitle file.');
     }
   };
 
@@ -1231,21 +1312,29 @@ export function MovieDetailModal({
                 } else {
                   applyAudioBoostToElement(video, boostSettings);
                 }
-                if (
-                  !isTrailerMode &&
-                  !activeEpisode &&
-                  !hasRestoredInitialSeekRef.current &&
-                  savedProgress &&
-                  savedProgress.progressSeconds > 0
-                ) {
-                  const safeDuration =
-                    Number.isFinite(video.duration) && video.duration > 0
-                      ? video.duration
-                      : savedProgress.durationSeconds;
-                  const target = Math.min(savedProgress.progressSeconds, Math.max(0, safeDuration - 0.5));
-                  if (target > 0) {
-                    video.currentTime = target;
-                    setResumedFromSeconds(target);
+                if (!hasRestoredInitialSeekRef.current) {
+                  const explicitResume = initialResumeSeconds > 0 ? initialResumeSeconds : 0;
+                  const savedResume =
+                    !isTrailerMode &&
+                    !activeEpisode &&
+                    savedProgress &&
+                    savedProgress.progressSeconds > 0
+                      ? savedProgress.progressSeconds
+                      : 0;
+                  const desiredResume = explicitResume > 0 ? explicitResume : savedResume;
+                  if (desiredResume > 0) {
+                    const safeDuration =
+                      Number.isFinite(video.duration) && video.duration > 0
+                        ? video.duration
+                        : (savedProgress?.durationSeconds ?? desiredResume + 1);
+                    const target = Math.min(desiredResume, Math.max(0, safeDuration - 0.5));
+                    if (target > 0) {
+                      video.currentTime = target;
+                      setResumedFromSeconds(target);
+                    }
+                  }
+                  if (explicitResume > 0) {
+                    void video.play().catch(() => {});
                   }
                 }
                 hasRestoredInitialSeekRef.current = true;
@@ -1343,8 +1432,12 @@ export function MovieDetailModal({
               {subtitleLang !== 'Off' && subtitleVttUrl && (
                 <track
                   kind="subtitles"
-                  label={subtitleLang}
-                  srcLang={subtitleLang.slice(0, 2).toLowerCase()}
+                  label={
+                    subtitleLang === '__custom__' && customSubtitle
+                      ? customSubtitle.label
+                      : subtitleLang
+                  }
+                  srcLang={subtitleLang === '__custom__' ? 'en' : subtitleLang.slice(0, 2).toLowerCase()}
                   src={subtitleVttUrl}
                   default
                 />
@@ -1505,6 +1598,11 @@ export function MovieDetailModal({
                   <option value="Off" className="bg-[#111114]">
                     Subtitles: Off
                   </option>
+                  {customSubtitle && (
+                    <option value="__custom__" className="bg-[#111114]">
+                      SRT: {customSubtitle.label}
+                    </option>
+                  )}
                   {subtitleOptions.map((lang) => (
                     <option key={lang} value={lang} className="bg-[#111114]">
                       Sub: {lang}
@@ -1512,6 +1610,28 @@ export function MovieDetailModal({
                   ))}
                 </select>
               </label>
+
+              <input
+                ref={subtitleUploadInputRef}
+                type="file"
+                accept=".srt,.vtt,text/plain,text/vtt"
+                onChange={(e) => void handleSubtitleFileChange(e)}
+                className="hidden"
+                aria-hidden="true"
+              />
+              <button
+                type="button"
+                onClick={() => subtitleUploadInputRef.current?.click()}
+                title="Load custom .SRT or .VTT subtitle file"
+                className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+                  subtitleLang === '__custom__' && customSubtitle
+                    ? 'border-[#E6A93C] bg-[#E6A93C]/15 text-[#E6A93C]'
+                    : 'border-[#27272A] bg-[#0A0A0C] text-[#D4D4D8] hover:border-[#E6A93C]'
+                }`}
+              >
+                <FileUp className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
+                <span>.SRT</span>
+              </button>
 
               <button
                 type="button"
@@ -1549,6 +1669,18 @@ export function MovieDetailModal({
                 <PictureInPicture2 className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
                 <span>PiP</span>
               </button>
+
+              {onMinimizeToMiniPlayer && !isAudioTrack && (
+                <button
+                  type="button"
+                  onClick={handleMinimizeToMini}
+                  title="Minimize to Floating Mini Theater"
+                  className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#0A0A0C] px-2.5 py-1.5 text-xs font-medium text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#F5C563] cursor-pointer transition-colors"
+                >
+                  <Minimize2 className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
+                  <span>Mini</span>
+                </button>
+              )}
             </div>
           </div>
 

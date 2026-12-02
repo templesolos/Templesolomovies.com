@@ -104,6 +104,10 @@ self.addEventListener('push', (event) => {
     kind: '',
     callId: '',
     callerAvatar: '',
+    senderUid: '',
+    senderAvatar: '',
+    conversationId: '',
+    isGroup: '',
   };
 
   if (event.data) {
@@ -123,6 +127,10 @@ self.addEventListener('push', (event) => {
           kind: String(nestedData.kind || raw.kind || nestedData.type || raw.type || ''),
           callId: String(nestedData.callId || raw.callId || ''),
           callerAvatar: String(nestedData.callerAvatar || raw.callerAvatar || ''),
+          senderUid: String(nestedData.senderUid || raw.senderUid || ''),
+          senderAvatar: String(nestedData.senderAvatar || raw.senderAvatar || ''),
+          conversationId: String(nestedData.conversationId || raw.conversationId || ''),
+          isGroup: String(nestedData.isGroup || raw.isGroup || ''),
         };
       }
     } catch {
@@ -169,18 +177,23 @@ self.addEventListener('push', (event) => {
     return;
   }
 
+  const isMessage = payload.type === 'new_message' || payload.kind === 'new_message';
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: '/app-icon.jpg',
+      icon: (isMessage ? payload.senderAvatar : '') || '/app-icon.jpg',
       badge: '/app-icon.jpg',
-      tag: payload.tag,
+      tag: payload.tag || (isMessage ? 'temple-msg-alert' : 'temple-submission-alert'),
       renotify: true,
       data: {
         url: payload.url,
         submissionId: payload.submissionId,
         kind: payload.kind || '',
+        type: payload.type || '',
         callId: payload.callId || '',
+        senderUid: payload.senderUid || '',
+        conversationId: payload.conversationId || '',
+        isGroup: payload.isGroup === 'true',
       },
     })
   );
@@ -323,6 +336,7 @@ self.addEventListener('notificationclick', (event) => {
 
   notification.close();
   const submissionId = typeof data.submissionId === 'string' ? data.submissionId : '';
+  const isNewMessage = data.type === 'new_message' || data.kind === 'new_message';
   const targetUrl =
     typeof data.url === 'string' && data.url
       ? data.url
@@ -340,7 +354,14 @@ self.addEventListener('notificationclick', (event) => {
       for (const client of clientList) {
         if ('focus' in client) {
           await client.focus();
-          if (submissionId) {
+          if (isNewMessage) {
+            client.postMessage({
+              type: 'TEMPLE_OPEN_CHAT',
+              senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',
+              conversationId: typeof data.conversationId === 'string' ? data.conversationId : '',
+              isGroup: Boolean(data.isGroup),
+            });
+          } else if (submissionId) {
             client.postMessage({
               type: 'TEMPLE_OPEN_SUBMISSION',
               submissionId,

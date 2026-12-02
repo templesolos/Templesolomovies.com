@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -30,6 +30,7 @@ import {
 } from '../constants/musicGenres';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useMusicPlayer } from '../contexts/MusicPlayerContext';
+import { getOptimizedPosterSrcSet, getOptimizedPosterUrl } from '../services/cloudinary';
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type {
@@ -117,9 +118,13 @@ function SearchPosterImage({ posterUrl, title }: { posterUrl: string; title: str
     );
   }
 
+  const srcSet = getOptimizedPosterSrcSet(posterUrl);
+
   return (
     <img
-      src={posterUrl}
+      src={getOptimizedPosterUrl(posterUrl, 420)}
+      srcSet={srcSet || undefined}
+      sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 22vw"
       alt={`${title} poster`}
       loading="lazy"
       decoding="async"
@@ -275,6 +280,39 @@ export const SearchPage = memo(function SearchPage({
     qualityCounts,
     ratingThresholdCounts,
   } = queryOutput;
+
+  const SEARCH_BATCH_SIZE = 18;
+  const [visibleCount, setVisibleCount] = useState(SEARCH_BATCH_SIZE);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVisibleCount(SEARCH_BATCH_SIZE);
+  }, [searchQuery, selectedGenre, selectedQuality, minImdbRating, sortBy, savedOnly, downloadedOnly]);
+
+  const visibleResults = useMemo(
+    () => results.slice(0, visibleCount),
+    [results, visibleCount]
+  );
+  const hasMoreSearchResults = visibleCount < results.length;
+
+  useEffect(() => {
+    if (!hasMoreSearchResults) return;
+    const sentinel = loadMoreRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') {
+      setVisibleCount(results.length);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(results.length, prev + SEARCH_BATCH_SIZE));
+        }
+      },
+      { rootMargin: '650px 0px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMoreSearchResults, results.length]);
 
   const activeFilterItems = useMemo(() => {
     const sortLabels: Record<SearchSortOrder, string> = {
@@ -1253,8 +1291,9 @@ export const SearchPage = memo(function SearchPage({
           </div>
         </div>
       ) : (
+        <>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {results.map((movie) => {
+          {visibleResults.map((movie) => {
             const isSaved = savedMovieIds.has(movie.id);
             const isOfflineReady = downloadedMovieIds.has(movie.id);
             const imdbScore = (movie.imdbRating ?? 7.8).toFixed(1);
@@ -1273,7 +1312,7 @@ export const SearchPage = memo(function SearchPage({
             return (
               <article
                 key={movie.id}
-                className="group flex flex-col overflow-hidden rounded-2xl border border-[#27272A] bg-[#111114] transition-transform duration-200 hover:-translate-y-0.5 hover:border-[#3F3F46]"
+                className="perf-grid-card group flex flex-col overflow-hidden rounded-2xl border border-[#27272A] bg-[#111114] transition-transform duration-150 md:hover:-translate-y-0.5 hover:border-[#3F3F46]"
               >
                 <div
                   onClick={() => {
@@ -1494,6 +1533,18 @@ export const SearchPage = memo(function SearchPage({
             );
           })}
         </div>
+        {hasMoreSearchResults && (
+          <div ref={loadMoreRef} className="mt-6 flex justify-center">
+            <button
+              type="button"
+              onClick={() => setVisibleCount(results.length)}
+              className="min-h-[44px] rounded-xl border border-[#27272A] bg-[#111114] px-5 py-2 text-xs font-semibold text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#F5C563] transition-colors cursor-pointer"
+            >
+              Show more results ({results.length - visibleCount} remaining)
+            </button>
+          </div>
+        )}
+        </>
       )}
     </section>
   );

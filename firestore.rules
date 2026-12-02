@@ -129,6 +129,43 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMemberProfileUpdate(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'username', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'username', 'bio', 'avatarUrl', 'favoriteGenre',
+          'coverPhoto', 'birthday', 'location', 'relationship', 'note', 'role',
+          'usernameChangedAt', 'usernameConfirmed', 'isPrivate',
+          'followersCount', 'followingCount', 'reelsCount', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 40
+        && data.username is string
+        && data.username.size() >= 3
+        && data.username.size() <= 30
+        && data.username.matches('^[a-zA-Z0-9_.]+$')
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 240))
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 1000))
+        && (!('coverPhoto' in data) || (data.coverPhoto is string && data.coverPhoto.size() <= 1000))
+        && (!('birthday' in data) || (data.birthday is string && data.birthday.size() <= 60))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 100))
+        && (!('relationship' in data) || (data.relationship is string && data.relationship.size() <= 60))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 80))
+        && (!('role' in data) || (data.role is string && data.role in ['user', 'admin']))
+        && (!('usernameChangedAt' in data) || data.usernameChangedAt is timestamp)
+        && (!('usernameConfirmed' in data) || data.usernameConfirmed is bool)
+        && (!('isPrivate' in data) || data.isPrivate is bool)
+        && (!('favoriteGenre' in data) || (data.favoriteGenre is string && data.favoriteGenre.size() >= 1 && data.favoriteGenre.size() <= 32))
+        && (!('followersCount' in data) || (data.followersCount is int && data.followersCount >= 0 && data.followersCount <= 100000000))
+        && (!('followingCount' in data) || (data.followingCount is int && data.followingCount >= 0 && data.followingCount <= 100000000))
+        && (!('reelsCount' in data) || (data.reelsCount is int && data.reelsCount >= 0 && data.reelsCount <= 1000000))
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
     function isValidFollow(data, followId) {
       return data.keys().hasAll(['followId', 'followerUid', 'targetUid', 'createdAt'])
         && data.keys().hasOnly([
@@ -737,6 +774,32 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidGameSettings(data, userId, gameId) {
+      return data.keys().hasAll([
+          'gameId', 'userId', 'soundEnabled', 'vibrationEnabled',
+          'difficulty', 'updatedAtMs', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'gameId', 'userId', 'soundEnabled', 'vibrationEnabled',
+          'difficulty', 'whotPlayerCount', 'whotHouseRules', 'updatedAtMs', 'updatedAt'
+        ])
+        && data.gameId is string
+        && data.gameId == gameId
+        && data.gameId in ['chess', 'football', 'blocks', 'whot']
+        && data.userId is string
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.soundEnabled is bool
+        && data.vibrationEnabled is bool
+        && data.difficulty is string
+        && data.difficulty in ['easy', 'normal', 'hard']
+        && (!('whotPlayerCount' in data) || (data.whotPlayerCount is int && data.whotPlayerCount >= 2 && data.whotPlayerCount <= 4))
+        && (!('whotHouseRules' in data) || data.whotHouseRules is map)
+        && data.updatedAtMs is number
+        && data.updatedAtMs >= 0
+        && data.updatedAt is timestamp;
+    }
+
     // Persistent cross-domain movie & music catalog (public non-PII read, admin-only write)
     match /movies/{movieId} {
       allow get: if isValidId(movieId);
@@ -873,8 +936,8 @@ service cloud.firestore {
 
     // Discoverable public non-PII social profiles
     match /profiles/{userId} {
-      allow get: if isValidId(userId);
-      allow list: if resource.data.uid is string && resource.data.followersCount >= 0;
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn();
       allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidMemberProfile(incoming(), userId)
@@ -888,9 +951,9 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
         && isValidId(userId)
-        && isValidMemberProfile(incoming(), userId)
+        && isValidMemberProfileUpdate(incoming(), userId)
         && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && (
           incoming().username == existing().username
@@ -908,23 +971,27 @@ service cloud.firestore {
         )
         && (
           isAdmin() ||
-          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'username', 'usernameChangedAt', 'usernameConfirmed', 'isPrivate',
-            'bio', 'avatarUrl', 'favoriteGenre',
-            'coverPhoto', 'birthday', 'location', 'relationship', 'note', 'updatedAt'
-          ])) ||
+          (isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'username', 'usernameChangedAt', 'usernameConfirmed', 'isPrivate',
+              'bio', 'avatarUrl', 'favoriteGenre',
+              'coverPhoto', 'birthday', 'location', 'relationship', 'note', 'role', 'updatedAt'
+            ])
+            && (!('role' in incoming().diff(existing()).affectedKeys())
+              || incoming().get('role', 'user') == 'user'
+              || isBootstrapAdmin())) ||
           (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['followingCount', 'updatedAt'])
-            && (incoming().followingCount == existing().followingCount + 1
-              || (existing().followingCount > 0 && incoming().followingCount == existing().followingCount - 1))) ||
+            && (incoming().followingCount == existing().get('followingCount', 0) + 1
+              || (existing().get('followingCount', 0) > 0 && incoming().followingCount == existing().get('followingCount', 0) - 1))) ||
           (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['reelsCount', 'updatedAt'])
-            && (incoming().reelsCount == existing().reelsCount + 1
-              || (existing().reelsCount > 0 && incoming().reelsCount == existing().reelsCount - 1))) ||
+            && (incoming().reelsCount == existing().get('reelsCount', 0) + 1
+              || (existing().get('reelsCount', 0) > 0 && incoming().reelsCount == existing().get('reelsCount', 0) - 1))) ||
           (!isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'updatedAt'])
-            && ((incoming().followersCount == existing().followersCount + 1
+            && ((incoming().followersCount == existing().get('followersCount', 0) + 1
                 && !exists(/databases/$(database)/documents/follows/$(request.auth.uid + '__' + userId))
                 && existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '__' + userId)))
-              || (existing().followersCount > 0
-                && incoming().followersCount == existing().followersCount - 1
+              || (existing().get('followersCount', 0) > 0
+                && incoming().followersCount == existing().get('followersCount', 0) - 1
                 && exists(/databases/$(database)/documents/follows/$(request.auth.uid + '__' + userId))
                 && !existsAfter(/databases/$(database)/documents/follows/$(request.auth.uid + '__' + userId)))))
         );
@@ -978,23 +1045,31 @@ service cloud.firestore {
     // Follower relationships (followerUid__targetUid)
     match /follows/{followId} {
       allow get: if isSignedIn() && isValidLongId(followId);
-      allow list: if isSignedIn() && resource.data.followerUid is string;
+      allow list: if isSignedIn();
       allow create: if isSignedIn()
         && isValidLongId(followId)
         && isValidFollow(incoming(), followId)
         && incoming().followerUid == request.auth.uid
         && (!('followerId' in incoming()) || incoming().followerId == request.auth.uid)
         && incoming().createdAt == request.time;
-      allow update: if false;
+      allow update: if isSignedIn()
+        && isValidLongId(followId)
+        && isValidFollow(incoming(), followId)
+        && existing().followerUid == request.auth.uid
+        && incoming().followId == existing().followId
+        && incoming().followerUid == request.auth.uid
+        && incoming().targetUid == existing().targetUid
+        && (!('followerId' in incoming()) || incoming().followerId == request.auth.uid)
+        && incoming().createdAt == existing().createdAt;
       allow delete: if isSignedIn()
         && isValidLongId(followId)
-        && (existing().followerUid == request.auth.uid || existing().get('followerId', '') == request.auth.uid);
+        && (existing().get('followerUid', '') == request.auth.uid || existing().get('followerId', '') == request.auth.uid || isAdmin());
     }
 
     // Reels feed
     match /reels/{reelId} {
-      allow get: if isValidId(reelId);
-      allow list: if resource.data.reelId is string;
+      allow get: if isSignedIn() && isValidId(reelId);
+      allow list: if true;
       allow create: if isSignedIn()
         && isValidId(reelId)
         && isValidReel(incoming(), reelId)
@@ -1010,36 +1085,36 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidId(reelId)
         && isValidReel(incoming(), reelId)
-        && incoming().reelId == existing().reelId
-        && incoming().authorUid == existing().authorUid
-        && incoming().createdAt == existing().createdAt
+        && incoming().reelId == existing().get('reelId', reelId)
+        && incoming().authorUid == existing().get('authorUid', existing().get('userId', ''))
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (isOwner(existing().authorUid) && incoming().diff(existing()).affectedKeys().hasOnly([
+          (isOwner(existing().get('authorUid', existing().get('userId', ''))) && incoming().diff(existing()).affectedKeys().hasOnly([
             'caption', 'title', 'thumbnailUrl', 'movieId', 'movieTitle', 'moviePosterUrl', 'authorName', 'authorUsername', 'authorAvatarUrl', 'updatedAt'
           ])) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
-            && ((incoming().likesCount == existing().likesCount + 1
+            && ((incoming().likesCount == existing().get('likesCount', 0) + 1
                 && !exists(/databases/$(database)/documents/reelLikes/$(reelId + '__' + request.auth.uid))
                 && existsAfter(/databases/$(database)/documents/reelLikes/$(reelId + '__' + request.auth.uid)))
-              || (existing().likesCount > 0
-                && incoming().likesCount == existing().likesCount - 1
+              || (existing().get('likesCount', 0) > 0
+                && incoming().likesCount == existing().get('likesCount', 0) - 1
                 && exists(/databases/$(database)/documents/reelLikes/$(reelId + '__' + request.auth.uid))
                 && !existsAfter(/databases/$(database)/documents/reelLikes/$(reelId + '__' + request.auth.uid))))) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt'])
-            && (incoming().commentsCount == existing().commentsCount + 1
-              || (existing().commentsCount > 0 && incoming().commentsCount == existing().commentsCount - 1))) ||
+            && (incoming().commentsCount == existing().get('commentsCount', 0) + 1
+              || (existing().get('commentsCount', 0) > 0 && incoming().commentsCount == existing().get('commentsCount', 0) - 1))) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt'])
-            && incoming().viewsCount == existing().viewsCount + 1) ||
+            && incoming().viewsCount == existing().get('viewsCount', 0) + 1) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['sharesCount', 'updatedAt'])
-            && incoming().sharesCount == existing().sharesCount + 1)
+            && incoming().sharesCount == existing().get('sharesCount', 0) + 1)
         );
-      allow delete: if isSignedIn() && isValidId(reelId) && (isOwner(existing().authorUid) || isAdmin());
+      allow delete: if isSignedIn() && isValidId(reelId) && (isOwner(existing().get('authorUid', existing().get('userId', ''))) || isAdmin());
 
       match /comments/{commentId} {
-        allow get: if isValidId(reelId) && isValidId(commentId);
-        allow list: if isValidId(reelId);
+        allow get: if isSignedIn() && isValidId(reelId) && isValidId(commentId);
+        allow list: if isSignedIn() && isValidId(reelId);
         allow create: if isSignedIn()
           && isValidId(reelId)
           && isValidId(commentId)
@@ -1289,7 +1364,13 @@ service cloud.firestore {
         && isValidSavedReel(incoming(), userId, reelId)
         && incoming().savedAt == request.time
         && exists(/databases/$(database)/documents/reels/$(reelId));
-      allow update: if false;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(reelId)
+        && isValidSavedReel(incoming(), userId, reelId)
+        && incoming().reelId == existing().reelId
+        && incoming().userId == existing().userId
+        && incoming().savedAt == request.time;
       allow delete: if isOwner(userId) && isValidId(userId) && isValidId(reelId);
     }
 
@@ -1337,6 +1418,18 @@ service cloud.firestore {
           'updatedAt'
         ]);
       allow delete: if isOwner(userId) && isValidId(userId) && settingId == 'preferences';
+    }
+
+    // Per-game preferences (sound, vibration, difficulty, and Whot house rules)
+    match /users/{userId}/gameSettings/{gameId} {
+      allow get: if isOwner(userId) && isValidId(userId) && gameId in ['chess', 'football', 'blocks', 'whot'];
+      allow list: if isOwner(userId) && isValidId(userId);
+      allow create, update: if isOwner(userId)
+        && isValidId(userId)
+        && gameId in ['chess', 'football', 'blocks', 'whot']
+        && isValidGameSettings(incoming(), userId, gameId)
+        && incoming().updatedAt == request.time;
+      allow delete: if isOwner(userId) && isValidId(userId) && gameId in ['chess', 'football', 'blocks', 'whot'];
     }
 
     // Owner-isolated release notification signups (contains user email PII)
@@ -1816,7 +1909,7 @@ service cloud.firestore {
     // Non-PII user directory, Messenger presence, active-status setting, and user notes
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId);
-      allow list: if isSignedIn() && resource.data.id is string;
+      allow list: if isSignedIn();
       allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidMessengerUser(incoming(), userId)

@@ -10,6 +10,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Settings,
   Shield,
   Target,
   Trophy,
@@ -20,8 +21,20 @@ import {
   Wifi,
   Zap,
 } from 'lucide-react';
+import { GameSettingsModal } from '../../components/GameSettingsModal';
 import { auth } from '../../lib/firebase';
 import { getGameServerUrl, resolveApiUrl } from '../../services/cloudinary';
+import {
+  fetchGameSettingsFromFirestore,
+  fromFootballDifficulty,
+  getDefaultGameSettings,
+  loadLocalGameSettings,
+  persistGameSettings,
+  saveLocalGameSettings,
+  toFootballDifficulty,
+  triggerGameVibration,
+  type CommonDifficulty,
+} from '../../services/gameSettingsService';
 import {
   GameWebRtcPeer,
   createGameRoom,
@@ -173,9 +186,17 @@ export function FootballArena({
 
   const [gameMode, setGameMode] = useState<FootballGameMode>('penalty');
   const [playMode, setPlayMode] = useState<PlayMode>('bot');
-  const [difficulty, setDifficulty] = useState<BotDifficulty>('medium');
+  const initialFootballSettings = loadLocalGameSettings(auth.currentUser?.uid, 'football');
+  const [difficulty, setDifficulty] = useState<BotDifficulty>(() =>
+    toFootballDifficulty(initialFootballSettings.difficulty)
+  );
 
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState<boolean>(() => !initialFootballSettings.soundEnabled);
+  const [vibrationEnabled, setVibrationEnabled] = useState<boolean>(
+    () => initialFootballSettings.vibrationEnabled
+  );
+  const vibrationRef = useRef<boolean>(initialFootballSettings.vibrationEnabled);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [showTutorial, setShowTutorial] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(TUTORIAL_SEEN_KEY) !== '1';
@@ -339,6 +360,68 @@ export function FootballArena({
     void loadLeaderboard();
   }, [loadLeaderboard]);
 
+  useEffect(() => {
+    const local = loadLocalGameSettings(signedInUid, 'football');
+    setMuted(!local.soundEnabled);
+    stadiumAudio.setMuted(!local.soundEnabled);
+    setVibrationEnabled(local.vibrationEnabled);
+    vibrationRef.current = local.vibrationEnabled;
+    setDifficulty(toFootballDifficulty(local.difficulty));
+
+    if (!signedInUid) return;
+    let cancelled = false;
+    void fetchGameSettingsFromFirestore(signedInUid, 'football').then((remote) => {
+      if (cancelled || !remote) return;
+      if (remote.updatedAtMs >= local.updatedAtMs) {
+        saveLocalGameSettings(signedInUid, remote);
+        setMuted(!remote.soundEnabled);
+        stadiumAudio.setMuted(!remote.soundEnabled);
+        setVibrationEnabled(remote.vibrationEnabled);
+        vibrationRef.current = remote.vibrationEnabled;
+        setDifficulty(toFootballDifficulty(remote.difficulty));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [signedInUid]);
+
+  const applyFootballSettingsUpdate = useCallback(
+    (patch: {
+      soundEnabled?: boolean;
+      vibrationEnabled?: boolean;
+      difficulty?: CommonDifficulty;
+    }) => {
+      const nextSound = patch.soundEnabled ?? !muted;
+      const nextVib = patch.vibrationEnabled ?? vibrationRef.current;
+      const nextCommonDiff = patch.difficulty ?? fromFootballDifficulty(difficulty);
+
+      setMuted(!nextSound);
+      stadiumAudio.setMuted(!nextSound);
+      setVibrationEnabled(nextVib);
+      vibrationRef.current = nextVib;
+      setDifficulty(toFootballDifficulty(nextCommonDiff));
+
+      void persistGameSettings(signedInUid, {
+        gameId: 'football',
+        soundEnabled: nextSound,
+        vibrationEnabled: nextVib,
+        difficulty: nextCommonDiff,
+        updatedAtMs: Date.now(),
+      });
+    },
+    [difficulty, muted, signedInUid]
+  );
+
+  const handleResetFootballSettings = useCallback(() => {
+    const def = getDefaultGameSettings('football');
+    applyFootballSettingsUpdate({
+      soundEnabled: def.soundEnabled,
+      vibrationEnabled: def.vibrationEnabled,
+      difficulty: def.difficulty,
+    });
+  }, [applyFootballSettingsUpdate]);
+
   const dismissTutorial = useCallback(() => {
     setShowTutorial(false);
     try {
@@ -349,12 +432,8 @@ export function FootballArena({
   }, []);
 
   const toggleMute = useCallback(() => {
-    setMuted((prev) => {
-      const next = !prev;
-      stadiumAudio.setMuted(next);
-      return next;
-    });
-  }, []);
+    applyFootballSettingsUpdate({ soundEnabled: muted });
+  }, [applyFootballSettingsUpdate, muted]);
 
   const saveProfile = async () => {
     const cleanName = profileNameDraft.trim().slice(0, 28) || 'Striker';
@@ -570,6 +649,7 @@ export function FootballArena({
       setIsSlowMoReplay(false);
       setLastSim(sim);
       stadiumAudio.playKick(sim.shotInput.power);
+      triggerGameVibration(vibrationRef.current, 18);
       sceneRef.current?.playSimulation(sim, false);
 
       const bannerDelay = 760;
@@ -581,6 +661,7 @@ export function FootballArena({
             tone: 'gold',
           });
           stadiumAudio.playCrowdCheer();
+          triggerGameVibration(vibrationRef.current, [35, 25, 50]);
         } else if (sim.outcome === 'saved') {
           setBannerText({
             title: 'SAVED!',
@@ -588,6 +669,7 @@ export function FootballArena({
             tone: 'red',
           });
           stadiumAudio.playMissGroan();
+          triggerGameVibration(vibrationRef.current, [25, 20, 25]);
         } else if (sim.outcome === 'post') {
           setBannerText({
             title: 'OFF THE WOODWORK!',
@@ -595,6 +677,7 @@ export function FootballArena({
             tone: 'zinc',
           });
           stadiumAudio.playMissGroan();
+          triggerGameVibration(vibrationRef.current, [25, 20, 25]);
         } else if (sim.outcome === 'wall_block') {
           setBannerText({
             title: 'WALL BLOCK!',
@@ -602,6 +685,7 @@ export function FootballArena({
             tone: 'zinc',
           });
           stadiumAudio.playMissGroan();
+          triggerGameVibration(vibrationRef.current, [25, 20, 25]);
         } else {
           setBannerText({
             title: 'WIDE OF THE TARGET',
@@ -1635,6 +1719,7 @@ export function FootballArena({
     setPhase('playing');
     sceneRef.current?.setRoundSetup(modeToStart, initialSpot);
     stadiumAudio.playWhistle();
+    triggerGameVibration(vibrationRef.current, 20);
   };
 
   const executeShot = useCallback(
@@ -1980,9 +2065,9 @@ export function FootballArena({
       : `${onlineRoom?.suddenDeath ? 'SD ' : ''}Rd ${onlineRoom?.roundNumber || 1}/5`;
 
   return (
-    <div className="relative w-full max-w-full overflow-hidden rounded-2xl border border-[#27272A] bg-[#09090B] shadow-2xl select-none">
+    <div className="studio-card relative w-full max-w-full overflow-hidden rounded-2xl border-white/[0.1] bg-[#050507] shadow-2xl select-none">
       {/* Top Compact Arena Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#27272A] bg-[#0A0A0C] px-3 sm:px-5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#08080D]/90 backdrop-blur-md px-3 sm:px-5 py-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
@@ -1990,7 +2075,7 @@ export function FootballArena({
               if (phase === 'playing') setPhase('paused');
               else onBackToCinema();
             }}
-            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] hover:text-[#E5A93B] transition-colors cursor-pointer shrink-0"
+            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#121218] px-3 py-1.5 text-xs font-semibold text-[#FAFAFA] hover:border-[#E6A93C] hover:text-[#F5C563] transition-colors cursor-pointer shrink-0"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">Back to Temple Cinema</span>
@@ -1998,7 +2083,7 @@ export function FootballArena({
           </button>
 
           <div className="min-w-0">
-            <h2 className="font-display text-sm sm:text-base font-bold text-[#E5A93B] truncate">
+            <h2 className="font-display text-sm sm:text-base font-bold text-[#F5C563] truncate">
               Temple Football Arena
             </h2>
             <p className="text-[11px] text-[#A1A1AA] truncate">
@@ -2014,9 +2099,19 @@ export function FootballArena({
             onClick={toggleMute}
             aria-label={muted ? 'Unmute game sound' : 'Mute game sound'}
             title={muted ? 'Unmute' : 'Mute'}
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#FAFAFA] cursor-pointer"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] cursor-pointer"
           >
-            {muted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4 text-[#E5A93B]" />}
+            {muted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4 text-[#E6A93C]" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Open Football settings"
+            title="Game Settings"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#F5C563] cursor-pointer"
+          >
+            <Settings className="h-4 w-4" />
           </button>
 
           <button
@@ -2024,7 +2119,7 @@ export function FootballArena({
             onClick={() => setShowTutorial(true)}
             aria-label="How to play"
             title="How to play"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-lg border border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#FAFAFA] cursor-pointer"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] cursor-pointer"
           >
             <HelpCircle className="h-4 w-4" />
           </button>
@@ -2034,9 +2129,9 @@ export function FootballArena({
               type="button"
               onClick={() => setPhase('paused')}
               aria-label="Pause game"
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#121218] px-3 py-1.5 text-xs font-semibold text-[#FAFAFA] hover:border-[#E6A93C] cursor-pointer"
             >
-              <Pause className="h-3.5 w-3.5 text-[#E5A93B]" />
+              <Pause className="h-3.5 w-3.5 text-[#F5C563]" />
               <span className="hidden sm:inline">Pause</span>
             </button>
           )}
@@ -2068,7 +2163,7 @@ export function FootballArena({
           <>
             {/* Top Scoreboard Overlay */}
             <div className="pointer-events-none absolute top-3 inset-x-3 z-10 flex flex-col items-center gap-2">
-              <div className="pointer-events-auto flex items-center justify-between gap-2 sm:gap-4 w-full max-w-xl rounded-xl border border-[#27272A] bg-[#09090B]/88 px-3 py-2 shadow-xl">
+              <div className="studio-glass pointer-events-auto flex items-center justify-between gap-2 sm:gap-4 w-full max-w-xl rounded-2xl border-white/[0.12] px-3.5 py-2.5">
                 {/* Left Player */}
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <AvatarBadge avatarId={hudLeft.avatarId} size="sm" />
@@ -2145,6 +2240,13 @@ export function FootballArena({
                     {(playMode === 'online' ? onlineRoom?.spot.distance : botMatch?.spot.distance)?.toFixed(1)}m out
                   </span>
                 )}
+
+                <span className="hidden sm:inline rounded-lg border border-[#27272A] bg-[#09090B]/85 px-2.5 py-1 font-mono text-[10px] text-[#A1A1AA]">
+                  Sound {muted ? 'Off' : 'On'} · Vibe {vibrationEnabled ? 'On' : 'Off'}
+                  {playMode === 'bot'
+                    ? ` · ${difficulty === 'medium' ? 'Normal' : difficulty.charAt(0).toUpperCase() + difficulty.slice(1)}`
+                    : ''}
+                </span>
               </div>
 
               {opponentReconnectLeft !== null && (
@@ -2219,11 +2321,11 @@ export function FootballArena({
 
         {/* LOBBY OVERLAY */}
         {phase === 'lobby' && (
-          <div className="absolute inset-0 z-20 overflow-y-auto bg-[#09090B]/88 p-4 sm:p-6">
+          <div className="absolute inset-0 z-20 overflow-y-auto bg-[#050507]/84 backdrop-blur-md p-4 sm:p-6">
             <div className="mx-auto max-w-3xl space-y-5">
               {/* Sub-Navigation Tabs */}
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5 rounded-xl border border-[#27272A] bg-[#111114] p-1">
+                <div className="studio-glass flex items-center gap-1.5 rounded-xl p-1">
                   {[
                     { id: 'play', label: 'Kick Off', icon: Play },
                     { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
@@ -2239,9 +2341,9 @@ export function FootballArena({
                           setLobbyTab(tab.id as LobbyTab);
                           if (tab.id === 'leaderboard') void loadLeaderboard();
                         }}
-                        className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                        className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
                           active
-                            ? 'bg-[#E5A93B] text-[#09090B]'
+                            ? 'studio-btn-gold font-bold'
                             : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
                         }`}
                       >
@@ -2273,17 +2375,17 @@ export function FootballArena({
                     <button
                       type="button"
                       onClick={() => setGameMode('penalty')}
-                      className={`text-left rounded-xl border p-4 transition-all cursor-pointer ${
+                      className={`studio-card text-left rounded-2xl p-4 transition-all cursor-pointer ${
                         gameMode === 'penalty'
-                          ? 'border-[#E5A93B] bg-[#E5A93B]/10'
-                          : 'border-[#27272A] bg-[#111114] hover:border-[#3F3F46]'
+                          ? 'border-[#E6A93C] ring-1 ring-[#E6A93C]/45 bg-[#E6A93C]/10'
+                          : 'border-white/[0.1]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 mb-1">
                         <span className="font-display text-base font-bold text-[#FAFAFA]">
                           Penalty Shootout
                         </span>
-                        <Target className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
+                        <Target className="h-4 w-4 text-[#F5C563]" aria-hidden="true" />
                       </div>
                       <p className="text-xs text-[#A1A1AA] leading-relaxed">
                         5 kicks each, alternating as shooter &amp; goalkeeper, with sudden death on ties.
@@ -2293,17 +2395,17 @@ export function FootballArena({
                     <button
                       type="button"
                       onClick={() => setGameMode('freekick')}
-                      className={`text-left rounded-xl border p-4 transition-all cursor-pointer ${
+                      className={`studio-card text-left rounded-2xl p-4 transition-all cursor-pointer ${
                         gameMode === 'freekick'
-                          ? 'border-[#E5A93B] bg-[#E5A93B]/10'
-                          : 'border-[#27272A] bg-[#111114] hover:border-[#3F3F46]'
+                          ? 'border-[#E6A93C] ring-1 ring-[#E6A93C]/45 bg-[#E6A93C]/10'
+                          : 'border-white/[0.1]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 mb-1">
                         <span className="font-display text-base font-bold text-[#FAFAFA]">
                           Free Kick Challenge
                         </span>
-                        <Zap className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
+                        <Zap className="h-4 w-4 text-[#F5C563]" aria-hidden="true" />
                       </div>
                       <p className="text-xs text-[#A1A1AA] leading-relaxed">
                         5 attempts from random angles &amp; distances. Curl past the jumping wall &amp; keeper!
@@ -2314,10 +2416,10 @@ export function FootballArena({
                   {/* Play Options: Vs Bot OR Online 2P */}
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {/* VS BOT CARD */}
-                    <div className="rounded-xl border border-[#27272A] bg-[#111114] p-4 space-y-3">
+                    <div className="studio-card rounded-2xl p-4 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <h3 className="font-display text-sm font-bold text-[#FAFAFA] flex items-center gap-2">
-                          <Shield className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
+                          <Shield className="h-4 w-4 text-[#F5C563]" aria-hidden="true" />
                           <span>Play vs AI Bot</span>
                         </h3>
                         <span className="text-[11px] font-mono text-[#A1A1AA]">Instant Start</span>
@@ -2328,14 +2430,18 @@ export function FootballArena({
                           <button
                             key={d}
                             type="button"
-                            onClick={() => setDifficulty(d)}
-                            className={`min-h-[40px] rounded-lg border text-xs font-semibold capitalize cursor-pointer transition-colors ${
+                            onClick={() =>
+                              applyFootballSettingsUpdate({
+                                difficulty: fromFootballDifficulty(d),
+                              })
+                            }
+                            className={`min-h-[40px] rounded-xl border text-xs font-semibold capitalize cursor-pointer transition-all ${
                               difficulty === d
-                                ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
-                                : 'border-[#27272A] bg-[#18181B] text-[#D4D4D8] hover:border-[#3F3F46]'
+                                ? 'studio-btn-gold border-transparent font-bold'
+                                : 'border-white/[0.1] bg-[#121218] text-[#D4D4D8] hover:border-[#E6A93C]/45'
                             }`}
                           >
-                            {d}
+                            {d === 'medium' ? 'Normal' : d}
                           </button>
                         ))}
                       </div>
@@ -2343,7 +2449,7 @@ export function FootballArena({
                       <button
                         type="button"
                         onClick={() => startBotMatch(gameMode, difficulty)}
-                        className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] px-4 py-2.5 text-sm font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all cursor-pointer"
+                        className="studio-btn-gold w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold active:scale-[0.98] cursor-pointer"
                       >
                         <Play className="h-4 w-4 fill-current" aria-hidden="true" />
                         <span>
@@ -2353,7 +2459,7 @@ export function FootballArena({
                     </div>
 
                     {/* ONLINE 2P MULTIPLAYER CARD */}
-                    <div className="rounded-xl border border-[#27272A] bg-[#111114] p-4 space-y-3">
+                    <div className="studio-card rounded-2xl p-4 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <h3 className="font-display text-sm font-bold text-[#FAFAFA] flex items-center gap-2">
                           <Users className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
@@ -2780,6 +2886,22 @@ export function FootballArena({
           </div>
         )}
       </div>
+
+      <GameSettingsModal
+        open={settingsOpen}
+        gameId="football"
+        gameTitle="Temple Football Arena"
+        soundEnabled={!muted}
+        vibrationEnabled={vibrationEnabled}
+        difficulty={fromFootballDifficulty(difficulty)}
+        supportsDifficulty={true}
+        difficultyLocked={phase === 'playing' || phase === 'paused'}
+        onChangeSound={(next) => applyFootballSettingsUpdate({ soundEnabled: next })}
+        onChangeVibration={(next) => applyFootballSettingsUpdate({ vibrationEnabled: next })}
+        onChangeDifficulty={(next) => applyFootballSettingsUpdate({ difficulty: next })}
+        onResetDefaults={handleResetFootballSettings}
+        onClose={() => setSettingsOpen(false)}
+      />
     </div>
   );
 }

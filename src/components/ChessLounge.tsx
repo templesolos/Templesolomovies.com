@@ -1,9 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { RotateCcw, Lightbulb, ArrowUpDown, Flag, Volume2, VolumeX, Play, Crown, AlertTriangle, Bot, Users, Globe, Wifi, Bluetooth, Copy, Check, RefreshCw, LogOut } from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { RotateCcw, Lightbulb, ArrowUpDown, Flag, Volume2, VolumeX, Play, Crown, AlertTriangle, Bot, Users, Globe, Wifi, Bluetooth, Copy, Check, RefreshCw, LogOut, Settings } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
+import { auth } from '../lib/firebase';
 import { resolveApiUrl } from '../services/cloudinary';
+import {
+  fetchGameSettingsFromFirestore,
+  fromChessBotDifficulty,
+  getDefaultGameSettings,
+  loadLocalGameSettings,
+  persistGameSettings,
+  saveLocalGameSettings,
+  toChessBotDifficulty,
+  triggerGameVibration,
+  type CommonDifficulty,
+} from '../services/gameSettingsService';
 import { ChessPieceSvg } from './ChessPieceSvg';
+import { GameCreatorIntroGate } from './GameCreatorIntroGate';
+import { GameSettingsModal } from './GameSettingsModal';
+import chessKeyArt from '../assets/images/arcade_chess_master_1796251493939.jpg';
 import { playChessSound } from '../utils/chessAudio';
 import type {
   ChessRoomMovePayload,
@@ -135,6 +151,7 @@ export function ChessLounge({
   const { t } = useLanguage();
 
   const [phase, setPhase] = useState<GamePhase>('TITLE_MENU');
+  const [creatorGatePassed, setCreatorGatePassed] = useState(false);
   const [mode, setMode] = useState<GameMode>('bot');
   const [difficulty, setDifficulty] = useState<BotDifficulty>('club');
   const [humanColor, setHumanColor] = useState<PieceColor>('w');
@@ -154,7 +171,14 @@ export function ChessLounge({
   const [p2pCopied, setP2PCopied] = useState(false);
 
   const [flipped, setFlipped] = useState(false);
-  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [signedInUid, setSignedInUid] = useState<string | null>(() => auth.currentUser?.uid ?? null);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(
+    () => loadLocalGameSettings(auth.currentUser?.uid, 'chess').soundEnabled
+  );
+  const [vibrationEnabled, setVibrationEnabled] = useState<boolean>(
+    () => loadLocalGameSettings(auth.currentUser?.uid, 'chess').vibrationEnabled
+  );
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
 
   const [chessState, setChessState] = useState<ChessState>(() => createInitialChessState());
   const [resignedBy, setResignedBy] = useState<PieceColor | null>(null);
@@ -172,6 +196,7 @@ export function ChessLounge({
   const moveListRef = useRef<HTMLDivElement | null>(null);
   const chessStateRef = useRef(chessState);
   const soundEnabledRef = useRef(soundEnabled);
+  const vibrationEnabledRef = useRef(vibrationEnabled);
 
   // WebRTC & Bluetooth refs
   const rtcPcRef = useRef<RTCPeerConnection | null>(null);
@@ -187,6 +212,71 @@ export function ChessLounge({
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
   }, [soundEnabled]);
+
+  useEffect(() => {
+    vibrationEnabledRef.current = vibrationEnabled;
+  }, [vibrationEnabled]);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setSignedInUid(u?.uid ?? null);
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const local = loadLocalGameSettings(signedInUid, 'chess');
+    setSoundEnabled(local.soundEnabled);
+    setVibrationEnabled(local.vibrationEnabled);
+    setDifficulty(toChessBotDifficulty(local.difficulty));
+
+    if (signedInUid) {
+      void fetchGameSettingsFromFirestore(signedInUid, 'chess').then((remote) => {
+        if (cancelled || !remote) return;
+        if (remote.updatedAtMs >= local.updatedAtMs) {
+          saveLocalGameSettings(signedInUid, remote);
+          setSoundEnabled(remote.soundEnabled);
+          setVibrationEnabled(remote.vibrationEnabled);
+          setDifficulty(toChessBotDifficulty(remote.difficulty));
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [signedInUid]);
+
+  const updateChessSettings = useCallback(
+    (patch: {
+      soundEnabled?: boolean;
+      vibrationEnabled?: boolean;
+      difficulty?: CommonDifficulty;
+    }) => {
+      const nextSound = patch.soundEnabled ?? soundEnabled;
+      const nextVib = patch.vibrationEnabled ?? vibrationEnabled;
+      const nextCommonDiff = patch.difficulty ?? fromChessBotDifficulty(difficulty);
+      setSoundEnabled(nextSound);
+      setVibrationEnabled(nextVib);
+      setDifficulty(toChessBotDifficulty(nextCommonDiff));
+      void persistGameSettings(signedInUid, {
+        gameId: 'chess',
+        soundEnabled: nextSound,
+        vibrationEnabled: nextVib,
+        difficulty: nextCommonDiff,
+        updatedAtMs: Date.now(),
+      });
+    },
+    [difficulty, signedInUid, soundEnabled, vibrationEnabled]
+  );
+
+  const handleResetChessSettings = useCallback(() => {
+    const def = getDefaultGameSettings('chess');
+    setSoundEnabled(def.soundEnabled);
+    setVibrationEnabled(def.vibrationEnabled);
+    setDifficulty(toChessBotDifficulty(def.difficulty));
+    void persistGameSettings(signedInUid, def);
+  }, [signedInUid]);
 
   const clearTimers = useCallback(() => {
     if (botTimerRef.current !== null) {
@@ -264,12 +354,16 @@ export function ChessLounge({
       const last = replayed.history[replayed.history.length - 1];
       if (replayed.status !== 'playing') {
         playChessSound('gameover', soundEnabledRef.current);
+        triggerGameVibration(vibrationEnabledRef.current, [60, 40, 90]);
       } else if (replayed.inCheck) {
         playChessSound('check', soundEnabledRef.current);
+        triggerGameVibration(vibrationEnabledRef.current, [35, 30, 50]);
       } else if (last?.captured) {
         playChessSound('capture', soundEnabledRef.current);
+        triggerGameVibration(vibrationEnabledRef.current, [22, 18, 22]);
       } else if (last) {
         playChessSound('move', soundEnabledRef.current);
+        triggerGameVibration(vibrationEnabledRef.current, 12);
       }
     }
     lastRoomPlyRef.current = chessRoom.moves.length;
@@ -372,13 +466,17 @@ export function ChessLounge({
         setHintMove(null);
         if (nextState.status !== 'playing') {
           playChessSound('gameover', soundEnabledRef.current);
+          triggerGameVibration(vibrationEnabledRef.current, [60, 40, 90]);
           setPhase('GAME_OVER');
         } else if (nextState.inCheck) {
           playChessSound('check', soundEnabledRef.current);
+          triggerGameVibration(vibrationEnabledRef.current, [35, 30, 50]);
         } else if (move.captured) {
           playChessSound('capture', soundEnabledRef.current);
+          triggerGameVibration(vibrationEnabledRef.current, [22, 18, 22]);
         } else {
           playChessSound('move', soundEnabledRef.current);
+          triggerGameVibration(vibrationEnabledRef.current, 12);
         }
       }
       return;
@@ -388,6 +486,7 @@ export function ChessLounge({
       const color = (trimmed.slice(2).trim() === 'b' ? 'b' : 'w') as PieceColor;
       setResignedBy(color);
       playChessSound('gameover', soundEnabledRef.current);
+      triggerGameVibration(vibrationEnabledRef.current, [60, 40, 90]);
       setPhase('GAME_OVER');
       return;
     }
@@ -431,18 +530,23 @@ export function ChessLounge({
           setHintMove(null);
           if (nextState.status !== 'playing') {
             playChessSound('gameover', soundEnabledRef.current);
+            triggerGameVibration(vibrationEnabledRef.current, [60, 40, 90]);
             setPhase('GAME_OVER');
           } else if (nextState.inCheck) {
             playChessSound('check', soundEnabledRef.current);
+            triggerGameVibration(vibrationEnabledRef.current, [35, 30, 50]);
           } else if (move.captured) {
             playChessSound('capture', soundEnabledRef.current);
+            triggerGameVibration(vibrationEnabledRef.current, [22, 18, 22]);
           } else {
             playChessSound('move', soundEnabledRef.current);
+            triggerGameVibration(vibrationEnabledRef.current, 12);
           }
         }
       } else if (msg.type === 'resign') {
         setResignedBy(msg.color);
         playChessSound('gameover', soundEnabledRef.current);
+        triggerGameVibration(vibrationEnabledRef.current, [60, 40, 90]);
         setPhase('GAME_OVER');
       } else if (msg.type === 'rematch') {
         setChessState(createInitialChessState());
@@ -686,16 +790,20 @@ export function ChessLounge({
 
       if (nextState.status !== 'playing') {
         playChessSound('gameover', soundEnabled);
+        triggerGameVibration(vibrationEnabled, [60, 40, 90]);
         setPhase('GAME_OVER');
       } else if (nextState.inCheck) {
         playChessSound('check', soundEnabled);
+        triggerGameVibration(vibrationEnabled, [35, 30, 50]);
       } else if (move.captured) {
         playChessSound('capture', soundEnabled);
+        triggerGameVibration(vibrationEnabled, [22, 18, 22]);
       } else {
         playChessSound('move', soundEnabled);
+        triggerGameVibration(vibrationEnabled, 12);
       }
     },
-    [chessRoom, chessState, mode, sendP2PPayload, sendWs, soundEnabled, userId]
+    [chessRoom, chessState, mode, sendP2PPayload, sendWs, soundEnabled, userId, vibrationEnabled]
   );
 
   // Trigger fast AI Bot turn when playing vs Bot
@@ -903,6 +1011,7 @@ export function ChessLounge({
 
     setResignedBy(losingColor);
     playChessSound('gameover', soundEnabled);
+    triggerGameVibration(vibrationEnabled, [60, 40, 90]);
     setPhase('GAME_OVER');
   };
 
@@ -1073,16 +1182,24 @@ export function ChessLounge({
       aria-labelledby="chess-heading"
       className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-8 pb-12"
     >
-      <div className="rounded-xl border border-[#27272A] bg-[#111114] p-4 sm:p-7">
+      {!creatorGatePassed ? (
+        <GameCreatorIntroGate
+          gameTitle={t('chessTitle')}
+          eyebrow={t('chessEyebrow')}
+          artworkSrc={chessKeyArt}
+          onEnter={() => setCreatorGatePassed(true)}
+        />
+      ) : (
+      <div className="studio-card studio-stage-aura rounded-2xl p-4 sm:p-7">
         {/* Section Header */}
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#27272A] pb-5 mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/[0.08] pb-5 mb-6">
           <div className="min-w-0">
-            <p className="text-xs font-medium text-[#E5A93B] tracking-wide mb-1">
+            <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#F5C563] mb-1">
               {t('chessEyebrow')}
             </p>
             <h2
               id="chess-heading"
-              className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#FAFAFA]"
+              className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#FAFAFA]"
             >
               {t('chessTitle')}
             </h2>
@@ -1094,12 +1211,12 @@ export function ChessLounge({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setSoundEnabled((prev) => !prev)}
+              onClick={() => updateChessSettings({ soundEnabled: !soundEnabled })}
               aria-pressed={soundEnabled}
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#18181B] px-3 py-2 text-xs font-medium text-[#D4D4D8] hover:text-[#FAFAFA] hover:border-[#3F3F46] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#121218] px-3 py-2 text-xs font-medium text-[#D4D4D8] hover:text-[#FAFAFA] hover:border-[#E6A93C]/45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {soundEnabled ? (
-                <Volume2 className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />
+                <Volume2 className="h-3.5 w-3.5 text-[#F5C563]" aria-hidden="true" />
               ) : (
                 <VolumeX className="h-3.5 w-3.5 text-[#71717A]" aria-hidden="true" />
               )}
@@ -1109,13 +1226,40 @@ export function ChessLounge({
             <button
               type="button"
               onClick={() => setFlipped((prev) => !prev)}
-              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#18181B] px-3 py-2 text-xs font-medium text-[#D4D4D8] hover:text-[#FAFAFA] hover:border-[#3F3F46] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#121218] px-3 py-2 text-xs font-medium text-[#D4D4D8] hover:text-[#FAFAFA] hover:border-[#E6A93C]/45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <ArrowUpDown className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />
+              <ArrowUpDown className="h-3.5 w-3.5 text-[#F5C563]" aria-hidden="true" />
               <span>{t('chessFlip')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSettingsModal(true)}
+              aria-label="Chess game settings"
+              title="Game settings"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] transition-colors shrink-0 cursor-pointer"
+            >
+              <Settings className="h-4 w-4 text-[#F5C563]" aria-hidden="true" />
             </button>
           </div>
         </div>
+
+        {phase === 'PLAYING' && (
+          <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.08] bg-[#0B0B10] px-3 py-2 text-[11px] text-[#A1A1AA]">
+            <span className="font-mono font-bold uppercase text-[#F5C563]">Active Settings:</span>
+            {mode === 'bot' && (
+              <span className="rounded-lg bg-[#121218] px-2 py-0.5 text-[#FAFAFA] capitalize">
+                Bot: {fromChessBotDifficulty(difficulty)}
+              </span>
+            )}
+            <span className="rounded-lg bg-[#121218] px-2 py-0.5 text-[#D4D4D8]">
+              Sound: {soundEnabled ? 'ON' : 'OFF'}
+            </span>
+            <span className="rounded-lg bg-[#121218] px-2 py-0.5 text-[#D4D4D8]">
+              Vibration: {vibrationEnabled ? 'ON' : 'OFF'}
+            </span>
+          </div>
+        )}
 
         {/* Main 2-Column Arena: 8x8 Board + HUD / Setup / Multiplayer */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-start">
@@ -1123,13 +1267,13 @@ export function ChessLounge({
           <div className="lg:col-span-7 flex flex-col items-center min-w-0">
             <div className="w-full max-w-[540px]">
               {/* Top Player HUD Bar */}
-              <div className="flex items-center justify-between gap-3 rounded-t-lg border border-b-0 border-[#27272A] bg-[#09090B] px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-3 rounded-t-xl border border-b-0 border-white/[0.1] bg-[#08080D] px-3.5 py-2.5">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <span
                     className={`h-3.5 w-3.5 rounded-sm border shrink-0 ${
                       topColor === 'w'
                         ? 'bg-[#FAF8F5] border-[#52525B]'
-                        : 'bg-[#18181B] border-[#E5A93B]'
+                        : 'bg-[#18181B] border-[#E6A93C]'
                     }`}
                     aria-hidden="true"
                   />
@@ -1137,7 +1281,7 @@ export function ChessLounge({
                     {getPlayerLabel(topColor)}
                   </span>
                   {phase === 'PLAYING' && chessState.turn === topColor && (
-                    <span className="text-[11px] font-mono text-[#E5A93B] shrink-0">
+                    <span className="text-[11px] font-mono text-[#F5C563] shrink-0">
                       · {isBotThinking && mode === 'bot' ? t('chessBotThinking') : 'Active'}
                     </span>
                   )}
@@ -1145,12 +1289,12 @@ export function ChessLounge({
                 {renderCapturedStrip(topColor)}
               </div>
 
-              {/* 8x8 Chessboard Grid */}
-              <div className="relative aspect-square w-full border border-[#27272A] bg-[#09090B] select-none overflow-hidden">
+              {/* Chamfered Walnut & Brass 8x8 Chessboard Frame */}
+              <div className="relative aspect-square w-full p-1.5 bg-gradient-to-br from-[#2B2017] via-[#17120D] to-[#0B0907] border border-[#E6A93C]/30 shadow-[0_24px_56px_rgba(0,0,0,0.72)] select-none overflow-hidden">
                 <div
                   role="grid"
                   aria-label="Chessboard"
-                  className="grid grid-cols-8 grid-rows-8 h-full w-full"
+                  className="grid grid-cols-8 grid-rows-8 h-full w-full rounded-[4px] overflow-hidden ring-1 ring-black/60"
                 >
                   {displayRows.map((r, visualRowIdx) =>
                     displayCols.map((c, visualColIdx) => {
@@ -1317,13 +1461,13 @@ export function ChessLounge({
               </div>
 
               {/* Bottom Player HUD Bar */}
-              <div className="flex items-center justify-between gap-3 rounded-b-lg border border-t-0 border-[#27272A] bg-[#09090B] px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-3 rounded-b-xl border border-t-0 border-white/[0.1] bg-[#08080D] px-3.5 py-2.5">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <span
                     className={`h-3.5 w-3.5 rounded-sm border shrink-0 ${
                       bottomColor === 'w'
                         ? 'bg-[#FAF8F5] border-[#52525B]'
-                        : 'bg-[#18181B] border-[#E5A93B]'
+                        : 'bg-[#18181B] border-[#E6A93C]'
                     }`}
                     aria-hidden="true"
                   />
@@ -1331,7 +1475,7 @@ export function ChessLounge({
                     {getPlayerLabel(bottomColor)}
                   </span>
                   {phase === 'PLAYING' && chessState.turn === bottomColor && (
-                    <span className="text-[11px] font-mono text-[#E5A93B] shrink-0">
+                    <span className="text-[11px] font-mono text-[#F5C563] shrink-0">
                       · {isBotThinking && mode === 'bot' ? t('chessBotThinking') : 'Active'}
                     </span>
                   )}
@@ -1344,7 +1488,7 @@ export function ChessLounge({
           {/* Right: Game State Panel (TITLE_MENU / PLAYING / GAME_OVER) */}
           <div className="lg:col-span-5 flex flex-col gap-4 min-w-0">
             {/* Live Turn & Check Status Header */}
-            <div className="rounded-lg border border-[#27272A] bg-[#09090B] p-4">
+            <div className="studio-glass rounded-2xl p-4">
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <p className="text-xs text-[#71717A] mb-0.5">Match Status</p>
@@ -1354,7 +1498,7 @@ export function ChessLounge({
                 </div>
                 <div className="text-right font-mono tabular-nums shrink-0">
                   <p className="text-xs text-[#71717A]">Move</p>
-                  <p className="text-base font-semibold text-[#E5A93B]">
+                  <p className="text-base font-semibold text-[#F5C563]">
                     {chessState.fullmoveNumber}
                   </p>
                 </div>
@@ -1392,7 +1536,7 @@ export function ChessLounge({
             </div>
 
             {phase === 'TITLE_MENU' ? (
-              <div className="rounded-lg border border-[#27272A] bg-[#09090B] p-4 sm:p-5 space-y-5">
+              <div className="studio-glass rounded-2xl p-4 sm:p-5 space-y-5">
                 {/* Mode Selector (4 Modes: vs Bot, Pass & Play, Online, Wi-Fi / BT) */}
                 <div>
                   <p className="text-xs font-medium text-[#A1A1AA] mb-2">Game Mode</p>
@@ -1472,7 +1616,11 @@ export function ChessLounge({
                           <button
                             key={tier.id}
                             type="button"
-                            onClick={() => setDifficulty(tier.id)}
+                            onClick={() =>
+                              updateChessSettings({
+                                difficulty: fromChessBotDifficulty(tier.id),
+                              })
+                            }
                             className={`min-h-[38px] rounded-md px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                               difficulty === tier.id
                                 ? 'bg-[#18181B] text-[#E5A93B] shadow-sm'
@@ -2005,6 +2153,22 @@ export function ChessLounge({
           </div>
         </div>
       </div>
+      )}
+
+      <GameSettingsModal
+        open={showSettingsModal}
+        gameId="chess"
+        gameTitle="Chess Lounge"
+        soundEnabled={soundEnabled}
+        vibrationEnabled={vibrationEnabled}
+        difficulty={fromChessBotDifficulty(difficulty)}
+        supportsDifficulty={true}
+        onChangeSound={(next) => updateChessSettings({ soundEnabled: next })}
+        onChangeVibration={(next) => updateChessSettings({ vibrationEnabled: next })}
+        onChangeDifficulty={(next) => updateChessSettings({ difficulty: next })}
+        onResetDefaults={handleResetChessSettings}
+        onClose={() => setShowSettingsModal(false)}
+      />
     </section>
   );
 }

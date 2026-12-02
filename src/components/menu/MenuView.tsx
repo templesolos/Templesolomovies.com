@@ -13,10 +13,13 @@ import {
   Clapperboard,
   Clock,
   Copy,
+  Crown,
   DoorOpen,
+  Download,
   ExternalLink,
   Eye,
   Flag,
+  Gamepad2,
   Gift,
   Globe,
   Heart,
@@ -25,6 +28,7 @@ import {
   Lock,
   Mail,
   MessageCircle,
+  Moon,
   Newspaper,
   Radio,
   Search,
@@ -33,7 +37,9 @@ import {
   Share2,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Store,
+  Sun,
   Upload,
   UserCheck,
   UserCog,
@@ -52,17 +58,26 @@ import {
   loadFloatingBubblesConfig,
   setFloatingBubblesEnabled,
 } from '../../utils/floatingBubbles';
+import {
+  loadMenuTheme,
+  saveMenuTheme,
+  type MenuThemeMode,
+} from '../../utils/menuTheme';
 import { TELEGRAM_CHANNEL_URL, WHATSAPP_CHANNEL_URL } from '../../types/cinema';
 import { UserAvatar } from '../UserAvatar';
 import { GeminiSparkleIcon } from './GeminiAIChatView';
 
 export type MenuShortcutId =
   | 'messages'
-  | 'groups'
+  | 'downloads'
+  | 'games'
+  | 'enhancer'
+  | 'lounge'
   | 'friends'
   | 'reels'
-  | 'marketplace'
   | 'gemini-ai'
+  | 'groups'
+  | 'marketplace'
   | 'pages'
   | 'saved'
   | 'memories'
@@ -96,6 +111,7 @@ interface MenuViewProps {
   unreadNotificationsCount: number;
   unreadChatCount: number;
   pendingFriendRequestsCount: number;
+  activeDownloadsCount?: number;
   showActive: boolean;
   isAdmin?: boolean;
   pendingApprovalsCount?: number;
@@ -108,6 +124,10 @@ interface MenuViewProps {
   onOpenFriends: () => void;
   onOpenReels: () => void;
   onOpenGeminiAI: () => void;
+  onOpenDownloads?: () => void;
+  onOpenGames?: () => void;
+  onOpenEnhancer?: () => void;
+  onOpenLounge?: () => void;
   onOpenNotifications: () => void;
   onOpenAppSettings: () => void;
   onSelectLanguage?: (lang: AppLanguage) => void;
@@ -133,6 +153,42 @@ const SHORTCUT_DEFS: ShortcutDef[] = [
     renderIcon: () => (
       <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#0084FF] to-[#00C6FF] text-white shrink-0">
         <MessageCircle className="h-5 w-5 fill-current" />
+      </span>
+    ),
+  },
+  {
+    id: 'downloads',
+    label: 'Downloads',
+    renderIcon: () => (
+      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#F5C563] to-[#CC8C24] text-[#050507] shrink-0">
+        <Download className="h-5 w-5" />
+      </span>
+    ),
+  },
+  {
+    id: 'games',
+    label: 'Games Arcade',
+    renderIcon: () => (
+      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shrink-0">
+        <Gamepad2 className="h-5 w-5" />
+      </span>
+    ),
+  },
+  {
+    id: 'enhancer',
+    label: 'HD Enhancer',
+    renderIcon: () => (
+      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shrink-0">
+        <Sparkles className="h-5 w-5" />
+      </span>
+    ),
+  },
+  {
+    id: 'lounge',
+    label: 'Chess & Lounge',
+    renderIcon: () => (
+      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shrink-0">
+        <Crown className="h-5 w-5" />
       </span>
     ),
   },
@@ -288,6 +344,7 @@ export function MenuView({
   unreadNotificationsCount,
   unreadChatCount,
   pendingFriendRequestsCount,
+  activeDownloadsCount = 0,
   showActive,
   isAdmin: isAdminProp,
   pendingApprovalsCount = 0,
@@ -300,6 +357,10 @@ export function MenuView({
   onOpenFriends,
   onOpenReels,
   onOpenGeminiAI,
+  onOpenDownloads,
+  onOpenGames,
+  onOpenEnhancer,
+  onOpenLounge,
   onOpenNotifications,
   onOpenAppSettings,
   onSelectLanguage,
@@ -311,6 +372,15 @@ export function MenuView({
   const { user, profile, isAdmin: authIsAdmin, logOut } = useAuth();
   const { language, setLanguage, t } = useLanguage();
   const effectiveIsAdmin = Boolean(isAdminProp ?? authIsAdmin);
+  const [themeMode, setThemeMode] = useState<MenuThemeMode>(() => loadMenuTheme());
+  const isDark = themeMode === 'dark';
+
+  const toggleMenuTheme = () => {
+    const next: MenuThemeMode = isDark ? 'light' : 'dark';
+    setThemeMode(next);
+    saveMenuTheme(next);
+    onNotify(next === 'dark' ? 'Obsidian Dark theme enabled.' : 'Daylight theme enabled.');
+  };
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -445,6 +515,18 @@ export function MenuView({
       case 'messages':
         onOpenMessages();
         break;
+      case 'downloads':
+        onOpenDownloads?.();
+        break;
+      case 'games':
+        onOpenGames?.();
+        break;
+      case 'enhancer':
+        onOpenEnhancer?.();
+        break;
+      case 'lounge':
+        onOpenLounge?.();
+        break;
       case 'friends':
         onOpenFriends();
         break;
@@ -534,43 +616,60 @@ export function MenuView({
     onLogOutToLogin();
   };
 
+  const pageBg = isDark ? 'bg-[#050507]' : 'bg-[#F0F2F5]';
+  const cardSurface = isDark
+    ? 'bg-[#0E0E14] border border-white/[0.08] shadow-[0_6px_18px_rgba(0,0,0,0.45)]'
+    : 'bg-white shadow-[0_1px_3px_rgba(0,0,0,0.08)]';
+  const cardHover = isDark ? 'hover:bg-[#14141D] hover:border-[#E6A93C]/40' : 'hover:bg-[#FAFAFA]';
+  const subSurface = isDark ? 'bg-[#15151E]' : 'bg-[#F7F8FA]';
+  const headingText = isDark ? 'text-[#FAFAFA]' : 'text-[#050505]';
+  const secondaryText = isDark ? 'text-[#A1A1AA]' : 'text-[#65676B]';
+  const iconButtonBg = isDark
+    ? 'bg-[#171722] text-[#FAFAFA] border border-white/[0.08] hover:border-[#E6A93C]/50'
+    : 'bg-[#E4E6EB] text-[#050505] hover:bg-[#D8DADF]';
+  const dividerBorder = isDark ? 'border-white/[0.08]' : 'border-black/5';
+
   // ================================================================
   // COMING SOON FEATURE PLACEHOLDER PAGE
   // ================================================================
   if (comingSoonFeature) {
     const isNotified = Boolean(notifiedFeatures[comingSoonFeature.id]);
     return (
-      <div className="min-h-[calc(100dvh-64px)] w-full bg-[#F0F2F5] flex justify-center">
+      <div className={`min-h-[calc(100dvh-64px)] w-full ${pageBg} flex justify-center transition-colors`}>
         <section
           aria-label={`${comingSoonFeature.label} Coming Soon`}
-          className="w-full max-w-[440px] min-h-[calc(100dvh-64px)] bg-[#F0F2F5] px-3.5 py-3 flex flex-col"
+          className={`w-full max-w-[540px] min-h-[calc(100dvh-64px)] ${pageBg} px-4 py-4 flex flex-col`}
         >
           <div className="flex items-center gap-2 pb-3">
             <button
               type="button"
               onClick={() => setComingSoonFeature(null)}
               aria-label="Back to Menu"
-              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full bg-white text-[#050505] shadow-xs hover:bg-[#E4E6EB] active:scale-95 transition-all cursor-pointer"
+              className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full shadow-xs active:scale-95 transition-all cursor-pointer ${cardSurface} ${headingText}`}
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
-            <h1 className="font-display text-xl font-extrabold text-[#050505]">
+            <h1 className={`font-display text-xl font-extrabold ${headingText}`}>
               {comingSoonFeature.label}
             </h1>
           </div>
 
-          <div className="my-auto rounded-3xl bg-white p-7 text-center shadow-[0_2px_8px_rgba(0,0,0,0.08)] space-y-4">
-            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[#F0F2F5]">
+          <div className={`my-auto rounded-3xl p-7 text-center space-y-4 ${cardSurface}`}>
+            <div className={`mx-auto flex h-16 w-16 items-center justify-center rounded-2xl ${subSurface}`}>
               {comingSoonFeature.renderIcon()}
             </div>
             <div className="space-y-1.5">
-              <span className="inline-block rounded-full bg-[#E7F3FF] px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-[#1877F2]">
+              <span
+                className={`inline-block rounded-full px-3 py-1 text-[11px] font-bold uppercase tracking-wider ${
+                  isDark ? 'bg-[#E6A93C]/20 text-[#F5C563]' : 'bg-[#E7F3FF] text-[#1877F2]'
+                }`}
+              >
                 Coming soon
               </span>
-              <h2 className="font-display text-xl font-extrabold text-[#050505]">
+              <h2 className={`font-display text-xl font-extrabold ${headingText}`}>
                 {comingSoonFeature.label} is on the way
               </h2>
-              <p className="text-xs leading-relaxed text-[#65676B]">
+              <p className={`text-xs leading-relaxed ${secondaryText}`}>
                 {comingSoonFeature.comingSoonCopy ||
                   `${comingSoonFeature.label} is currently being crafted for Temple Cinema.`}
               </p>
@@ -583,8 +682,10 @@ export function MenuView({
                 }
                 className={`min-h-[44px] w-full rounded-xl px-4 text-xs font-bold active:scale-[0.98] transition-all cursor-pointer ${
                   isNotified
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    : 'bg-[#1877F2] text-white hover:bg-[#166FE5]'
+                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35'
+                    : isDark
+                      ? 'bg-[#E6A93C] text-[#050507] hover:bg-[#F5C563]'
+                      : 'bg-[#1877F2] text-white hover:bg-[#166FE5]'
                 }`}
               >
                 {isNotified ? 'Notification Enabled ✓' : 'Notify me when available'}
@@ -592,7 +693,7 @@ export function MenuView({
               <button
                 type="button"
                 onClick={() => setComingSoonFeature(null)}
-                className="min-h-[44px] w-full rounded-xl bg-[#F0F2F5] px-4 text-xs font-bold text-[#050505] hover:bg-[#E4E6EB] active:scale-[0.98] transition-all cursor-pointer"
+                className={`min-h-[44px] w-full rounded-xl px-4 text-xs font-bold active:scale-[0.98] transition-all cursor-pointer ${iconButtonBg}`}
               >
                 Back to Menu
               </button>
@@ -604,10 +705,10 @@ export function MenuView({
   }
 
   return (
-    <div className="min-h-[calc(100dvh-64px)] w-full bg-[#F0F2F5] flex justify-center">
+    <div className={`min-h-[calc(100dvh-64px)] w-full ${pageBg} flex justify-center transition-colors`}>
       <section
         aria-label="Menu"
-        className="w-full max-w-[440px] px-3 pt-2 pb-24 lg:pb-10 space-y-3 text-[#050505]"
+        className={`w-full max-w-[460px] md:max-w-[780px] px-3.5 sm:px-6 pt-3 pb-24 lg:pb-12 space-y-3.5 ${headingText}`}
       >
         {/* Top Bar */}
         <div className="flex items-center justify-between gap-2 py-1">
@@ -616,16 +717,31 @@ export function MenuView({
               type="button"
               onClick={onBack}
               aria-label="Back"
-              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#050505] hover:bg-black/5 active:scale-95 transition-all cursor-pointer shrink-0"
+              className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full active:scale-95 transition-all cursor-pointer shrink-0 ${
+                isDark ? 'text-[#FAFAFA] hover:bg-white/10' : 'text-[#050505] hover:bg-black/5'
+              }`}
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
-            <h1 className="font-display text-2xl font-extrabold tracking-tight text-[#050505]">
+            <h1 className={`font-display text-2xl font-extrabold tracking-tight ${headingText}`}>
               Menu
             </h1>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={toggleMenuTheme}
+              aria-label={isDark ? 'Switch Menu to Daylight mode' : 'Switch Menu to Obsidian Dark mode'}
+              title={isDark ? 'Daylight Mode' : 'Obsidian Dark Mode'}
+              className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full shadow-xs active:scale-95 transition-all cursor-pointer ${iconButtonBg}`}
+            >
+              {isDark ? (
+                <Sun className="h-4.5 w-4.5 text-[#F5C563]" />
+              ) : (
+                <Moon className="h-4.5 w-4.5" />
+              )}
+            </button>
             <button
               type="button"
               onClick={cycleSortMode}
@@ -637,10 +753,12 @@ export function MenuView({
                     ? 'Switch to Reorder mode'
                     : 'Reset default order'
               }
-              className={`min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full shadow-xs active:scale-95 transition-all cursor-pointer ${
+              className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full shadow-xs active:scale-95 transition-all cursor-pointer ${
                 sortMode !== 'default'
-                  ? 'bg-[#1877F2] text-white'
-                  : 'bg-[#E4E6EB] text-[#050505] hover:bg-[#D8DADF]'
+                  ? isDark
+                    ? 'bg-[#E6A93C] text-[#050507]'
+                    : 'bg-[#1877F2] text-white'
+                  : iconButtonBg
               }`}
             >
               <ArrowUpDown className="h-4.5 w-4.5" />
@@ -654,10 +772,12 @@ export function MenuView({
                 });
               }}
               aria-label="Search menu shortcuts"
-              className={`min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full shadow-xs active:scale-95 transition-all cursor-pointer ${
+              className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full shadow-xs active:scale-95 transition-all cursor-pointer ${
                 searchOpen
-                  ? 'bg-[#1877F2] text-white'
-                  : 'bg-[#E4E6EB] text-[#050505] hover:bg-[#D8DADF]'
+                  ? isDark
+                    ? 'bg-[#E6A93C] text-[#050507]'
+                    : 'bg-[#1877F2] text-white'
+                  : iconButtonBg
               }`}
             >
               <Search className="h-4.5 w-4.5" />
@@ -668,20 +788,28 @@ export function MenuView({
         {/* Search Filter Bar */}
         {searchOpen && (
           <div className="relative">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#65676B]" />
+            <Search className={`pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 ${secondaryText}`} />
             <input
               type="search"
               autoFocus
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search Menu shortcuts..."
-              className="w-full rounded-full bg-white border border-black/10 py-2.5 pl-10 pr-4 text-sm text-[#050505] placeholder:text-[#65676B] shadow-xs focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+              className={`w-full rounded-full border py-2.5 pl-10 pr-4 text-sm shadow-xs focus:outline-none focus:ring-2 ${
+                isDark
+                  ? 'bg-[#12121A] border-white/[0.1] text-[#FAFAFA] placeholder:text-[#8E8E98] focus:ring-[#E6A93C]'
+                  : 'bg-white border-black/10 text-[#050505] placeholder:text-[#65676B] focus:ring-[#1877F2]'
+              }`}
             />
           </div>
         )}
 
         {sortMode !== 'default' && (
-          <div className="flex items-center justify-between rounded-xl bg-[#E7F3FF] px-3 py-2 text-xs font-semibold text-[#1877F2]">
+          <div
+            className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold ${
+              isDark ? 'bg-[#E6A93C]/15 text-[#F5C563] border border-[#E6A93C]/30' : 'bg-[#E7F3FF] text-[#1877F2]'
+            }`}
+          >
             <span>
               {sortMode === 'az'
                 ? 'Sorted alphabetically (A–Z)'
@@ -697,7 +825,7 @@ export function MenuView({
           </div>
         )}
 
-        {/* Top Stacked White Cards */}
+        {/* Top Stacked Cards */}
         <div className="space-y-2.5">
           {/* 1. Profile Card */}
           <button
@@ -709,13 +837,13 @@ export function MenuView({
               }
               onOpenProfile();
             }}
-            className="w-full flex items-center justify-between gap-3 rounded-2xl bg-white p-3.5 shadow-[0_1px_3px_rgba(0,0,0,0.08)] hover:bg-[#FAFAFA] active:scale-[0.98] transition-all cursor-pointer text-left"
+            className={`w-full flex items-center justify-between gap-3 rounded-2xl p-3.5 active:scale-[0.98] transition-all cursor-pointer text-left ${cardSurface} ${cardHover}`}
           >
             <div className="flex items-center gap-3 min-w-0">
               <UserAvatar name={displayName} avatarUrl={avatarUrl} size="md" />
               <div className="min-w-0">
-                <p className="text-[15px] font-bold text-[#050505] truncate">{displayName}</p>
-                <p className="text-xs text-[#65676B]">
+                <p className={`text-[15px] font-bold truncate ${headingText}`}>{displayName}</p>
+                <p className={`text-xs ${secondaryText}`}>
                   {user ? 'View your profile' : 'Log in to view your profile'}
                 </p>
               </div>
@@ -725,7 +853,9 @@ export function MenuView({
                 className={`relative flex h-7 w-7 items-center justify-center rounded-full border-2 ${
                   totalNotifications > 0
                     ? 'border-[#E41E3F] bg-[#E41E3F]/10 text-[#E41E3F]'
-                    : 'border-[#D0D3D9] bg-[#F0F2F5] text-[#65676B]'
+                    : isDark
+                      ? 'border-white/20 bg-[#171722] text-[#A1A1AA]'
+                      : 'border-[#D0D3D9] bg-[#F0F2F5] text-[#65676B]'
                 }`}
               >
                 <Bell className="h-3.5 w-3.5" />
@@ -735,25 +865,25 @@ export function MenuView({
                   </span>
                 )}
               </span>
-              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#E4E6EB] text-[#050505]">
+              <span className={`flex h-7 w-7 items-center justify-center rounded-full ${iconButtonBg}`}>
                 <ChevronDown className="h-4 w-4" />
               </span>
             </div>
           </button>
 
           {/* 2. Switch Account Card (Expandable) */}
-          <div className="rounded-2xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.08)] overflow-hidden">
+          <div className={`rounded-2xl overflow-hidden ${cardSurface}`}>
             <button
               type="button"
               onClick={() => setSwitchAccountOpen((v) => !v)}
               aria-expanded={switchAccountOpen}
-              className="w-full flex items-center justify-between gap-3 p-3.5 hover:bg-[#FAFAFA] active:scale-[0.98] transition-all cursor-pointer text-left"
+              className={`w-full flex items-center justify-between gap-3 p-3.5 active:scale-[0.98] transition-all cursor-pointer text-left ${cardHover}`}
             >
               <div className="flex items-center gap-3 min-w-0">
                 <UserAvatar name={displayName} avatarUrl={avatarUrl} size="sm" />
-                <span className="text-sm font-semibold text-[#050505]">Switch account</span>
+                <span className={`text-sm font-semibold ${headingText}`}>Switch account</span>
               </div>
-              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#E4E6EB] text-[#050505] shrink-0">
+              <span className={`flex h-7 w-7 items-center justify-center rounded-full shrink-0 ${iconButtonBg}`}>
                 <ChevronDown
                   className={`h-4 w-4 transition-transform duration-200 ${
                     switchAccountOpen ? 'rotate-180' : ''
@@ -768,9 +898,9 @@ export function MenuView({
               }`}
             >
               <div className="overflow-hidden">
-                <div className="border-t border-black/5 px-3.5 py-2.5 space-y-2 bg-[#FAFAFA]">
+                <div className={`border-t px-3.5 py-2.5 space-y-2 ${dividerBorder} ${subSurface}`}>
                   {savedAccounts.length === 0 ? (
-                    <p className="text-xs text-[#65676B] py-1">
+                    <p className={`text-xs py-1 ${secondaryText}`}>
                       Sign in to save accounts for quick switching.
                     </p>
                   ) : (
@@ -787,24 +917,32 @@ export function MenuView({
                             }
                             onOpenAuth('login');
                           }}
-                          className="w-full flex items-center justify-between gap-2.5 rounded-xl bg-white px-3 py-2 border border-black/5 hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer text-left"
+                          className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 active:scale-[0.98] transition-all cursor-pointer text-left ${cardSurface} ${cardHover}`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             <UserAvatar name={acc.name} avatarUrl={acc.avatarUrl} size="sm" />
                             <div className="min-w-0">
-                              <p className="text-xs font-bold text-[#050505] truncate">{acc.name}</p>
+                              <p className={`text-xs font-bold truncate ${headingText}`}>{acc.name}</p>
                               {acc.email && (
-                                <p className="text-[11px] text-[#65676B] truncate">{acc.email}</p>
+                                <p className={`text-[11px] truncate ${secondaryText}`}>{acc.email}</p>
                               )}
                             </div>
                           </div>
                           {isCurrent ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-[#E7F3FF] px-2 py-0.5 text-[10px] font-bold text-[#1877F2]">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                isDark ? 'bg-[#E6A93C]/20 text-[#F5C563]' : 'bg-[#E7F3FF] text-[#1877F2]'
+                              }`}
+                            >
                               <Check className="h-3 w-3" />
                               Active
                             </span>
                           ) : (
-                            <span className="text-[11px] font-semibold text-[#1877F2]">
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                isDark ? 'text-[#F5C563]' : 'text-[#1877F2]'
+                              }`}
+                            >
                               Switch
                             </span>
                           )}
@@ -815,7 +953,11 @@ export function MenuView({
                   <button
                     type="button"
                     onClick={() => onOpenAuth('login')}
-                    className="w-full min-h-[38px] flex items-center justify-center gap-1.5 rounded-xl bg-[#E7F3FF] text-xs font-bold text-[#1877F2] hover:bg-[#DBEAFE] active:scale-[0.98] transition-all cursor-pointer"
+                    className={`w-full min-h-[38px] flex items-center justify-center gap-1.5 rounded-xl text-xs font-bold active:scale-[0.98] transition-all cursor-pointer ${
+                      isDark
+                        ? 'bg-[#E6A93C]/15 text-[#F5C563] hover:bg-[#E6A93C]/25'
+                        : 'bg-[#E7F3FF] text-[#1877F2] hover:bg-[#DBEAFE]'
+                    }`}
                   >
                     <UserPlus className="h-3.5 w-3.5" />
                     <span>Log in to another account</span>
@@ -829,15 +971,15 @@ export function MenuView({
           <button
             type="button"
             onClick={() => setInviteOpen(true)}
-            className="w-full flex items-center justify-between gap-3 rounded-2xl bg-white p-3.5 shadow-[0_1px_3px_rgba(0,0,0,0.08)] hover:bg-[#FAFAFA] active:scale-[0.98] transition-all cursor-pointer text-left"
+            className={`w-full flex items-center justify-between gap-3 rounded-2xl p-3.5 active:scale-[0.98] transition-all cursor-pointer text-left ${cardSurface} ${cardHover}`}
           >
             <div className="flex items-center gap-3">
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#FFE8EC] text-[#E41E3F]">
                 <Heart className="h-4.5 w-4.5 fill-[#E41E3F]" />
               </span>
-              <span className="text-sm font-semibold text-[#050505]">Invite friends</span>
+              <span className={`text-sm font-semibold ${headingText}`}>Invite friends</span>
             </div>
-            <Share2 className="h-4 w-4 text-[#65676B]" />
+            <Share2 className={`h-4 w-4 ${secondaryText}`} />
           </button>
 
           {/* 4. Admin Pending Approvals Card (Admins Only) */}
@@ -845,15 +987,15 @@ export function MenuView({
             <button
               type="button"
               onClick={onOpenAdminApprovals}
-              className="w-full flex items-center justify-between gap-3 rounded-2xl bg-white p-3.5 shadow-[0_1px_3px_rgba(0,0,0,0.08)] hover:bg-[#FAFAFA] active:scale-[0.98] transition-all cursor-pointer text-left"
+              className={`w-full flex items-center justify-between gap-3 rounded-2xl p-3.5 active:scale-[0.98] transition-all cursor-pointer text-left ${cardSurface} ${cardHover}`}
             >
               <div className="flex items-center gap-3 min-w-0">
                 <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#FFF4DB] text-[#D97706] shrink-0">
                   <ShieldCheck className="h-4.5 w-4.5" />
                 </span>
                 <div className="min-w-0">
-                  <p className="text-sm font-bold text-[#050505] truncate">Admin</p>
-                  <p className="text-xs text-[#65676B] truncate">Pending approvals</p>
+                  <p className={`text-sm font-bold truncate ${headingText}`}>Admin</p>
+                  <p className={`text-xs truncate ${secondaryText}`}>Pending approvals</p>
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -862,7 +1004,7 @@ export function MenuView({
                     {pendingApprovalsCount > 99 ? '99+' : pendingApprovalsCount}
                   </span>
                 )}
-                <ChevronRight className="h-4 w-4 text-[#65676B]" />
+                <ChevronRight className={`h-4 w-4 ${secondaryText}`} />
               </div>
             </button>
           )}
@@ -872,15 +1014,15 @@ export function MenuView({
             <button
               type="button"
               onClick={onOpenMySubmissions}
-              className="w-full flex items-center justify-between gap-3 rounded-2xl bg-white p-3.5 shadow-[0_1px_3px_rgba(0,0,0,0.08)] hover:bg-[#FAFAFA] active:scale-[0.98] transition-all cursor-pointer text-left"
+              className={`w-full flex items-center justify-between gap-3 rounded-2xl p-3.5 active:scale-[0.98] transition-all cursor-pointer text-left ${cardSurface} ${cardHover}`}
             >
               <div className="flex items-center gap-3 min-w-0">
                 <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#E7F3FF] text-[#1877F2] shrink-0">
                   <Upload className="h-4 w-4" />
                 </span>
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-[#050505] truncate">My submissions</p>
-                  <p className="text-xs text-[#65676B] truncate">
+                  <p className={`text-sm font-semibold truncate ${headingText}`}>My submissions</p>
+                  <p className={`text-xs truncate ${secondaryText}`}>
                     Music &amp; movie requests
                   </p>
                 </div>
@@ -891,25 +1033,25 @@ export function MenuView({
                     {myPendingSubmissionsCount} pending
                   </span>
                 ) : mySubmissionsCount > 0 ? (
-                  <span className="inline-flex items-center rounded-full bg-[#F0F2F5] px-2 py-0.5 text-[11px] font-semibold text-[#65676B]">
+                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${subSurface} ${secondaryText}`}>
                     {mySubmissionsCount}
                   </span>
                 ) : null}
-                <ChevronRight className="h-4 w-4 text-[#65676B]" />
+                <ChevronRight className={`h-4 w-4 ${secondaryText}`} />
               </div>
             </button>
           )}
         </div>
 
-        {/* 2-Column Shortcut Grid */}
+        {/* 2/3-Column Shortcut Grid */}
         <div className="pt-1">
           {orderedShortcuts.length === 0 ? (
-            <div className="rounded-2xl bg-white p-6 text-center shadow-[0_1px_3px_rgba(0,0,0,0.08)]">
-              <p className="text-sm font-bold text-[#050505]">No matching shortcuts</p>
-              <p className="text-xs text-[#65676B] mt-1">Try another search keyword.</p>
+            <div className={`rounded-2xl p-6 text-center ${cardSurface}`}>
+              <p className={`text-sm font-bold ${headingText}`}>No matching shortcuts</p>
+              <p className={`text-xs mt-1 ${secondaryText}`}>Try another search keyword.</p>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3">
               {orderedShortcuts.map((item, idx) => (
                 <div
                   key={item.id}
@@ -922,17 +1064,22 @@ export function MenuView({
                       handleShortcutPress(item);
                     }
                   }}
-                  className="relative flex flex-col justify-between rounded-2xl bg-white p-3.5 shadow-[0_1px_3px_rgba(0,0,0,0.08)] hover:bg-[#FAFAFA] active:scale-[0.97] transition-all cursor-pointer select-none min-h-[76px]"
+                  className={`relative flex flex-col justify-between rounded-2xl p-3.5 active:scale-[0.97] transition-all cursor-pointer select-none min-h-[76px] ${cardSurface} ${cardHover}`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     {item.renderIcon()}
                     <div className="min-w-0 flex-1">
-                      <span className="block text-[13.5px] font-bold text-[#050505] leading-tight truncate">
+                      <span className={`block text-[13.5px] font-bold leading-tight truncate ${headingText}`}>
                         {item.label}
                       </span>
                       {item.id === 'messages' && unreadChatCount > 0 && (
                         <span className="mt-0.5 inline-block rounded-full bg-red-500 px-1.5 py-0.5 text-[9.5px] font-bold text-white leading-none">
                           {unreadChatCount} unread
+                        </span>
+                      )}
+                      {item.id === 'downloads' && activeDownloadsCount > 0 && (
+                        <span className="mt-0.5 inline-block rounded-full bg-[#E6A93C] px-1.5 py-0.5 text-[9.5px] font-bold text-[#050507] leading-none">
+                          {activeDownloadsCount} active
                         </span>
                       )}
                       {item.id === 'friends' && pendingFriendRequestsCount > 0 && (
@@ -949,7 +1096,7 @@ export function MenuView({
                   </div>
 
                   {sortMode === 'reorder' && (
-                    <div className="mt-2 flex items-center justify-end gap-1 border-t border-black/5 pt-1.5">
+                    <div className={`mt-2 flex items-center justify-end gap-1 border-t pt-1.5 ${dividerBorder}`}>
                       <button
                         type="button"
                         disabled={idx === 0}
@@ -958,7 +1105,7 @@ export function MenuView({
                           moveShortcut(idx, -1);
                         }}
                         aria-label={`Move ${item.label} earlier`}
-                        className="h-7 w-7 inline-flex items-center justify-center rounded-lg bg-[#F0F2F5] text-[#050505] disabled:opacity-30 cursor-pointer"
+                        className={`h-7 w-7 inline-flex items-center justify-center rounded-lg disabled:opacity-30 cursor-pointer ${iconButtonBg}`}
                       >
                         <ArrowUp className="h-3.5 w-3.5" />
                       </button>
@@ -970,7 +1117,7 @@ export function MenuView({
                           moveShortcut(idx, 1);
                         }}
                         aria-label={`Move ${item.label} later`}
-                        className="h-7 w-7 inline-flex items-center justify-center rounded-lg bg-[#F0F2F5] text-[#050505] disabled:opacity-30 cursor-pointer"
+                        className={`h-7 w-7 inline-flex items-center justify-center rounded-lg disabled:opacity-30 cursor-pointer ${iconButtonBg}`}
                       >
                         <ArrowDown className="h-3.5 w-3.5" />
                       </button>
@@ -985,23 +1132,23 @@ export function MenuView({
         {/* Collapsible Sections */}
         <div className="space-y-2.5 pt-1">
           {/* Settings & privacy */}
-          <div className="rounded-2xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.08)] overflow-hidden">
+          <div className={`rounded-2xl overflow-hidden ${cardSurface}`}>
             <button
               type="button"
               onClick={() => setSettingsExpanded((v) => !v)}
               aria-expanded={settingsExpanded}
-              className="w-full flex items-center justify-between gap-3 px-3.5 py-3.5 hover:bg-[#FAFAFA] active:scale-[0.98] transition-all cursor-pointer text-left"
+              className={`w-full flex items-center justify-between gap-3 px-3.5 py-3.5 active:scale-[0.98] transition-all cursor-pointer text-left ${cardHover}`}
             >
               <span className="inline-flex items-center gap-3">
-                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#E4E6EB] text-[#050505]">
+                <span className={`flex h-8 w-8 items-center justify-center rounded-full ${iconButtonBg}`}>
                   <Settings className="h-4.5 w-4.5" />
                 </span>
-                <span className="text-[15px] font-bold text-[#050505]">
+                <span className={`text-[15px] font-bold ${headingText}`}>
                   Settings &amp; privacy
                 </span>
               </span>
               <ChevronDown
-                className={`h-5 w-5 text-[#65676B] transition-transform duration-200 ${
+                className={`h-5 w-5 ${secondaryText} transition-transform duration-200 ${
                   settingsExpanded ? 'rotate-180' : ''
                 }`}
               />
@@ -1013,7 +1160,7 @@ export function MenuView({
               }`}
             >
               <div className="overflow-hidden">
-                <div className="border-t border-black/5 px-3 pb-3 pt-2.5 space-y-2">
+                <div className={`border-t px-3 pb-3 pt-2.5 space-y-2 ${dividerBorder}`}>
                   <button
                     type="button"
                     onClick={() => {
@@ -1023,48 +1170,48 @@ export function MenuView({
                       }
                       onOpenProfile();
                     }}
-                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className={`w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold active:scale-[0.98] transition-all cursor-pointer ${headingText} ${cardHover}`}
                   >
-                    <UserCog className="h-4 w-4 text-[#65676B]" />
+                    <UserCog className={`h-4 w-4 ${secondaryText}`} />
                     <span>Account settings</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={onOpenAppSettings}
-                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className={`w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold active:scale-[0.98] transition-all cursor-pointer ${headingText} ${cardHover}`}
                   >
-                    <Lock className="h-4 w-4 text-[#65676B]" />
+                    <Lock className={`h-4 w-4 ${secondaryText}`} />
                     <span>Privacy</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={onOpenAppSettings}
-                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className={`w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold active:scale-[0.98] transition-all cursor-pointer ${headingText} ${cardHover}`}
                   >
-                    <Settings className="h-4 w-4 text-[#65676B]" />
+                    <Settings className={`h-4 w-4 ${secondaryText}`} />
                     <span>{t('settingsTitle')}</span>
                   </button>
 
                   {/* Language Selector */}
-                  <div className="rounded-xl bg-[#F7F8FA] overflow-hidden">
+                  <div className={`rounded-xl overflow-hidden ${subSurface}`}>
                     <button
                       type="button"
                       onClick={() => setLanguageExpanded((prev) => !prev)}
                       aria-expanded={languageExpanded}
-                      className="w-full min-h-[48px] flex items-center justify-between gap-3 px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] transition-all cursor-pointer"
+                      className={`w-full min-h-[48px] flex items-center justify-between gap-3 px-3 py-2 text-left text-xs font-semibold transition-all cursor-pointer ${headingText} ${cardHover}`}
                     >
                       <span className="inline-flex items-center gap-3">
-                        <Globe className="h-4 w-4 text-[#65676B]" />
+                        <Globe className={`h-4 w-4 ${secondaryText}`} />
                         <span>{t('languageLabel')}</span>
                       </span>
-                      <span className="inline-flex items-center gap-2 font-mono text-xs font-bold text-[#1877F2]">
+                      <span className={`inline-flex items-center gap-2 font-mono text-xs font-bold ${isDark ? 'text-[#F5C563]' : 'text-[#1877F2]'}`}>
                         <span>
                           {(LANGUAGES.find((l) => l.code === language) || LANGUAGES[0]).shortLabel}
                         </span>
                         <ChevronDown
-                          className={`h-4 w-4 text-[#65676B] transition-transform ${
+                          className={`h-4 w-4 ${secondaryText} transition-transform ${
                             languageExpanded ? 'rotate-180' : ''
                           }`}
                         />
@@ -1072,7 +1219,7 @@ export function MenuView({
                     </button>
 
                     {languageExpanded && (
-                      <div className="border-t border-black/5 p-2 flex flex-wrap gap-2">
+                      <div className={`border-t p-2 flex flex-wrap gap-2 ${dividerBorder}`}>
                         {LANGUAGES.map((lang) => {
                           const selected = lang.code === language;
                           return (
@@ -1089,8 +1236,10 @@ export function MenuView({
                               }}
                               className={`min-h-[48px] inline-flex items-center gap-2 rounded-xl px-3.5 text-xs font-semibold transition-colors cursor-pointer ${
                                 selected
-                                  ? 'bg-[#1877F2] text-white'
-                                  : 'bg-white text-[#050505] border border-black/10 hover:bg-[#F0F2F5]'
+                                  ? isDark
+                                    ? 'bg-[#E6A93C] text-[#050507]'
+                                    : 'bg-[#1877F2] text-white'
+                                  : `${cardSurface} ${headingText} ${cardHover}`
                               }`}
                             >
                               <span>{lang.nativeName}</span>
@@ -1108,9 +1257,9 @@ export function MenuView({
                   <button
                     type="button"
                     onClick={() => setInviteOpen(true)}
-                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className={`w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold active:scale-[0.98] transition-all cursor-pointer ${headingText} ${cardHover}`}
                   >
-                    <Share2 className="h-4 w-4 text-[#65676B]" />
+                    <Share2 className={`h-4 w-4 ${secondaryText}`} />
                     <span>Share Temple Cinema</span>
                   </button>
 
@@ -1123,10 +1272,10 @@ export function MenuView({
                       }
                       onOpenNotifications();
                     }}
-                    className="w-full min-h-[48px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className={`w-full min-h-[48px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold active:scale-[0.98] transition-all cursor-pointer ${headingText} ${cardHover}`}
                   >
                     <span className="inline-flex items-center gap-3">
-                      <Bell className="h-4 w-4 text-[#65676B]" />
+                      <Bell className={`h-4 w-4 ${secondaryText}`} />
                       <span>Notifications</span>
                     </span>
                     {unreadNotificationsCount > 0 && (
@@ -1136,9 +1285,9 @@ export function MenuView({
                     )}
                   </button>
 
-                  <div className="w-full min-h-[48px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 bg-[#F7F8FA]">
-                    <span className="inline-flex items-center gap-3 text-xs font-semibold text-[#050505]">
-                      <Eye className="h-4 w-4 text-emerald-600" />
+                  <div className={`w-full min-h-[48px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 ${subSurface}`}>
+                    <span className={`inline-flex items-center gap-3 text-xs font-semibold ${headingText}`}>
+                      <Eye className="h-4 w-4 text-emerald-500" />
                       <span>Show when I&apos;m active</span>
                     </span>
                     <button
@@ -1151,7 +1300,7 @@ export function MenuView({
                     >
                       <span
                         className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                          showActive ? 'bg-[#1877F2]' : 'bg-[#CCD0D5]'
+                          showActive ? (isDark ? 'bg-[#E6A93C]' : 'bg-[#1877F2]') : 'bg-[#52525B]'
                         }`}
                       >
                         <span
@@ -1164,9 +1313,9 @@ export function MenuView({
                   </div>
 
                   {/* Floating Chat & Translate Bubbles Toggle */}
-                  <div className="w-full min-h-[48px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 bg-[#F7F8FA]">
-                    <span className="inline-flex items-center gap-3 text-xs font-semibold text-[#050505]">
-                      <MessageCircle className="h-4 w-4 text-[#1877F2]" />
+                  <div className={`w-full min-h-[48px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 ${subSurface}`}>
+                    <span className={`inline-flex items-center gap-3 text-xs font-semibold ${headingText}`}>
+                      <MessageCircle className={`h-4 w-4 ${isDark ? 'text-[#E6A93C]' : 'text-[#1877F2]'}`} />
                       <span>Floating chat &amp; translate bubbles</span>
                     </span>
                     <button
@@ -1183,7 +1332,7 @@ export function MenuView({
                     >
                       <span
                         className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                          floatingBubblesOn ? 'bg-[#1877F2]' : 'bg-[#CCD0D5]'
+                          floatingBubblesOn ? (isDark ? 'bg-[#E6A93C]' : 'bg-[#1877F2]') : 'bg-[#52525B]'
                         }`}
                       >
                         <span
@@ -1200,21 +1349,21 @@ export function MenuView({
           </div>
 
           {/* Help & support */}
-          <div className="rounded-2xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.08)] overflow-hidden">
+          <div className={`rounded-2xl overflow-hidden ${cardSurface}`}>
             <button
               type="button"
               onClick={() => setHelpExpanded((v) => !v)}
               aria-expanded={helpExpanded}
-              className="w-full flex items-center justify-between gap-3 px-3.5 py-3.5 hover:bg-[#FAFAFA] active:scale-[0.98] transition-all cursor-pointer text-left"
+              className={`w-full flex items-center justify-between gap-3 px-3.5 py-3.5 active:scale-[0.98] transition-all cursor-pointer text-left ${cardHover}`}
             >
               <span className="inline-flex items-center gap-3">
-                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#E4E6EB] text-[#050505]">
+                <span className={`flex h-8 w-8 items-center justify-center rounded-full ${iconButtonBg}`}>
                   <HelpCircle className="h-4.5 w-4.5" />
                 </span>
-                <span className="text-[15px] font-bold text-[#050505]">Help &amp; support</span>
+                <span className={`text-[15px] font-bold ${headingText}`}>Help &amp; support</span>
               </span>
               <ChevronDown
-                className={`h-5 w-5 text-[#65676B] transition-transform duration-200 ${
+                className={`h-5 w-5 ${secondaryText} transition-transform duration-200 ${
                   helpExpanded ? 'rotate-180' : ''
                 }`}
               />
@@ -1226,29 +1375,29 @@ export function MenuView({
               }`}
             >
               <div className="overflow-hidden">
-                <div className="border-t border-black/5 px-3 pb-3 pt-2 space-y-2">
+                <div className={`border-t px-3 pb-3 pt-2 space-y-2 ${dividerBorder}`}>
                   <button
                     type="button"
                     onClick={() => setHelpTopicModal('help')}
-                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className={`w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold active:scale-[0.98] transition-all cursor-pointer ${headingText} ${cardHover}`}
                   >
-                    <HelpCircle className="h-4 w-4 text-[#65676B]" />
+                    <HelpCircle className={`h-4 w-4 ${secondaryText}`} />
                     <span>Help centre</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setHelpTopicModal('report')}
-                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className={`w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold active:scale-[0.98] transition-all cursor-pointer ${headingText} ${cardHover}`}
                   >
-                    <ShieldAlert className="h-4 w-4 text-[#65676B]" />
+                    <ShieldAlert className={`h-4 w-4 ${secondaryText}`} />
                     <span>Report a problem</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setHelpTopicModal('contact')}
-                    className="w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer"
+                    className={`w-full min-h-[48px] flex items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold active:scale-[0.98] transition-all cursor-pointer ${headingText} ${cardHover}`}
                   >
-                    <Mail className="h-4 w-4 text-[#65676B]" />
+                    <Mail className={`h-4 w-4 ${secondaryText}`} />
                     <span>Contact us</span>
                   </button>
                 </div>
@@ -1262,9 +1411,9 @@ export function MenuView({
           <button
             type="button"
             onClick={() => onOpenAuth('signup')}
-            className="w-full min-h-[48px] flex items-center justify-center gap-2 rounded-2xl bg-white px-4 py-3 text-sm font-bold text-[#050505] shadow-[0_1px_3px_rgba(0,0,0,0.08)] hover:bg-[#FAFAFA] active:scale-[0.98] transition-all cursor-pointer"
+            className={`w-full min-h-[48px] flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-bold active:scale-[0.98] transition-all cursor-pointer ${cardSurface} ${cardHover} ${headingText}`}
           >
-            <UserPlus className="h-4.5 w-4.5 text-[#1877F2]" />
+            <UserPlus className={`h-4.5 w-4.5 ${isDark ? 'text-[#E6A93C]' : 'text-[#1877F2]'}`} />
             <span>Add Account</span>
           </button>
 
@@ -1272,7 +1421,7 @@ export function MenuView({
             <button
               type="button"
               onClick={() => void handleLogOutPress()}
-              className="w-full min-h-[48px] flex items-center justify-center gap-2 rounded-2xl bg-[#E4E6EB] px-4 py-3 text-sm font-bold text-[#050505] hover:bg-[#D8DADF] active:scale-[0.98] transition-all cursor-pointer"
+              className={`w-full min-h-[48px] flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-bold active:scale-[0.98] transition-all cursor-pointer ${iconButtonBg}`}
             >
               <DoorOpen className="h-4.5 w-4.5 text-[#E41E3F]" />
               <span>Log Out</span>
@@ -1281,7 +1430,11 @@ export function MenuView({
             <button
               type="button"
               onClick={() => onOpenAuth('login')}
-              className="w-full min-h-[48px] flex items-center justify-center gap-2 rounded-2xl bg-[#1877F2] px-4 py-3 text-sm font-bold text-white shadow-sm hover:bg-[#166FE5] active:scale-[0.98] transition-all cursor-pointer"
+              className={`w-full min-h-[48px] flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-bold shadow-sm active:scale-[0.98] transition-all cursor-pointer ${
+                isDark
+                  ? 'bg-[#E6A93C] text-[#050507] hover:bg-[#F5C563]'
+                  : 'bg-[#1877F2] text-white hover:bg-[#166FE5]'
+              }`}
             >
               <UserCheck className="h-4.5 w-4.5" />
               <span>Log In</span>

@@ -653,3 +653,177 @@ export async function handleNotifyCallRequest(params: {
     },
   };
 }
+
+const VALID_MSG_ID_RE = /^[a-zA-Z0-9_.:-]{1,160}$/;
+
+export async function handleNotifyMessageRequest(params: {
+  authHeader?: string;
+  body: Record<string, unknown>;
+  fallbackSubs?: WebPushFallbackSubscription[];
+}): Promise<ApiHandlerResult> {
+  const verified = await verifyFirebaseBearerUser(params.authHeader);
+  if (!verified) {
+    return {
+      status: 401,
+      body: { error: 'Authentication required to send message push alerts.', code: 'auth/unauthorized' },
+    };
+  }
+
+  const rawTargets = Array.isArray(params.body?.recipientUids) ? params.body.recipientUids : [];
+  const recipientUids = Array.from(
+    new Set(
+      rawTargets
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter((u) => u.length > 0 && u.length <= 128 && u !== verified.uid)
+    )
+  ).slice(0, 12);
+
+  if (recipientUids.length === 0) {
+    return {
+      status: 400,
+      body: { error: 'No target message recipients specified.', code: 'message/no-recipients' },
+    };
+  }
+
+  const rawConvId = typeof params.body?.conversationId === 'string' ? params.body.conversationId.trim() : '';
+  const conversationId = VALID_MSG_ID_RE.test(rawConvId) ? rawConvId : '';
+  const isGroup = Boolean(params.body?.isGroup);
+  const groupName = String(params.body?.groupName || '').trim().slice(0, 80);
+  const senderName = String(params.body?.senderName || verified.name || 'Someone')
+    .trim()
+    .slice(0, 50);
+  const senderAvatar = String(params.body?.senderAvatar || '').trim().slice(0, 1000);
+  const previewText = String(params.body?.previewText || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+
+  const title =
+    isGroup && groupName
+      ? `${senderName} · ${groupName}`
+      : `New message from ${senderName}`;
+  const bodyText = previewText
+    ? `You received a message on Temple Cinema: "${previewText}"`
+    : `${senderName} sent you a message on Temple Cinema.`;
+  const tag = conversationId
+    ? `temple-msg-${conversationId}`
+    : `temple-msg-${verified.uid}`;
+  const targetUrl =
+    isGroup && conversationId
+      ? `/?openGroup=${encodeURIComponent(conversationId)}`
+      : `/?openChat=${encodeURIComponent(verified.uid)}`;
+
+  const { fcmTokens, webPushSubs } = await fetchRecipientTokens(
+    recipientUids,
+    params.fallbackSubs || []
+  );
+
+  let fcmSent = 0;
+  let webPushSent = 0;
+
+  if (fcmTokens.length > 0) {
+    try {
+      const messaging = getAdminMessaging();
+      const batchResp = await messaging.sendEachForMulticast({
+        tokens: fcmTokens.map((t) => t.token),
+        data: {
+          type: 'new_message',
+          kind: 'new_message',
+          senderUid: verified.uid,
+          senderName,
+          senderAvatar,
+          conversationId,
+          isGroup: String(isGroup),
+          groupName,
+          title,
+          body: bodyText,
+          tag,
+          url: targetUrl,
+        },
+        android: {
+          priority: 'high',
+          ttl: 3600_000,
+        },
+        webpush: {
+          headers: {
+            Urgency: 'high',
+            TTL: '3600',
+          },
+        },
+      });
+      fcmSent = batchResp.successCount;
+
+      const db = getAdminDb();
+      const staleDeletes: Array<Promise<unknown>> = [];
+      batchResp.responses.forEach((resp, idx) => {
+        if (!resp.success && resp.error) {
+          const code = getErrorCode(resp.error);
+          if (
+            code === 'messaging/registration-token-not-registered' ||
+            code === 'messaging/invalid-registration-token'
+          ) {
+            const docId = fcmTokens[idx]?.docId;
+            if (docId) {
+              staleDeletes.push(
+                db.collection('pushTokens').doc(docId).delete().catch(() => {})
+              );
+            }
+          }
+        }
+      });
+      if (staleDeletes.length > 0) {
+        await Promise.all(staleDeletes);
+      }
+    } catch (err) {
+      console.warn('[MessagesPush] FCM send failed:', getErrorCode(err));
+    }
+  }
+
+  if (webPushSubs.length > 0 && ensureVapidConfigured()) {
+    const payload = JSON.stringify({
+      type: 'new_message',
+      kind: 'new_message',
+      senderUid: verified.uid,
+      senderName,
+      senderAvatar,
+      conversationId,
+      isGroup,
+      groupName,
+      title,
+      body: bodyText,
+      tag,
+      url: targetUrl,
+    });
+
+    await Promise.all(
+      webPushSubs.map(async (item) => {
+        try {
+          await webPush.sendNotification(item.subscription, payload, {
+            TTL: 3600,
+            urgency: 'high',
+          });
+          webPushSent += 1;
+        } catch (err) {
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          if ((statusCode === 404 || statusCode === 410) && item.docId) {
+            await getAdminDb()
+              .collection('pushTokens')
+              .doc(item.docId)
+              .delete()
+              .catch(() => {});
+          }
+        }
+      })
+    );
+  }
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      fcmSent,
+      webPushSent,
+    },
+  };
+}
+

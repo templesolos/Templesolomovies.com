@@ -31,6 +31,109 @@ export interface LudoStats {
   sixesRolled: number;
 }
 
+export type LudoDifficulty = 'easy' | 'normal' | 'hard';
+
+export type LudoBoardTheme = 'obsidian' | 'emerald' | 'walnut';
+
+export type LudoConnectionMode = 'bot' | 'local' | 'code' | 'search' | 'bluetooth';
+
+export interface LudoSettings {
+  boardTheme: LudoBoardTheme;
+  difficulty: LudoDifficulty;
+  speedMode: LudoSpeedMode;
+  soundEnabled: boolean;
+  vibrationEnabled: boolean;
+  threeSixesPenalty: boolean;
+  safeStarsEnabled: boolean;
+  quickStartOneOut: boolean;
+  exactHomeRoll: boolean;
+  captureBonusTurn: boolean;
+  autoMoveSingleOption: boolean;
+}
+
+export const LUDO_SETTINGS_STORAGE_KEY = 'tsm_ludo_settings_v1';
+export const LUDO_STATS_STORAGE_KEY = 'tsm_ludo_stats_v1';
+
+export const DEFAULT_LUDO_SETTINGS: LudoSettings = {
+  boardTheme: 'obsidian',
+  difficulty: 'normal',
+  speedMode: 'normal',
+  soundEnabled: true,
+  vibrationEnabled: true,
+  threeSixesPenalty: true,
+  safeStarsEnabled: true,
+  quickStartOneOut: false,
+  exactHomeRoll: true,
+  captureBonusTurn: true,
+  autoMoveSingleOption: true,
+};
+
+export const DEFAULT_LUDO_STATS: LudoStats = {
+  matchesPlayed: 0,
+  humanWins: 0,
+  captures: 0,
+  sixesRolled: 0,
+};
+
+export function loadLudoSettings(): LudoSettings {
+  if (typeof window === 'undefined') return { ...DEFAULT_LUDO_SETTINGS };
+  try {
+    const raw = window.localStorage.getItem(LUDO_SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_LUDO_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<LudoSettings>;
+    return {
+      ...DEFAULT_LUDO_SETTINGS,
+      ...parsed,
+      boardTheme:
+        parsed.boardTheme === 'emerald' || parsed.boardTheme === 'walnut'
+          ? parsed.boardTheme
+          : 'obsidian',
+      difficulty:
+        parsed.difficulty === 'easy' || parsed.difficulty === 'hard'
+          ? parsed.difficulty
+          : 'normal',
+      speedMode: parsed.speedMode === 'turbo' ? 'turbo' : 'normal',
+    };
+  } catch {
+    return { ...DEFAULT_LUDO_SETTINGS };
+  }
+}
+
+export function saveLudoSettings(settings: LudoSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LUDO_SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function loadLudoStats(): LudoStats {
+  if (typeof window === 'undefined') return { ...DEFAULT_LUDO_STATS };
+  try {
+    const raw = window.localStorage.getItem(LUDO_STATS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_LUDO_STATS };
+    const parsed = JSON.parse(raw) as Partial<LudoStats>;
+    return {
+      matchesPlayed: Number.isFinite(parsed.matchesPlayed) ? Math.max(0, Number(parsed.matchesPlayed)) : 0,
+      humanWins: Number.isFinite(parsed.humanWins) ? Math.max(0, Number(parsed.humanWins)) : 0,
+      captures: Number.isFinite(parsed.captures) ? Math.max(0, Number(parsed.captures)) : 0,
+      sixesRolled: Number.isFinite(parsed.sixesRolled) ? Math.max(0, Number(parsed.sixesRolled)) : 0,
+    };
+  } catch {
+    return { ...DEFAULT_LUDO_STATS };
+  }
+}
+
+export function saveLudoStats(stats: LudoStats): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LUDO_STATS_STORAGE_KEY, JSON.stringify(stats));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
 export interface Coord {
   r: number;
   c: number;

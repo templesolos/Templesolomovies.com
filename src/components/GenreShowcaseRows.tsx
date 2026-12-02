@@ -2,7 +2,13 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Bookmark, Film, Play, Star } from 'lucide-react';
 import { isUploadedTempleMusic } from '../constants/musicGenres';
 import { useLanguage } from '../contexts/LanguageContext';
-import { getOptimizedPosterUrl } from '../services/cloudinary';
+import {
+  getOptimizedPosterSrcSet,
+  getOptimizedPosterUrl,
+  getOptimizedVideoUrl,
+} from '../services/cloudinary';
+import { useLowDataMode } from '../utils/lowDataMode';
+import { getYouTubeEmbedUrl } from '../utils/youtube';
 import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { Movie, MovieGenre } from '../types/cinema';
@@ -35,8 +41,31 @@ const SHOWCASE_GENRES: MovieGenre[] = [
 const INITIAL_VISIBLE_GENRES = 3;
 const GENRES_BATCH_STEP = 3;
 
-function ShowcasePosterImage({ posterUrl, title }: { posterUrl: string; title: string }) {
+function resolvePreviewVideoUrl(movie: Movie): string | null {
+  if (movie.mimeType?.startsWith('audio/')) return null;
+  const candidate =
+    movie.trailerUrl && !getYouTubeEmbedUrl(movie.trailerUrl)
+      ? movie.trailerUrl
+      : movie.videoUrl;
+  if (!candidate || /\.(mp3|m4a|wav|ogg|aac|flac)(\?.*)?$/i.test(candidate)) {
+    return null;
+  }
+  return getOptimizedVideoUrl(candidate, '360p', true);
+}
+
+function ShowcasePosterImage({
+  posterUrl,
+  title,
+  previewUrl,
+  isHoverPreviewActive,
+}: {
+  posterUrl: string;
+  title: string;
+  previewUrl: string | null;
+  isHoverPreviewActive: boolean;
+}) {
   const [fallbackLevel, setFallbackLevel] = useState<0 | 1 | 2>(0);
+  const [videoReady, setVideoReady] = useState(false);
   const resolvedSrc =
     fallbackLevel === 0
       ? posterUrl || resolveStaticPosterAsset('', title)
@@ -44,27 +73,46 @@ function ShowcasePosterImage({ posterUrl, title }: { posterUrl: string; title: s
         ? getFallbackPosterByKey(title)
         : '';
 
-  if (!resolvedSrc || fallbackLevel === 2) {
-    return (
-      <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-[#18181B] to-[#09090B] p-4 text-center">
-        <Film className="h-9 w-9 text-[#E5A93B]/60 mb-2" aria-hidden="true" />
-        <span className="font-display text-xs font-semibold text-[#D4D4D8] line-clamp-2">
-          {title}
-        </span>
-      </div>
-    );
-  }
+  const srcSet = resolvedSrc ? getOptimizedPosterSrcSet(resolvedSrc) : '';
 
   return (
-    <img
-      src={getOptimizedPosterUrl(resolvedSrc, 360)}
-      alt={`${title} poster`}
-      loading="lazy"
-      decoding="async"
-      referrerPolicy="no-referrer"
-      onError={() => setFallbackLevel((prev) => (prev === 0 ? 1 : 2))}
-      className="h-full w-full object-cover md:transition-transform md:duration-300 md:group-hover:scale-[1.04]"
-    />
+    <>
+      {!resolvedSrc || fallbackLevel === 2 ? (
+        <div className="flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-[#18181B] to-[#09090B] p-4 text-center">
+          <Film className="h-9 w-9 text-[#E5A93B]/60 mb-2" aria-hidden="true" />
+          <span className="font-display text-xs font-semibold text-[#D4D4D8] line-clamp-2">
+            {title}
+          </span>
+        </div>
+      ) : (
+        <img
+          src={getOptimizedPosterUrl(resolvedSrc, 360)}
+          srcSet={srcSet || undefined}
+          sizes="(max-width: 768px) 47vw, 24vw"
+          alt={`${title} poster`}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFallbackLevel((prev) => (prev === 0 ? 1 : 2))}
+          className="h-full w-full object-cover md:transition-transform md:duration-300 md:group-hover:scale-[1.04]"
+        />
+      )}
+
+      {isHoverPreviewActive && previewUrl && (
+        <video
+          src={previewUrl}
+          autoPlay
+          muted
+          loop
+          playsInline
+          preload="none"
+          onCanPlay={() => setVideoReady(true)}
+          className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${
+            videoReady ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
+    </>
   );
 }
 
@@ -77,8 +125,36 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
   onSeeAllGenre,
 }: GenreShowcaseRowsProps) {
   const { t } = useLanguage();
+  const { isLowDataActive } = useLowDataMode();
   const [visibleGenreCount, setVisibleGenreCount] = useState(INITIAL_VISIBLE_GENRES);
+  const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    };
+  }, []);
+
+  const handleCardMouseEnter = (cardKey: string) => {
+    if (isLowDataActive) return;
+    if (typeof window !== 'undefined' && window.matchMedia && !window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+      return;
+    }
+    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = window.setTimeout(() => {
+      setHoveredCardId(cardKey);
+    }, 620);
+  };
+
+  const handleCardMouseLeave = (cardKey: string) => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoveredCardId((prev) => (prev === cardKey ? null : prev));
+  };
 
   const groupedByGenre = useMemo(() => {
     const map = new Map<MovieGenre, Movie[]>();
@@ -139,14 +215,14 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
   }, [hasMoreGenres, activeGenres.length]);
 
   return (
-    <section aria-label="Curated Genre Rows" className="perf-section perf-row border-b border-[#27272A]/80 bg-[#09090B]">
-      <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 space-y-8">
+    <section aria-label="Curated Genre Rows" className="perf-section perf-row border-b border-white/[0.06] bg-[#050507]">
+      <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 lg:px-8 space-y-10">
         {visibleGenres.map((genre) => {
           const items = groupedByGenre.get(genre) || [];
 
           return (
             <div key={genre}>
-              <div className="flex items-center justify-between gap-4 mb-3.5">
+              <div className="flex items-center justify-between gap-4 mb-4">
                 <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#F5C563]">
                   {genre}
                 </h2>
@@ -161,18 +237,22 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5 sm:gap-5">
+              <div className="flex overflow-x-auto snap-x snap-mandatory gap-3.5 pb-2 -mx-4 px-4 md:mx-0 md:px-0 md:pb-0 md:grid md:grid-cols-4 md:gap-5 no-scrollbar">
                 {items.map((movie) => {
                   const isSaved = savedMovieIds.has(movie.id);
                   const ratingSummary = ratingsByMovie[movie.id];
                   const ratingLabel = ratingSummary?.count
                     ? ratingSummary.average.toFixed(1)
                     : (movie.imdbRating ?? 8.2).toFixed(1);
+                  const cardKey = `${genre}:${movie.id}`;
+                  const previewUrl = !isLowDataActive ? resolvePreviewVideoUrl(movie) : null;
 
                   return (
                     <article
                       key={movie.id}
                       onClick={() => onSelectMovie(movie)}
+                      onMouseEnter={() => handleCardMouseEnter(cardKey)}
+                      onMouseLeave={() => handleCardMouseLeave(cardKey)}
                       role="button"
                       tabIndex={0}
                       onKeyDown={(e) => {
@@ -182,14 +262,19 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
                         }
                       }}
                       aria-label={`Watch ${movie.title}`}
-                      className="group relative aspect-[3/4] overflow-hidden rounded-xl border border-[#27272A] bg-[#111114] cursor-pointer md:transition-transform md:duration-200 md:hover:-translate-y-0.5 hover:border-[#E5A93B]/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A93B]"
+                      className="studio-card perf-card group relative w-[47vw] min-w-[162px] max-w-[220px] shrink-0 snap-start md:w-auto md:max-w-none aspect-[3/4] overflow-hidden rounded-2xl cursor-pointer md:hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A93B]"
                     >
-                      <ShowcasePosterImage posterUrl={movie.posterUrl} title={movie.title} />
+                      <ShowcasePosterImage
+                        posterUrl={movie.posterUrl}
+                        title={movie.title}
+                        previewUrl={previewUrl}
+                        isHoverPreviewActive={hoveredCardId === cardKey}
+                      />
 
                       {/* Cinematic contrast scrim */}
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#09090B] via-[#09090B]/35 to-black/25" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/35 to-black/25" />
 
-                      {/* Top row: Save button + age/quality indicator */}
+                      {/* Top row: Save button + unboxed age indicator */}
                       <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2">
                         <button
                           type="button"
@@ -202,10 +287,10 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
                               ? `Remove ${movie.title} from My List`
                               : `Add ${movie.title} to My List`
                           }
-                          className={`rounded-lg p-1.5 border transition-colors cursor-pointer ${
+                          className={`rounded-xl p-2 border transition-colors cursor-pointer ${
                             isSaved
-                              ? 'bg-[#E5A93B] border-[#E5A93B] text-[#09090B]'
-                              : 'bg-[#09090B]/80 border-[#27272A] text-[#FAFAFA] opacity-90 sm:opacity-0 sm:group-hover:opacity-100 hover:border-[#E5A93B]'
+                              ? 'bg-[#E5A93B] border-[#E5A93B] text-[#050507]'
+                              : 'bg-[#050507]/85 border-white/[0.14] text-[#FAFAFA] opacity-90 sm:opacity-0 sm:group-hover:opacity-100 hover:border-[#E5A93B]'
                           }`}
                         >
                           <Bookmark
@@ -214,21 +299,21 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
                           />
                         </button>
 
-                        <span className="rounded-md bg-[#09090B]/80 px-2 py-0.5 text-[10px] font-mono tabular-nums text-[#E4E4E7] border border-[#27272A]/70">
-                          • {movie.ageRating || '16+'}
+                        <span className="font-mono text-[10px] font-semibold tabular-nums text-white/80 drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]">
+                          {movie.ageRating || '16+'}
                         </span>
                       </div>
 
                       {/* Center subtle hover play cue (desktop hover only) */}
-                      <div className="hidden sm:flex pointer-events-none absolute inset-0 items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                        <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[#E5A93B]/95 text-[#09090B] shadow-lg">
+                      <div className="hidden sm:flex pointer-events-none absolute inset-0 items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                        <span className="flex h-12 w-12 items-center justify-center rounded-full border border-white/25 bg-[#050507]/85 text-[#F5C563] shadow-lg">
                           <Play className="h-5 w-5 fill-current ml-0.5" aria-hidden="true" />
                         </span>
                       </div>
 
                       {/* Bottom poster title + rating bar */}
-                      <div className="absolute bottom-0 inset-x-0 p-3 sm:p-3.5">
-                        <h3 className="font-display text-sm sm:text-base font-bold uppercase tracking-tight text-[#FAFAFA] line-clamp-2 leading-tight">
+                      <div className="absolute bottom-0 inset-x-0 p-3.5 sm:p-4">
+                        <h3 className="font-display text-sm sm:text-base font-bold tracking-tight text-[#FAFAFA] line-clamp-2 leading-tight group-hover:text-[#F5C563] transition-colors">
                           {movie.title}
                         </h3>
                         <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#D4D4D8]">
@@ -252,7 +337,7 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
             <button
               type="button"
               onClick={() => setVisibleGenreCount(activeGenres.length)}
-              className="min-h-[44px] rounded-xl border border-[#27272A] bg-[#111114] px-5 py-2 text-xs font-semibold text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#E5A93B] transition-colors cursor-pointer"
+              className="min-h-[44px] rounded-xl border border-white/[0.1] bg-[#101016] px-5 py-2 text-xs font-semibold text-[#D4D4D8] hover:border-[#E5A93B] hover:text-[#F5C563] transition-colors cursor-pointer"
             >
               Show more genres ({activeGenres.length - visibleGenreCount} more)
             </button>
