@@ -118,7 +118,9 @@ export const Header = memo(function Header({
                 <span
                   aria-hidden="true"
                   className={`absolute inset-x-0 -bottom-0.5 h-[2px] rounded-full transition-opacity duration-200 ${
-                    active ? 'bg-[#E6A93C] opacity-100' : 'opacity-0'
+                    active
+                      ? 'bg-gradient-to-r from-[#E6A93C] via-[#F5C563] to-[#E6A93C] opacity-100 shadow-[0_0_8px_rgba(230,169,60,0.6)]'
+                      : 'opacity-0'
                   }`}
                 />
               </button>

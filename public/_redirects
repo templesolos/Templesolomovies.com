@@ -1,4 +1,6 @@
 /api/gemini /.netlify/functions/gemini 200!
 /api/decline-call /.netlify/functions/decline-call 200!
 /api/notify-call /.netlify/functions/notify-call-background 200!
+/assets/* /assets/:splat 404
+/icons/* /icons/:splat 404
 /* /index.html 200

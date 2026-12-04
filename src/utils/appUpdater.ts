@@ -1,9 +1,9 @@
 import { safeReadJson } from './safeJson';
 
 export const CURRENT_APP_BUILD_ID =
-  typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'v17-local';
+  typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'v18-local';
 export const CURRENT_CACHE_VERSION =
-  typeof __APP_CACHE_VERSION__ !== 'undefined' ? __APP_CACHE_VERSION__ : 'v17';
+  typeof __APP_CACHE_VERSION__ !== 'undefined' ? __APP_CACHE_VERSION__ : 'v18';
 
 const OFFLINE_DOWNLOADS_CACHE = 'temple-offline-downloads-v1';
 

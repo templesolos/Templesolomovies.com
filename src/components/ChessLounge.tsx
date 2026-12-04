@@ -21,6 +21,7 @@ import { GameCreatorIntroGate } from './GameCreatorIntroGate';
 import { GameSettingsModal } from './GameSettingsModal';
 import chessKeyArt from '../assets/images/arcade_chess_master_1796251493939.jpg';
 import { playChessSound } from '../utils/chessAudio';
+import { getClientConfiguredIceServers, mergeIceServers } from '../utils/iceServers';
 import type {
   ChessRoomMovePayload,
   ChessRoomState,
@@ -588,25 +589,22 @@ export function ChessLounge({
   const { getIdToken } = useAuth();
 
   const getChessIceServers = useCallback(async (): Promise<RTCIceServer[]> => {
-    const fallback: RTCIceServer[] = [
-      { urls: 'stun:stun.relay.metered.ca:80' },
-      { urls: 'stun:stun.l.google.com:19302' },
-    ];
+    const clientServers = getClientConfiguredIceServers();
     try {
       const token = await getIdToken();
-      if (!token) return fallback;
+      if (!token) return clientServers;
       const res = await fetch(resolveApiUrl('/api/ice-servers'), {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!res.ok) return fallback;
+      if (!res.ok) return clientServers;
       const data = (await res.json()) as { iceServers?: RTCIceServer[] };
       if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
-        return data.iceServers;
+        return mergeIceServers(clientServers, data.iceServers);
       }
     } catch {
-      // Fallback to public STUN if offline/guest
+      // Fallback to client-configured STUN + VITE_TURN_* if offline/guest
     }
-    return fallback;
+    return clientServers;
   }, [getIdToken]);
 
   const handleHostWifiMatch = async () => {

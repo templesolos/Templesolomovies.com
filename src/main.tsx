@@ -8,6 +8,7 @@ import { LanguageProvider } from './contexts/LanguageContext.tsx';
 import { MusicPlayerProvider } from './contexts/MusicPlayerContext.tsx';
 import { PWAInstallProvider } from './contexts/PWAInstallContext.tsx';
 import {
+  CURRENT_CACHE_VERSION,
   checkForAppUpdate,
   clearAppShellCaches,
   isMusicPlaybackActive,
@@ -26,6 +27,11 @@ console.error = (...args: unknown[]) => {
   }
 };
 
+const bootWindow = window as unknown as {
+  __TEMPLE_APP_MOUNTED__?: boolean;
+  __TEMPLE_BOOT_TIMER__?: number;
+};
+
 if (typeof window !== 'undefined') {
   if (import.meta.env.DEV) {
     // Clean up any stale dev Service Worker / caches so Vite dev modules never hang or go stale
@@ -42,7 +48,7 @@ if (typeof window !== 'undefined') {
     window.addEventListener('vite:preloadError', (event) => {
       event.preventDefault();
       try {
-        const reloadKey = 'tsm_preload_reload_v17';
+        const reloadKey = `tsm_preload_reload_${CURRENT_CACHE_VERSION}`;
         if (!window.sessionStorage.getItem(reloadKey)) {
           window.sessionStorage.setItem(reloadKey, '1');
           void clearAppShellCaches(false).finally(() => {
@@ -58,7 +64,7 @@ if (typeof window !== 'undefined') {
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (!initialController || isMusicPlaybackActive()) return;
         try {
-          const reloadKey = 'tsm_sw_reload_v17';
+          const reloadKey = `tsm_sw_reload_${CURRENT_CACHE_VERSION}`;
           if (!window.sessionStorage.getItem(reloadKey)) {
             window.sessionStorage.setItem(reloadKey, '1');
             window.location.reload();
@@ -80,11 +86,11 @@ if (typeof window !== 'undefined') {
       });
     }
 
-    // Automatically upgrade any old installed PWA or cached browser tab across all domains
+    // Automatically upgrade any old installed PWA or cached browser tab without racing cold paint
     const runUpdateCheck = () => {
       void checkForAppUpdate({ forceReloadIfChanged: true });
     };
-    runUpdateCheck();
+    window.setTimeout(runUpdateCheck, 2200);
     window.addEventListener('online', runUpdateCheck);
     window.addEventListener('focus', runUpdateCheck);
     document.addEventListener('visibilitychange', () => {
@@ -111,3 +117,14 @@ createRoot(document.getElementById('root')!).render(
     </LanguageProvider>
   </ErrorBoundary>
 );
+
+bootWindow.__TEMPLE_APP_MOUNTED__ = true;
+if (bootWindow.__TEMPLE_BOOT_TIMER__) {
+  window.clearTimeout(bootWindow.__TEMPLE_BOOT_TIMER__);
+}
+try {
+  window.sessionStorage.removeItem('tsm_chrome_boot_recover_ts');
+} catch {
+  // Ignore sessionStorage restrictions
+}
+

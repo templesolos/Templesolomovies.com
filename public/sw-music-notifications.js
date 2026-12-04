@@ -161,7 +161,7 @@ self.addEventListener('push', (event) => {
         renotify: true,
         requireInteraction: true,
         silent: false,
-        vibrate: [800, 400, 800, 400, 800],
+        vibrate: [300, 200, 300, 200, 300],
         actions: [
           { action: 'accept', title: 'Accept' },
           { action: 'decline', title: 'Decline' },
@@ -173,6 +173,34 @@ self.addEventListener('push', (event) => {
           callId: payload.callId,
         },
       })
+    );
+    return;
+  }
+
+  if (payload.type === 'missed_call' || payload.kind === 'missed_call') {
+    event.waitUntil(
+      (async () => {
+        if (payload.callId) {
+          await closeIncomingCallNotifications(payload.callId);
+        }
+        await self.registration.showNotification(payload.title || 'Missed call', {
+          body: payload.body || 'Tap to open chat',
+          icon: payload.callerAvatar || payload.senderAvatar || '/app-icon.jpg',
+          badge: '/app-icon.jpg',
+          tag: payload.tag || (payload.callId ? 'missed-call-' + payload.callId : 'temple-missed-call'),
+          renotify: true,
+          data: {
+            url: payload.url || '/',
+            submissionId: payload.submissionId || '',
+            kind: 'missed_call',
+            type: 'missed_call',
+            callId: payload.callId || '',
+            senderUid: payload.senderUid || '',
+            conversationId: payload.conversationId || '',
+            isGroup: payload.isGroup === 'true',
+          },
+        });
+      })()
     );
     return;
   }
@@ -336,7 +364,11 @@ self.addEventListener('notificationclick', (event) => {
 
   notification.close();
   const submissionId = typeof data.submissionId === 'string' ? data.submissionId : '';
-  const isNewMessage = data.type === 'new_message' || data.kind === 'new_message';
+  const isOpenChatNotif =
+    data.type === 'new_message' ||
+    data.kind === 'new_message' ||
+    data.type === 'missed_call' ||
+    data.kind === 'missed_call';
   const targetUrl =
     typeof data.url === 'string' && data.url
       ? data.url
@@ -354,7 +386,7 @@ self.addEventListener('notificationclick', (event) => {
       for (const client of clientList) {
         if ('focus' in client) {
           await client.focus();
-          if (isNewMessage) {
+          if (isOpenChatNotif) {
             client.postMessage({
               type: 'TEMPLE_OPEN_CHAT',
               senderUid: typeof data.senderUid === 'string' ? data.senderUid : '',

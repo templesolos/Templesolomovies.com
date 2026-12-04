@@ -32,6 +32,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   downloadQuality: '480p',
   downloadWifiOnly: true,
   notificationsEnabled: true,
+  callAlertsEnabled: true,
+  messageAlertsEnabled: true,
   batterySaverEnabled: true,
 };
 
@@ -81,6 +83,14 @@ function loadLocalSettings(): AppSettings {
         typeof parsed.notificationsEnabled === 'boolean'
           ? parsed.notificationsEnabled
           : DEFAULT_APP_SETTINGS.notificationsEnabled,
+      callAlertsEnabled:
+        typeof parsed.callAlertsEnabled === 'boolean'
+          ? parsed.callAlertsEnabled
+          : DEFAULT_APP_SETTINGS.callAlertsEnabled,
+      messageAlertsEnabled:
+        typeof parsed.messageAlertsEnabled === 'boolean'
+          ? parsed.messageAlertsEnabled
+          : DEFAULT_APP_SETTINGS.messageAlertsEnabled,
       batterySaverEnabled:
         typeof parsed.batterySaverEnabled === 'boolean'
           ? parsed.batterySaverEnabled
@@ -152,6 +162,8 @@ export function useAppSettings(
           downloadQuality?: unknown;
           downloadWifiOnly?: unknown;
           notificationsEnabled?: unknown;
+          callAlertsEnabled?: unknown;
+          messageAlertsEnabled?: unknown;
           batterySaverEnabled?: unknown;
           language?: unknown;
         };
@@ -170,6 +182,14 @@ export function useAppSettings(
             typeof data.notificationsEnabled === 'boolean'
               ? data.notificationsEnabled
               : DEFAULT_APP_SETTINGS.notificationsEnabled,
+          callAlertsEnabled:
+            typeof data.callAlertsEnabled === 'boolean'
+              ? data.callAlertsEnabled
+              : DEFAULT_APP_SETTINGS.callAlertsEnabled,
+          messageAlertsEnabled:
+            typeof data.messageAlertsEnabled === 'boolean'
+              ? data.messageAlertsEnabled
+              : DEFAULT_APP_SETTINGS.messageAlertsEnabled,
           batterySaverEnabled:
             typeof data.batterySaverEnabled === 'boolean'
               ? data.batterySaverEnabled
@@ -180,6 +200,8 @@ export function useAppSettings(
           prev.downloadQuality === merged.downloadQuality &&
           prev.downloadWifiOnly === merged.downloadWifiOnly &&
           prev.notificationsEnabled === merged.notificationsEnabled &&
+          prev.callAlertsEnabled === merged.callAlertsEnabled &&
+          prev.messageAlertsEnabled === merged.messageAlertsEnabled &&
           prev.batterySaverEnabled === merged.batterySaverEnabled
             ? prev
             : merged
@@ -216,6 +238,8 @@ export function useAppSettings(
           downloadQuality: next.downloadQuality,
           downloadWifiOnly: next.downloadWifiOnly,
           notificationsEnabled: next.notificationsEnabled,
+          callAlertsEnabled: next.callAlertsEnabled,
+          messageAlertsEnabled: next.messageAlertsEnabled,
           batterySaverEnabled: next.batterySaverEnabled,
           language: nextLanguage,
           updatedAt: serverTimestamp(),
@@ -245,6 +269,14 @@ export function useAppSettings(
             typeof patch.notificationsEnabled === 'boolean'
               ? patch.notificationsEnabled
               : prev.notificationsEnabled,
+          callAlertsEnabled:
+            typeof patch.callAlertsEnabled === 'boolean'
+              ? patch.callAlertsEnabled
+              : prev.callAlertsEnabled,
+          messageAlertsEnabled:
+            typeof patch.messageAlertsEnabled === 'boolean'
+              ? patch.messageAlertsEnabled
+              : prev.messageAlertsEnabled,
           batterySaverEnabled:
             typeof patch.batterySaverEnabled === 'boolean'
               ? patch.batterySaverEnabled

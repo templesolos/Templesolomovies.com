@@ -262,7 +262,7 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
                         }
                       }}
                       aria-label={`Watch ${movie.title}`}
-                      className="studio-card perf-card group relative w-[47vw] min-w-[162px] max-w-[220px] shrink-0 snap-start md:w-auto md:max-w-none aspect-[3/4] overflow-hidden rounded-2xl cursor-pointer md:hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A93B]"
+                      className="studio-card perf-card group relative w-[47vw] min-w-[162px] max-w-[220px] shrink-0 snap-start md:w-auto md:max-w-none aspect-[3/4] overflow-hidden rounded-2xl cursor-pointer md:hover:-translate-y-0.5 hover:border-[#E6A93C]/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A93B]"
                     >
                       <ShowcasePosterImage
                         posterUrl={movie.posterUrl}
@@ -272,7 +272,7 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
                       />
 
                       {/* Cinematic contrast scrim */}
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/35 to-black/25" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/35 to-black/20" />
 
                       {/* Top row: Save button + unboxed age indicator */}
                       <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2">
@@ -299,14 +299,14 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
                           />
                         </button>
 
-                        <span className="font-mono text-[10px] font-semibold tabular-nums text-white/80 drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]">
+                        <span className="font-mono text-[10px] font-semibold tabular-nums text-white/85 drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]">
                           {movie.ageRating || '16+'}
                         </span>
                       </div>
 
                       {/* Center subtle hover play cue (desktop hover only) */}
                       <div className="hidden sm:flex pointer-events-none absolute inset-0 items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
-                        <span className="flex h-12 w-12 items-center justify-center rounded-full border border-white/25 bg-[#050507]/85 text-[#F5C563] shadow-lg">
+                        <span className="flex h-12 w-12 items-center justify-center rounded-full border border-[#F5C563]/65 bg-[#050507]/88 text-[#F5C563] shadow-[0_8px_24px_rgba(0,0,0,0.7)]">
                           <Play className="h-5 w-5 fill-current ml-0.5" aria-hidden="true" />
                         </span>
                       </div>

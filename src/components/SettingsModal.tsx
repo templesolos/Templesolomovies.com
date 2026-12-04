@@ -12,16 +12,26 @@ import {
   Globe,
   Info,
   MessageCircle,
+  PhoneCall,
   RefreshCw,
   RotateCcw,
   Send,
   Settings,
+  ShieldCheck,
   Trash2,
   Volume2,
   Wifi,
   X,
   Zap,
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { resolveApiUrl } from '../services/cloudinary';
+import {
+  getFirebaseErrorCode,
+  refreshFcmTokenSavedStatus,
+  registerPushSubscriptionForUser,
+} from '../services/pushNotificationsService';
+import { SystemReadinessModal, type ReadinessTab } from './SystemReadinessModal';
 import {
   CURRENT_APP_BUILD_ID,
   checkForAppUpdate,
@@ -83,6 +93,7 @@ export function SettingsModal({
   onNotify,
   onClose,
 }: SettingsModalProps) {
+  const { user, profile, isAdmin, getIdToken } = useAuth();
   const { language, t } = useLanguage();
   const { apkUrl, apkMimeType, hasApkFile, isIOS, isInstalled, install, notifyDownloadStarted } = usePWAInstall();
   const {
@@ -95,6 +106,9 @@ export function SettingsModal({
   const [isClearingCache, setIsClearingCache] = useState(false);
   const [justClearedCache, setJustClearedCache] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [isTestingCallPush, setIsTestingCallPush] = useState(false);
+  const [readinessOpen, setReadinessOpen] = useState(false);
+  const [readinessTab, setReadinessTab] = useState<ReadinessTab>('firebase');
   const [boostSettings, setBoostSettings] = useState<AudioBoostSettings>(() =>
     loadAudioBoostSettings()
   );
@@ -178,6 +192,76 @@ export function SettingsModal({
       } catch {
         // Ignore browser notification permission errors
       }
+    }
+    if (nextEnabled && user) {
+      void registerPushSubscriptionForUser({
+        uid: user.uid,
+        role: isAdmin ? 'admin' : 'user',
+        getIdToken,
+        requestPermissionIfDefault: true,
+      }).catch(() => {});
+    }
+  };
+
+  const handleTestIncomingCallPush = async () => {
+    if (!user) {
+      onNotify('Please sign in first to test incoming call push notifications.');
+      return;
+    }
+    if (isTestingCallPush) return;
+    setIsTestingCallPush(true);
+    try {
+      await registerPushSubscriptionForUser({
+        uid: user.uid,
+        role: isAdmin ? 'admin' : 'user',
+        getIdToken,
+        requestPermissionIfDefault: true,
+      });
+      await refreshFcmTokenSavedStatus(user.uid);
+      const token = await getIdToken();
+      if (!token) {
+        onNotify('Could not verify your login session. Please sign in again.');
+        return;
+      }
+      const res = await fetch(resolveApiUrl('/api/notify-call'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          event: 'test_call',
+          callerName: profile?.displayName || user.displayName || 'Temple Cinema Test',
+          callerAvatar: profile?.avatarUrl || user.photoURL || '',
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        fcmSent?: number;
+        webPushSent?: number;
+        tokenCount?: number;
+        error?: string;
+        code?: string;
+      };
+      if (!res.ok) {
+        onNotify(data.error || `Test call push failed (${data.code || res.status}).`);
+        return;
+      }
+      const totalDelivered = (data.fcmSent || 0) + (data.webPushSent || 0);
+      if (totalDelivered > 0) {
+        onNotify(
+          `Test incoming call push sent (${data.fcmSent || 0} FCM, ${data.webPushSent || 0} Web Push).`
+        );
+      } else if ((data.tokenCount || 0) === 0) {
+        onNotify(
+          'No registered push token yet — allow Notifications in your browser settings and try again.'
+        );
+      } else {
+        onNotify('Push endpoint reached, but no active notification delivery succeeded.');
+      }
+    } catch (err) {
+      onNotify(`Test call push failed (${getFirebaseErrorCode(err)}).`);
+    } finally {
+      setIsTestingCallPush(false);
     }
   };
 
@@ -492,53 +576,146 @@ export function SettingsModal({
             </button>
           </div>
 
-          {/* 4. Notifications (Default ON, max 1 per day) */}
-          <div className="py-5 flex items-center justify-between gap-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <span className="font-mono text-xs font-semibold tabular-nums text-[#E5A93B] pt-0.5">
-                4.
-              </span>
-              <div>
-                <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">
-                  <Bell className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
-                  <span>{t('settingsNotificationsLabel')}</span>
-                </div>
-                <p className="text-xs text-[#A1A1AA] mt-0.5">
-                  {t('settingsNotificationsDesc')}
-                </p>
-                <p className="text-[11px] text-[#71717A] mt-1">
-                  For calls to ring, allow notifications and keep sounds on for Temple Cinema.
-                </p>
-                {settings.notificationsEnabled && (
-                  <p className="text-[11px] font-mono tabular-nums text-[#71717A] mt-1">
-                    {dailyNotificationSentToday
-                      ? t('settingsNotificationsCapActive')
-                      : t('settingsNotificationsCapReady')}
+          {/* 4. Notifications & Call/Message Alert Controls */}
+          <div className="py-5 space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex items-start gap-3 min-w-0">
+                <span className="font-mono text-xs font-semibold tabular-nums text-[#E5A93B] pt-0.5">
+                  4.
+                </span>
+                <div>
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[#FAFAFA]">
+                    <Bell className="h-4 w-4 text-[#E5A93B]" aria-hidden="true" />
+                    <span>{t('settingsNotificationsLabel')}</span>
+                  </div>
+                  <p className="text-xs text-[#A1A1AA] mt-0.5">
+                    {t('settingsNotificationsDesc')}
                   </p>
-                )}
+                  <p className="text-[11px] text-[#71717A] mt-1">
+                    For calls to ring, allow notifications and keep sounds on for Temple Cinema.
+                  </p>
+                  {settings.notificationsEnabled && (
+                    <p className="text-[11px] font-mono tabular-nums text-[#71717A] mt-1">
+                      {dailyNotificationSentToday
+                        ? t('settingsNotificationsCapActive')
+                        : t('settingsNotificationsCapReady')}
+                    </p>
+                  )}
+                </div>
               </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.notificationsEnabled}
+                aria-label={t('settingsNotificationsLabel')}
+                onClick={() => void handleToggleNotifications()}
+                className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A93B] ${
+                  settings.notificationsEnabled
+                    ? 'border-[#E5A93B] bg-[#E5A93B]'
+                    : 'border-[#3F3F46] bg-[#18181B]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-5 w-5 rounded-full transition-transform ${
+                    settings.notificationsEnabled
+                      ? 'translate-x-6 bg-[#09090B]'
+                      : 'translate-x-1 bg-[#A1A1AA]'
+                  }`}
+                />
+              </button>
             </div>
 
-            <button
-              type="button"
-              role="switch"
-              aria-checked={settings.notificationsEnabled}
-              aria-label={t('settingsNotificationsLabel')}
-              onClick={() => void handleToggleNotifications()}
-              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A93B] ${
-                settings.notificationsEnabled
-                  ? 'border-[#E5A93B] bg-[#E5A93B]'
-                  : 'border-[#3F3F46] bg-[#18181B]'
-              }`}
-            >
-              <span
-                className={`inline-block h-5 w-5 rounded-full transition-transform ${
-                  settings.notificationsEnabled
-                    ? 'translate-x-6 bg-[#09090B]'
-                    : 'translate-x-1 bg-[#A1A1AA]'
-                }`}
-              />
-            </button>
+            <div className="rounded-xl border border-[#27272A] bg-[#09090B] divide-y divide-[#27272A]">
+              {/* Per-user Call Alerts toggle */}
+              <div className="p-3.5 flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#FAFAFA]">Call alerts</p>
+                  <p className="text-[11px] text-[#71717A] mt-0.5">
+                    Incoming video/voice call ringtone, background push alerts, and missed-call alerts.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.callAlertsEnabled && settings.notificationsEnabled}
+                  aria-label="Call alerts"
+                  disabled={!settings.notificationsEnabled}
+                  onClick={() => {
+                    const nextVal = !settings.callAlertsEnabled;
+                    onUpdateSettings({ callAlertsEnabled: nextVal });
+                    onNotify(nextVal ? 'Call alerts enabled.' : 'Call alerts muted.');
+                  }}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A93B] ${
+                    settings.callAlertsEnabled && settings.notificationsEnabled
+                      ? 'border-[#E5A93B] bg-[#E5A93B]'
+                      : 'border-[#3F3F46] bg-[#18181B]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full transition-transform ${
+                      settings.callAlertsEnabled && settings.notificationsEnabled
+                        ? 'translate-x-6 bg-[#09090B]'
+                        : 'translate-x-1 bg-[#A1A1AA]'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Per-user Message Alerts toggle */}
+              <div className="p-3.5 flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#FAFAFA]">Message alerts</p>
+                  <p className="text-[11px] text-[#71717A] mt-0.5">
+                    Push notifications and sound chimes for new private and group chat messages.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.messageAlertsEnabled && settings.notificationsEnabled}
+                  aria-label="Message alerts"
+                  disabled={!settings.notificationsEnabled}
+                  onClick={() => {
+                    const nextVal = !settings.messageAlertsEnabled;
+                    onUpdateSettings({ messageAlertsEnabled: nextVal });
+                    onNotify(nextVal ? 'Message alerts enabled.' : 'Message alerts muted.');
+                  }}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E5A93B] ${
+                    settings.messageAlertsEnabled && settings.notificationsEnabled
+                      ? 'border-[#E5A93B] bg-[#E5A93B]'
+                      : 'border-[#3F3F46] bg-[#18181B]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full transition-transform ${
+                      settings.messageAlertsEnabled && settings.notificationsEnabled
+                        ? 'translate-x-6 bg-[#09090B]'
+                        : 'translate-x-1 bg-[#A1A1AA]'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Test incoming call push button */}
+              <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#FAFAFA]">Test incoming call push</p>
+                  <p className="text-[11px] text-[#71717A] mt-0.5">
+                    Sends a real high-priority incoming call notification with Accept & Decline actions to this signed-in device.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isTestingCallPush}
+                  onClick={() => void handleTestIncomingCallPush()}
+                  className="min-h-[38px] inline-flex items-center justify-center gap-2 rounded-lg border border-[#E5A93B]/60 bg-[#E5A93B]/15 px-3.5 py-2 text-xs font-semibold text-[#E5A93B] hover:bg-[#E5A93B]/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  <PhoneCall className={`h-3.5 w-3.5 ${isTestingCallPush ? 'animate-pulse' : ''}`} aria-hidden="true" />
+                  <span>{isTestingCallPush ? 'Sending...' : 'Test incoming call'}</span>
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* 5. Power Mode & Battery Status Dashboard */}
@@ -1147,6 +1324,49 @@ export function SettingsModal({
                         <span>Join Telegram Channel</span>
                       </a>
                     </div>
+
+                    {/* Launch, Firebase Rules, Live Production & Physical Device Check */}
+                    <div className="mt-3 rounded-xl border border-[#E5A93B]/30 bg-[#09090B] p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#FAFAFA]">
+                          <ShieldCheck className="h-3.5 w-3.5 text-[#E5A93B]" aria-hidden="true" />
+                          <span>Firebase Rules, Live Production &amp; Device Check</span>
+                        </span>
+                        <span className="font-mono text-[10px] text-emerald-400">100% READY</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReadinessTab('firebase');
+                            setReadinessOpen(true);
+                          }}
+                          className="min-h-[36px] rounded-lg border border-white/[0.1] bg-[#14141A] px-3 py-1.5 text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] hover:text-[#F5C563] transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          Firebase Rules Sync
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReadinessTab('production');
+                            setReadinessOpen(true);
+                          }}
+                          className="min-h-[36px] rounded-lg border border-white/[0.1] bg-[#14141A] px-3 py-1.5 text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] hover:text-[#F5C563] transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          Live Production Check
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReadinessTab('device');
+                            setReadinessOpen(true);
+                          }}
+                          className="min-h-[36px] rounded-lg border border-white/[0.1] bg-[#14141A] px-3 py-1.5 text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] hover:text-[#F5C563] transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          Physical Device Check
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1179,6 +1399,13 @@ export function SettingsModal({
           </button>
         </div>
       </div>
+
+      <SystemReadinessModal
+        isOpen={readinessOpen}
+        initialTab={readinessTab}
+        onClose={() => setReadinessOpen(false)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

@@ -758,7 +758,11 @@ service cloud.firestore {
 
     function isValidUserSettings(data, userId) {
       return data.keys().hasAll(['userId', 'videoQuality', 'downloadQuality', 'downloadWifiOnly', 'notificationsEnabled', 'language', 'updatedAt'])
-        && data.keys().hasOnly(['userId', 'videoQuality', 'downloadQuality', 'downloadWifiOnly', 'notificationsEnabled', 'batterySaverEnabled', 'language', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId', 'videoQuality', 'downloadQuality', 'downloadWifiOnly',
+          'notificationsEnabled', 'callAlertsEnabled', 'messageAlertsEnabled',
+          'batterySaverEnabled', 'language', 'updatedAt'
+        ])
         && data.userId is string
         && data.userId == userId
         && isValidId(data.userId)
@@ -768,6 +772,8 @@ service cloud.firestore {
         && data.downloadQuality in ['360p', '480p', '720p', '1080p']
         && data.downloadWifiOnly is bool
         && data.notificationsEnabled is bool
+        && (!('callAlertsEnabled' in data) || data.callAlertsEnabled is bool)
+        && (!('messageAlertsEnabled' in data) || data.messageAlertsEnabled is bool)
         && (!('batterySaverEnabled' in data) || data.batterySaverEnabled is bool)
         && data.language is string
         && data.language in ['en', 'es', 'fr', 'de', 'pt']
@@ -785,7 +791,7 @@ service cloud.firestore {
         ])
         && data.gameId is string
         && data.gameId == gameId
-        && data.gameId in ['chess', 'football', 'blocks', 'whot']
+        && data.gameId in ['chess', 'ludo', 'football', 'blocks', 'whot']
         && data.userId is string
         && data.userId == userId
         && isValidId(data.userId)
@@ -1413,11 +1419,48 @@ service cloud.firestore {
           'downloadQuality',
           'downloadWifiOnly',
           'notificationsEnabled',
+          'callAlertsEnabled',
+          'messageAlertsEnabled',
           'batterySaverEnabled',
           'language',
           'updatedAt'
         ]);
       allow delete: if isOwner(userId) && isValidId(userId) && settingId == 'preferences';
+    }
+
+    // Per-user FCM device tokens (primary path: /users/{userId}/fcmTokens/{tokenId})
+    function isValidUserFcmToken(data, userId, tokenId) {
+      return data.keys().hasAll(['tokenId', 'uid', 'token', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['tokenId', 'uid', 'role', 'kind', 'platform', 'token', 'userAgent', 'createdAt', 'updatedAt'])
+        && data.tokenId is string && data.tokenId == tokenId && isValidId(data.tokenId)
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && (!('role' in data) || (data.role is string && data.role in ['user', 'admin']))
+        && (!('kind' in data) || (data.kind is string && data.kind == 'fcm'))
+        && (!('platform' in data) || (data.platform is string && data.platform in ['web', 'android', 'ios']))
+        && data.token is string && data.token.size() >= 10 && data.token.size() <= 2000
+        && (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 400))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/fcmTokens/{tokenId} {
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(tokenId);
+      allow list: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(tokenId)
+        && isValidUserFcmToken(incoming(), userId, tokenId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(tokenId)
+        && isValidUserFcmToken(incoming(), userId, tokenId)
+        && incoming().tokenId == existing().tokenId
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(tokenId);
     }
 
     // Per-game preferences (sound, vibration, difficulty, and Whot house rules)
@@ -1541,7 +1584,7 @@ service cloud.firestore {
         && data.roomCode == roomId
         && isValidGameRoomId(data.roomCode)
         && data.gameId is string
-        && data.gameId in ['ludo', 'runner', 'football', 'blocks']
+        && data.gameId in ['ludo', 'runner', 'football', 'blocks', 'whot']
         && data.hostUserId is string
         && isValidId(data.hostUserId)
         && data.hostName is string
@@ -1577,7 +1620,7 @@ service cloud.firestore {
         && data.roomCode == roomId
         && isValidGameRoomId(data.roomCode)
         && data.gameId is string
-        && data.gameId in ['ludo', 'runner', 'football', 'blocks']
+        && data.gameId in ['ludo', 'runner', 'football', 'blocks', 'whot']
         && data.senderUid is string
         && isValidId(data.senderUid)
         && data.senderName is string
@@ -1793,7 +1836,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'conversationId', 'participantA', 'participantB', 'participants',
-          'senderId', 'senderName', 'senderUsername', 'type', 'content', 'mediaUrl', 'attachmentName',
+          'senderId', 'receiverId', 'senderName', 'senderUsername', 'type', 'content', 'mediaUrl', 'attachmentName',
           'voiceDurationSec', 'voiceWaveform', 'callHistory',
           'sharedMovie', 'sharedReel', 'statusReplyRef', 'deleted', 'deletedAt', 'timestamp', 'seen', 'reactions', 'updatedAt'
         ])
@@ -1815,6 +1858,7 @@ service cloud.firestore {
         && data.participants[1] == data.participantB
         && data.senderId is string
         && isValidId(data.senderId)
+        && (!('receiverId' in data) || (data.receiverId is string && isValidId(data.receiverId) && data.receiverId != data.senderId && (data.receiverId in data.participants)))
         && data.senderName is string
         && data.senderName.size() >= 1
         && data.senderName.size() <= 40
@@ -1961,12 +2005,11 @@ service cloud.firestore {
         && (existing().participantA == request.auth.uid || existing().participantB == request.auth.uid);
     }
 
-    // Messenger 1:1 conversations (strictly accepted friends only)
+    // Messenger 1:1 conversations (participants & accepted friends)
     match /conversations/{conversationId} {
       allow get: if isSignedIn()
         && isValidLongId(conversationId)
-        && (existing().participantA == request.auth.uid || existing().participantB == request.auth.uid)
-        && areAcceptedFriends(existing().participantA, existing().participantB);
+        && (existing().participantA == request.auth.uid || existing().participantB == request.auth.uid);
       allow list: if isSignedIn() && request.auth.uid in resource.data.participants;
       allow create: if isSignedIn()
         && isValidLongId(conversationId)
@@ -1979,7 +2022,6 @@ service cloud.firestore {
         && isValidLongId(conversationId)
         && isValidConversation(incoming(), conversationId)
         && (existing().participantA == request.auth.uid || existing().participantB == request.auth.uid)
-        && areAcceptedFriends(existing().participantA, existing().participantB)
         && incoming().id == existing().id
         && incoming().participantA == existing().participantA
         && incoming().participantB == existing().participantB
@@ -1995,17 +2037,26 @@ service cloud.firestore {
         allow get: if isSignedIn()
           && isValidLongId(conversationId)
           && isValidId(messageId)
-          && (request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants)
-          && areAcceptedFriends(
-            get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantA,
-            get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantB
+          && (
+            (('receiverId' in existing()) && existing().receiverId == request.auth.uid)
+            || existing().senderId == request.auth.uid
+            || (request.auth.uid in existing().participants)
+            || (
+              exists(/databases/$(database)/documents/conversations/$(conversationId))
+              && (request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants)
+            )
           );
         allow list: if isSignedIn()
           && isValidLongId(conversationId)
           && (
-            exists(/databases/$(database)/documents/conversations/$(conversationId))
-              ? (request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants)
-              : (request.auth.uid in conversationId.split('__'))
+            resource.data.receiverId == request.auth.uid
+            || resource.data.senderId == request.auth.uid
+            || (request.auth.uid in resource.data.participants)
+            || (
+              exists(/databases/$(database)/documents/conversations/$(conversationId))
+                ? (request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants)
+                : (request.auth.uid in conversationId.split('__'))
+            )
           );
         allow create: if isSignedIn()
           && isValidLongId(conversationId)
@@ -2013,7 +2064,10 @@ service cloud.firestore {
           && isValidConversationMessage(incoming(), conversationId, messageId)
           && incoming().senderId == request.auth.uid
           && (incoming().participantA == request.auth.uid || incoming().participantB == request.auth.uid)
-          && areAcceptedFriends(incoming().participantA, incoming().participantB)
+          && (
+            areAcceptedFriends(incoming().participantA, incoming().participantB)
+            || exists(/databases/$(database)/documents/conversations/$(conversationId))
+          )
           && !('deleted' in incoming())
           && !('deletedAt' in incoming())
           && incoming().seen == false
@@ -2025,13 +2079,13 @@ service cloud.firestore {
           && isValidId(messageId)
           && isValidConversationMessage(incoming(), conversationId, messageId)
           && (existing().participantA == request.auth.uid || existing().participantB == request.auth.uid)
-          && areAcceptedFriends(existing().participantA, existing().participantB)
           && incoming().id == existing().id
           && incoming().conversationId == existing().conversationId
           && incoming().participantA == existing().participantA
           && incoming().participantB == existing().participantB
           && incoming().participants == existing().participants
           && incoming().senderId == existing().senderId
+          && (!('receiverId' in existing()) || incoming().receiverId == existing().receiverId)
           && incoming().timestamp == existing().timestamp
           && incoming().updatedAt == request.time
           && (
@@ -2604,7 +2658,15 @@ service cloud.firestore {
         && (isOwner(existing().userId) || isAdmin());
     }
 
-    // WebRTC Calls & Signals (cross-domain fallback + wake-up ring)
+    // WebRTC Calls, ICE Candidates & Signals (cross-domain Firestore signaling + wake-up ring)
+    function isValidSdpPayload(sdp) {
+      return sdp is map
+        && sdp.keys().hasAll(['type', 'sdp'])
+        && sdp.keys().hasOnly(['type', 'sdp'])
+        && sdp.type is string && sdp.type in ['offer', 'answer', 'pranswer', 'rollback']
+        && sdp.sdp is string && sdp.sdp.size() <= 16000;
+    }
+
     function isValidCallSession(data, callId) {
       return data.keys().hasAll([
           'callId', 'mode', 'isGroup', 'initiatorUid', 'initiatorName',
@@ -2612,7 +2674,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'callId', 'mode', 'isGroup', 'groupId', 'groupName', 'initiatorUid',
-          'initiatorName', 'initiatorAvatar', 'participantUids', 'status', 'createdAt', 'updatedAt'
+          'receiverId', 'initiatorName', 'initiatorAvatar', 'participantUids',
+          'status', 'offer', 'answer', 'createdAt', 'updatedAt'
         ])
         && data.callId is string && data.callId == callId && isValidId(data.callId)
         && data.mode is string && data.mode in ['audio', 'video']
@@ -2620,12 +2683,46 @@ service cloud.firestore {
         && (!('groupId' in data) || (data.groupId is string && data.groupId.size() <= 128))
         && (!('groupName' in data) || (data.groupName is string && data.groupName.size() <= 80))
         && data.initiatorUid is string && isValidId(data.initiatorUid)
+        && (
+          data.isGroup == true
+            ? (!('receiverId' in data) || (data.receiverId is string && isValidId(data.receiverId)))
+            : ('receiverId' in data && data.receiverId is string && isValidId(data.receiverId) && data.receiverId != data.initiatorUid && (data.receiverId in data.participantUids))
+        )
         && data.initiatorName is string && data.initiatorName.size() >= 1 && data.initiatorName.size() <= 40
         && (!('initiatorAvatar' in data) || (data.initiatorAvatar is string && data.initiatorAvatar.size() <= 1000))
         && data.participantUids is list && data.participantUids.size() >= 2 && data.participantUids.size() <= 8
-        && data.status is string && data.status in ['ringing', 'active', 'ended', 'missed', 'declined', 'cancelled', 'busy', 'failed']
+        && data.status is string && data.status in ['ringing', 'accepted', 'active', 'ended', 'missed', 'declined', 'cancelled', 'busy', 'failed']
+        && (!('offer' in data) || isValidSdpPayload(data.offer))
+        && (!('answer' in data) || isValidSdpPayload(data.answer))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isCallParticipantForDoc(callData) {
+      return callData.initiatorUid == request.auth.uid
+        || (('receiverId' in callData) && callData.receiverId == request.auth.uid)
+        || (callData.isGroup == true && (request.auth.uid in callData.participantUids));
+    }
+
+    function isValidIceCandidate(data, callId, candidateId) {
+      return data.keys().hasAll([
+          'candidateId', 'callId', 'fromUid', 'toUid', 'candidate', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'candidateId', 'callId', 'fromUid', 'toUid', 'participantUids', 'candidate', 'createdAt'
+        ])
+        && data.candidateId is string && data.candidateId == candidateId && isValidId(data.candidateId)
+        && data.callId is string && data.callId == callId && isValidId(data.callId)
+        && data.fromUid is string && isValidId(data.fromUid)
+        && data.toUid is string && isValidId(data.toUid)
+        && (!('participantUids' in data) || (data.participantUids is list && data.participantUids.size() >= 2 && data.participantUids.size() <= 8))
+        && data.candidate is map
+        && data.candidate.keys().hasOnly(['candidate', 'sdpMid', 'sdpMLineIndex', 'usernameFragment'])
+        && (!('candidate' in data.candidate) || (data.candidate.candidate is string && data.candidate.candidate.size() <= 4000))
+        && (!('sdpMid' in data.candidate) || data.candidate.sdpMid == null || (data.candidate.sdpMid is string && data.candidate.sdpMid.size() <= 64))
+        && (!('sdpMLineIndex' in data.candidate) || data.candidate.sdpMLineIndex == null || data.candidate.sdpMLineIndex is number)
+        && (!('usernameFragment' in data.candidate) || data.candidate.usernameFragment == null || (data.candidate.usernameFragment is string && data.candidate.usernameFragment.size() <= 256))
+        && data.createdAt is timestamp;
     }
 
     function isValidCallSignal(data, callId, signalId) {
@@ -2648,36 +2745,83 @@ service cloud.firestore {
     match /calls/{callId} {
       allow get: if isSignedIn()
         && isValidId(callId)
-        && (request.auth.uid in existing().participantUids);
-      allow list: if isSignedIn() && (request.auth.uid in resource.data.participantUids);
+        && isCallParticipantForDoc(existing());
+      allow list: if isSignedIn()
+        && (
+          resource.data.receiverId == request.auth.uid
+          || resource.data.initiatorUid == request.auth.uid
+          || (resource.data.isGroup == true && request.auth.uid in resource.data.participantUids)
+        );
       allow create: if isSignedIn()
         && isValidId(callId)
         && isValidCallSession(incoming(), callId)
         && incoming().initiatorUid == request.auth.uid
         && (request.auth.uid in incoming().participantUids)
+        && incoming().status == 'ringing'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
         && isValidId(callId)
         && isValidCallSession(incoming(), callId)
-        && (request.auth.uid in existing().participantUids)
+        && isCallParticipantForDoc(existing())
         && incoming().callId == existing().callId
         && incoming().initiatorUid == existing().initiatorUid
+        && (!('receiverId' in existing()) || incoming().receiverId == existing().receiverId)
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'participantUids', 'updatedAt']);
+        && (
+          (
+            existing().initiatorUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'offer', 'participantUids', 'updatedAt'])
+          )
+          || (
+            (
+              (('receiverId' in existing()) && existing().receiverId == request.auth.uid)
+              || (existing().isGroup == true && (request.auth.uid in existing().participantUids))
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'participantUids', 'updatedAt'])
+          )
+        );
       allow delete: if isSignedIn()
         && isValidId(callId)
-        && (request.auth.uid in existing().participantUids);
+        && isCallParticipantForDoc(existing());
+
+      match /iceCandidates/{candidateId} {
+        allow get: if isSignedIn()
+          && isValidId(callId)
+          && isValidId(candidateId)
+          && isCallParticipantForDoc(get(/databases/$(database)/documents/calls/$(callId)).data);
+        allow list: if isSignedIn()
+          && isValidId(callId)
+          && isCallParticipantForDoc(get(/databases/$(database)/documents/calls/$(callId)).data);
+        allow create: if isSignedIn()
+          && isValidId(callId)
+          && isValidId(candidateId)
+          && isCallParticipantForDoc(get(/databases/$(database)/documents/calls/$(callId)).data)
+          && isValidIceCandidate(incoming(), callId, candidateId)
+          && incoming().fromUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isSignedIn()
+          && isValidId(callId)
+          && isValidId(candidateId)
+          && isCallParticipantForDoc(get(/databases/$(database)/documents/calls/$(callId)).data);
+      }
 
       match /signals/{signalId} {
         allow get: if isSignedIn()
           && isValidId(callId)
           && isValidId(signalId)
-          && (request.auth.uid in existing().participantUids);
+          && (
+            (request.auth.uid in existing().participantUids)
+            || isCallParticipantForDoc(get(/databases/$(database)/documents/calls/$(callId)).data)
+          );
         allow list: if isSignedIn()
           && isValidId(callId)
-          && (request.auth.uid in resource.data.participantUids);
+          && (
+            (request.auth.uid in resource.data.participantUids)
+            || isCallParticipantForDoc(get(/databases/$(database)/documents/calls/$(callId)).data)
+          );
         allow create: if isSignedIn()
           && isValidId(callId)
           && isValidId(signalId)
@@ -2689,7 +2833,10 @@ service cloud.firestore {
         allow delete: if isSignedIn()
           && isValidId(callId)
           && isValidId(signalId)
-          && (request.auth.uid in existing().participantUids);
+          && (
+            (request.auth.uid in existing().participantUids)
+            || isCallParticipantForDoc(get(/databases/$(database)/documents/calls/$(callId)).data)
+          );
       }
     }
 

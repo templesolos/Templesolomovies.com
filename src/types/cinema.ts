@@ -200,6 +200,8 @@ export interface AppSettings {
   downloadQuality: DownloadQualitySetting;
   downloadWifiOnly: boolean;
   notificationsEnabled: boolean;
+  callAlertsEnabled: boolean;
+  messageAlertsEnabled: boolean;
   batterySaverEnabled: boolean;
 }
 
@@ -1077,6 +1079,7 @@ export interface ConversationMessage {
   participantB: string;
   participants: string[];
   senderId: string;
+  receiverId?: string;
   senderName: string;
   senderUsername?: string;
   type: ConversationMessageType;

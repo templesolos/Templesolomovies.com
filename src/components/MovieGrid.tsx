@@ -767,7 +767,7 @@ export const MovieGrid = memo(function MovieGrid({
             return (
               <article
                 key={movie.id}
-                className="studio-card perf-grid-card group flex flex-col overflow-hidden rounded-2xl md:hover:-translate-y-0.5"
+                className="studio-card perf-grid-card group flex flex-col overflow-hidden rounded-2xl md:hover:-translate-y-0.5 hover:border-[#E6A93C]/45"
               >
                 <div
                   onClick={() => onSelectMovie(movie)}
@@ -784,7 +784,7 @@ export const MovieGrid = memo(function MovieGrid({
                 >
                   <MoviePosterImage posterUrl={movie.posterUrl} title={movie.title} />
 
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/30 to-transparent" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/30 to-black/15" />
 
                   <button
                     type="button"

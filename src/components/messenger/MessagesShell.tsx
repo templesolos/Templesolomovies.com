@@ -381,7 +381,7 @@ export function MessagesShell({
 
   // Subscribe to active 1:1 chat messages
   useEffect(() => {
-    if (!user || !activeConversationId || !partnerIsAcceptedFriend) {
+    if (!user || !activeConversationId || (!partnerIsAcceptedFriend && !activeConversation)) {
       setMessages([]);
       setOptimisticMsgs([]);
       setLoadingMessages(false);
@@ -417,11 +417,11 @@ export function MessagesShell({
       }
     );
     return () => unsub();
-  }, [user, activeConversationId, partnerIsAcceptedFriend, messagesRetryTick]);
+  }, [user, activeConversationId, partnerIsAcceptedFriend, activeConversation, messagesRetryTick]);
 
   // Mark seen whenever active conversation receives unseen messages
   useEffect(() => {
-    if (!user || !activeConversation || !partnerIsAcceptedFriend) return;
+    if (!user || !activeConversation || (!partnerIsAcceptedFriend && !activeConversation)) return;
     void markConversationSeen(activeConversation, user.uid, messages);
   }, [user, activeConversation, messages, partnerIsAcceptedFriend]);
 
@@ -458,7 +458,7 @@ export function MessagesShell({
     return conversations
       .filter((c) => {
         const partnerUid = c.participants.find((id) => id !== user.uid);
-        if (!partnerUid || blockedUids.has(partnerUid) || !acceptedFriendSet.has(partnerUid)) {
+        if (!partnerUid || blockedUids.has(partnerUid)) {
           return false;
         }
         if (!q) return true;

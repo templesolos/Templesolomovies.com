@@ -95,7 +95,7 @@ export const TrendingNow = memo(function TrendingNow({ movies, onDownload, onSel
             return (
               <article
                 key={movie.id}
-                className="studio-card perf-card group flex flex-col overflow-hidden rounded-2xl md:hover:-translate-y-0.5"
+                className="studio-card perf-card group flex flex-col overflow-hidden rounded-2xl md:hover:-translate-y-0.5 hover:border-[#E6A93C]/45"
               >
                 <div
                   onClick={() => onSelectMovie(movie)}
@@ -111,13 +111,13 @@ export const TrendingNow = memo(function TrendingNow({ movies, onDownload, onSel
                   className="relative aspect-[4/3] w-full overflow-hidden bg-[#14141A] cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[#E5A93B]"
                 >
                   <TrendingPoster posterUrl={movie.posterUrl} title={movie.title} />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/25 to-black/20" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/28 to-black/15" />
 
-                  <span className="absolute top-2.5 left-3.5 font-display text-2xl font-extrabold tabular-nums tracking-tight text-[#F5C563] drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]">
+                  <span className="absolute top-2.5 left-3.5 font-display text-2xl font-extrabold tabular-nums tracking-tight text-[#F5C563] drop-shadow-[0_2px_12px_rgba(0,0,0,0.9)]">
                     {rank}
                   </span>
 
-                  <span className="absolute bottom-2.5 right-3 inline-flex items-center gap-1 text-[11px] font-medium text-[#FAFAFA] opacity-0 group-hover:opacity-100 transition-opacity">
+                  <span className="absolute bottom-2.5 right-3 inline-flex items-center gap-1 text-[11px] font-semibold text-[#FAFAFA] opacity-0 group-hover:opacity-100 transition-opacity">
                     <Play className="h-3 w-3 text-[#F5C563] fill-current" aria-hidden="true" />
                     {t('preview')}
                   </span>

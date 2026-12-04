@@ -7,11 +7,11 @@ import {
   getAdminDb,
   getAdminMessaging,
   getErrorCode,
-} from './firebaseAdmin';
+} from './firebaseAdmin.ts';
 
 const VALID_CALL_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const RINGING_STATUSES = new Set(['ringing', 'ringing_outgoing']);
-const RING_DURATION_MS = 40_000;
+const RING_DURATION_MS = 45_000;
 const RING_INTERVAL_MS = 5_000;
 
 const activeRingLoops = new Set<string>();
@@ -102,7 +102,7 @@ export async function verifyFirebaseBearerUser(
 }
 
 interface RecipientTokens {
-  fcmTokens: Array<{ docId: string; token: string }>;
+  fcmTokens: Array<{ docPath: string; token: string }>;
   webPushSubs: Array<{ docId?: string; subscription: webPush.PushSubscription }>;
 }
 
@@ -110,7 +110,7 @@ async function fetchRecipientTokens(
   recipientUids: string[],
   fallbackSubs: WebPushFallbackSubscription[] = []
 ): Promise<RecipientTokens> {
-  const fcmTokens: Array<{ docId: string; token: string }> = [];
+  const fcmTokens: Array<{ docPath: string; token: string }> = [];
   const webPushSubs: Array<{ docId?: string; subscription: webPush.PushSubscription }> = [];
   const seenEndpoints = new Set<string>();
   const seenFcm = new Set<string>();
@@ -121,6 +121,37 @@ async function fetchRecipientTokens(
 
   try {
     const db = getAdminDb();
+
+    // 1) Primary source: users/{uid}/fcmTokens subcollection
+    await Promise.all(
+      recipientUids.map(async (uid) => {
+        try {
+          const userTokensSnap = await db
+            .collection('users')
+            .doc(uid)
+            .collection('fcmTokens')
+            .get();
+          for (const d of userTokensSnap.docs) {
+            const data = d.data() as Record<string, unknown>;
+            const token = typeof data.token === 'string' ? data.token.trim() : '';
+            if (token && !seenFcm.has(token)) {
+              seenFcm.add(token);
+              fcmTokens.push({
+                docPath: `users/${uid}/fcmTokens/${d.id}`,
+                token,
+              });
+            }
+          }
+        } catch (err) {
+          console.warn(
+            `[CallsPush] Failed loading users/${uid}/fcmTokens:`,
+            getErrorCode(err)
+          );
+        }
+      })
+    );
+
+    // 2) Legacy / shared source: pushTokens collection (FCM + WebPush VAPID)
     const uidChunks: string[][] = [];
     for (let i = 0; i < recipientUids.length; i += 10) {
       uidChunks.push(recipientUids.slice(i, i + 10));
@@ -135,7 +166,7 @@ async function fetchRecipientTokens(
           const token = typeof data.token === 'string' ? data.token.trim() : '';
           if (token && !seenFcm.has(token)) {
             seenFcm.add(token);
-            fcmTokens.push({ docId: d.id, token });
+            fcmTokens.push({ docPath: `pushTokens/${d.id}`, token });
           }
         } else if (kind === 'webpush') {
           const endpoint = typeof data.endpoint === 'string' ? data.endpoint.trim() : '';
@@ -167,6 +198,46 @@ async function fetchRecipientTokens(
   return { fcmTokens, webPushSubs };
 }
 
+async function filterUidsByAlertPreference(
+  uids: string[],
+  kind: 'call' | 'message'
+): Promise<string[]> {
+  if (uids.length === 0) return [];
+  const db = getAdminDb();
+  const allowed: string[] = [];
+  await Promise.all(
+    uids.map(async (uid) => {
+      try {
+        const prefSnap = await db
+          .collection('users')
+          .doc(uid)
+          .collection('settings')
+          .doc('preferences')
+          .get();
+        if (!prefSnap.exists) {
+          allowed.push(uid);
+          return;
+        }
+        const data = prefSnap.data() as Record<string, unknown>;
+        if (data.notificationsEnabled === false) {
+          return;
+        }
+        if (kind === 'call' && data.callAlertsEnabled === false) {
+          return;
+        }
+        if (kind === 'message' && data.messageAlertsEnabled === false) {
+          return;
+        }
+        allowed.push(uid);
+      } catch (err) {
+        console.warn(`[PushPrefs] Could not inspect prefs for ${uid}:`, getErrorCode(err));
+        allowed.push(uid);
+      }
+    })
+  );
+  return allowed;
+}
+
 async function sendIncomingCallPushToRecipients(params: {
   recipientUids: string[];
   callId: string;
@@ -177,7 +248,8 @@ async function sendIncomingCallPushToRecipients(params: {
   callerAvatar: string;
   groupName: string;
   fallbackSubs?: WebPushFallbackSubscription[];
-}): Promise<{ fcmSent: number; webPushSent: number }> {
+  bypassPreferenceFilter?: boolean;
+}): Promise<{ fcmSent: number; webPushSent: number; tokenCount: number }> {
   const {
     recipientUids,
     callId,
@@ -188,15 +260,24 @@ async function sendIncomingCallPushToRecipients(params: {
     callerAvatar,
     groupName,
     fallbackSubs = [],
+    bypassPreferenceFilter = false,
   } = params;
 
-  const { fcmTokens, webPushSubs } = await fetchRecipientTokens(recipientUids, fallbackSubs);
+  const eligibleUids = bypassPreferenceFilter
+    ? recipientUids
+    : await filterUidsByAlertPreference(recipientUids, 'call');
+  if (eligibleUids.length === 0) {
+    return { fcmSent: 0, webPushSent: 0, tokenCount: 0 };
+  }
+
+  const { fcmTokens, webPushSubs } = await fetchRecipientTokens(eligibleUids, fallbackSubs);
   const tag = `incoming-call-${callId}`;
+  const kindWord = mode === 'video' ? 'video' : 'voice';
   const title =
     isGroup && groupName
-      ? `${groupName} — Incoming ${mode === 'video' ? 'Video' : 'Voice'} Call`
-      : `Incoming ${mode === 'video' ? 'Video' : 'Voice'} Call`;
-  const bodyText = `${callerName} is calling you on Temple Cinema`;
+      ? `${groupName} — Incoming ${kindWord} call from ${callerName}`
+      : `Incoming ${kindWord} call from ${callerName}`;
+  const bodyText = 'Tap Accept to join or Decline';
   const targetUrl = `/?call=${encodeURIComponent(callId)}`;
 
   let fcmSent = 0;
@@ -245,12 +326,11 @@ async function sendIncomingCallPushToRecipients(params: {
             code === 'messaging/registration-token-not-registered' ||
             code === 'messaging/invalid-registration-token'
           ) {
-            const docId = fcmTokens[idx]?.docId;
-            if (docId) {
+            const docPath = fcmTokens[idx]?.docPath;
+            if (docPath) {
               staleDeletes.push(
                 db
-                  .collection('pushTokens')
-                  .doc(docId)
+                  .doc(docPath)
                   .delete()
                   .catch((delErr) =>
                     console.warn('[CallsPush] Stale FCM token delete failed:', getErrorCode(delErr))
@@ -311,7 +391,354 @@ async function sendIncomingCallPushToRecipients(params: {
     );
   }
 
-  return { fcmSent, webPushSent };
+  return { fcmSent, webPushSent, tokenCount: fcmTokens.length + webPushSubs.length };
+}
+
+async function saveMissedCallMessageOnServer(params: {
+  callId: string;
+  mode: 'audio' | 'video';
+  isGroup: boolean;
+  groupId: string;
+  callerUid: string;
+  callerName: string;
+  callerAvatar: string;
+  recipientUids: string[];
+}): Promise<void> {
+  const { callId, mode, isGroup, groupId, callerUid, callerName, callerAvatar, recipientUids } = params;
+  const db = getAdminDb();
+  const messageId = `missed_${callId}`;
+  const missedText = mode === 'video' ? 'Missed video call' : 'Missed voice call';
+  const callHistory = {
+    callId,
+    mode,
+    status: 'missed',
+    durationSec: 0,
+    isGroup,
+  };
+
+  if (isGroup && groupId) {
+    try {
+      const groupRef = db.collection('groupConversations').doc(groupId);
+      const msgRef = groupRef.collection('messages').doc(messageId);
+      const groupSnap = await groupRef.get();
+      if (!groupSnap.exists) return;
+      const gData = groupSnap.data() as Record<string, unknown>;
+      const gParticipants = Array.isArray(gData.participantUids)
+        ? gData.participantUids.map(String).filter(Boolean)
+        : [callerUid, ...recipientUids];
+      const existingUnread =
+        gData.unreadCount && typeof gData.unreadCount === 'object'
+          ? (gData.unreadCount as Record<string, unknown>)
+          : {};
+      const nextUnread: Record<string, number> = {};
+      for (const uid of gParticipants) {
+        nextUnread[uid] = uid === callerUid ? 0 : (Number(existingUnread[uid]) || 0) + 1;
+      }
+
+      const batch = db.batch();
+      batch.set(
+        msgRef,
+        {
+          id: messageId,
+          groupId,
+          participantUids: gParticipants.slice(0, 8),
+          senderId: callerUid,
+          senderName: callerName.slice(0, 40) || 'Member',
+          senderAvatar: callerAvatar.slice(0, 1000),
+          type: 'call_log',
+          content: missedText,
+          callHistory,
+          reactions: {},
+          timestamp: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: false }
+      );
+      batch.update(groupRef, {
+        lastMessage: {
+          text: missedText,
+          senderId: callerUid,
+          type: 'call_log',
+          seen: false,
+          timestamp: FieldValue.serverTimestamp(),
+        },
+        unreadCount: nextUnread,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
+    } catch (err) {
+      console.warn('[CallsPush] Group missed-call message save failed:', getErrorCode(err), err);
+    }
+    return;
+  }
+
+  const receiverId = recipientUids[0];
+  if (!callerUid || !receiverId || receiverId === callerUid) return;
+  const [participantA, participantB] = [callerUid, receiverId].sort();
+  const pairId = `${participantA}__${participantB}`;
+  const convRef = db.collection('conversations').doc(pairId);
+  const msgRef = convRef.collection('messages').doc(messageId);
+
+  try {
+    const [convSnap, receiverUserSnap] = await Promise.all([
+      convRef.get(),
+      db.collection('users').doc(receiverId).get().catch(() => null),
+    ]);
+    const receiverData =
+      receiverUserSnap && receiverUserSnap.exists
+        ? (receiverUserSnap.data() as Record<string, unknown>)
+        : {};
+    const receiverName =
+      typeof receiverData.name === 'string' && receiverData.name.trim()
+        ? receiverData.name.trim().slice(0, 40)
+        : 'Member';
+    const receiverAvatar =
+      typeof receiverData.avatar === 'string' ? receiverData.avatar.slice(0, 1000) : '';
+
+    const batch = db.batch();
+    if (!convSnap.exists) {
+      batch.set(convRef, {
+        id: pairId,
+        participantA,
+        participantB,
+        participants: [participantA, participantB],
+        participantNames: {
+          [callerUid]: callerName.slice(0, 40) || 'Member',
+          [receiverId]: receiverName,
+        },
+        participantAvatars: {
+          [callerUid]: callerAvatar.slice(0, 1000),
+          [receiverId]: receiverAvatar,
+        },
+        lastMessage: {
+          text: missedText,
+          senderId: callerUid,
+          type: 'call_log',
+          seen: false,
+          timestamp: FieldValue.serverTimestamp(),
+        },
+        unreadCount: {
+          [callerUid]: 0,
+          [receiverId]: 1,
+        },
+        typingBy: {
+          [callerUid]: 0,
+          [receiverId]: 0,
+        },
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    } else {
+      const existingConv = convSnap.data() as { unreadCount?: Record<string, number> };
+      const prevUnread = Number(existingConv.unreadCount?.[receiverId]) || 0;
+      batch.update(convRef, {
+        lastMessage: {
+          text: missedText,
+          senderId: callerUid,
+          type: 'call_log',
+          seen: false,
+          timestamp: FieldValue.serverTimestamp(),
+        },
+        [`unreadCount.${receiverId}`]: prevUnread + 1,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    batch.set(
+      msgRef,
+      {
+        id: messageId,
+        conversationId: pairId,
+        participantA,
+        participantB,
+        participants: [participantA, participantB],
+        senderId: callerUid,
+        receiverId,
+        senderName: callerName.slice(0, 40) || 'Member',
+        type: 'call_log',
+        content: missedText,
+        seen: false,
+        reactions: {},
+        callHistory,
+        timestamp: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: false }
+    );
+
+    const notifId = `notif_missed_${callId}`.slice(0, 128);
+    batch.set(db.collection('users').doc(receiverId).collection('notifications').doc(notifId), {
+      notificationId: notifId,
+      recipientUid: receiverId,
+      actorUid: callerUid,
+      actorName: callerName.slice(0, 40) || 'Member',
+      actorAvatarUrl: callerAvatar.slice(0, 1000),
+      type: 'message',
+      targetId: pairId,
+      previewText: mode === 'video' ? 'Missed video call' : 'Missed voice call',
+      read: false,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (err) {
+    console.warn('[CallsPush] 1:1 missed-call message save failed:', getErrorCode(err), err);
+  }
+}
+
+export async function finalizeMissedCallOnServer(params: {
+  callId: string;
+  recipientUids: string[];
+  mode: 'audio' | 'video';
+  isGroup: boolean;
+  groupId: string;
+  callerUid: string;
+  callerName: string;
+  callerAvatar: string;
+  fallbackSubs?: WebPushFallbackSubscription[];
+}): Promise<{ finalized: boolean; fcmSent: number; webPushSent: number }> {
+  const {
+    callId,
+    recipientUids,
+    mode,
+    isGroup,
+    groupId,
+    callerUid,
+    callerName,
+    callerAvatar,
+    fallbackSubs = [],
+  } = params;
+
+  const db = getAdminDb();
+  const callRef = db.collection('calls').doc(callId);
+
+  let shouldFinalize = false;
+  try {
+    shouldFinalize = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(callRef);
+      if (!snap.exists) return false;
+      const d = snap.data() as Record<string, unknown>;
+      if (d.missedHandledAt) return false;
+      const st = String(d.status || '');
+      if (st === 'accepted' || st === 'active' || st === 'declined' || st === 'ended') {
+        return false;
+      }
+      tx.update(callRef, {
+        status: 'missed',
+        missedHandledAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
+  } catch (err) {
+    console.warn('[CallsPush] finalizeMissedCall transaction error:', getErrorCode(err), err);
+    return { finalized: false, fcmSent: 0, webPushSent: 0 };
+  }
+
+  if (!shouldFinalize) {
+    return { finalized: false, fcmSent: 0, webPushSent: 0 };
+  }
+
+  await sendCallEndedSilentPush(callId, recipientUids, fallbackSubs);
+  await saveMissedCallMessageOnServer({
+    callId,
+    mode,
+    isGroup,
+    groupId,
+    callerUid,
+    callerName,
+    callerAvatar,
+    recipientUids,
+  });
+
+  const eligibleUids = await filterUidsByAlertPreference(recipientUids, 'call');
+  if (eligibleUids.length === 0) {
+    return { finalized: true, fcmSent: 0, webPushSent: 0 };
+  }
+
+  const { fcmTokens, webPushSubs } = await fetchRecipientTokens(eligibleUids, fallbackSubs);
+  const title = `Missed ${mode === 'video' ? 'video' : 'voice'} call from ${callerName}`;
+  const bodyText = 'Tap to open the chat';
+  const tag = `missed-call-${callId}`;
+  const receiverUid = recipientUids[0] || '';
+  const convId =
+    !isGroup && callerUid && receiverUid ? [callerUid, receiverUid].sort().join('__') : groupId;
+  const targetUrl =
+    isGroup && groupId
+      ? `/?openGroup=${encodeURIComponent(groupId)}`
+      : `/?openChat=${encodeURIComponent(callerUid)}`;
+
+  let fcmSent = 0;
+  let webPushSent = 0;
+
+  if (fcmTokens.length > 0) {
+    try {
+      const batchResp = await getAdminMessaging().sendEachForMulticast({
+        tokens: fcmTokens.map((t) => t.token),
+        data: {
+          type: 'missed_call',
+          kind: 'missed_call',
+          callId,
+          senderUid: callerUid,
+          callerName,
+          callerAvatar,
+          senderAvatar: callerAvatar,
+          conversationId: convId,
+          isGroup: String(isGroup),
+          title,
+          body: bodyText,
+          tag,
+          url: targetUrl,
+        },
+        android: {
+          priority: 'high',
+          ttl: 3600_000,
+        },
+        webpush: {
+          headers: {
+            Urgency: 'high',
+            TTL: '3600',
+          },
+        },
+      });
+      fcmSent = batchResp.successCount;
+    } catch (err) {
+      console.warn('[CallsPush] Missed call FCM send failed:', getErrorCode(err));
+    }
+  }
+
+  if (webPushSubs.length > 0 && ensureVapidConfigured()) {
+    const payload = JSON.stringify({
+      type: 'missed_call',
+      kind: 'missed_call',
+      callId,
+      senderUid: callerUid,
+      callerName,
+      callerAvatar,
+      senderAvatar: callerAvatar,
+      conversationId: convId,
+      isGroup,
+      title,
+      body: bodyText,
+      tag,
+      url: targetUrl,
+    });
+    await Promise.all(
+      webPushSubs.map(async (item) => {
+        try {
+          await webPush.sendNotification(item.subscription, payload, {
+            TTL: 3600,
+            urgency: 'high',
+          });
+          webPushSent += 1;
+        } catch (err) {
+          console.warn('[CallsPush] Missed call WebPush failed:', getErrorCode(err));
+        }
+      })
+    );
+  }
+
+  return { finalized: true, fcmSent, webPushSent };
 }
 
 export async function sendCallEndedSilentPush(
@@ -484,6 +911,38 @@ export async function handleNotifyCallRequest(params: {
     };
   }
 
+  const db = getAdminDb();
+  const eventType = typeof params.body?.event === 'string' ? params.body.event.trim() : '';
+
+  if (eventType === 'test_call') {
+    const testCallId = `test_call_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const callerName = String(params.body?.callerName || verified.name || 'Temple Cinema Test')
+      .trim()
+      .slice(0, 50);
+    const callerAvatar = String(params.body?.callerAvatar || '').trim().slice(0, 1000);
+    const sent = await sendIncomingCallPushToRecipients({
+      recipientUids: [verified.uid],
+      callId: testCallId,
+      mode: 'video',
+      isGroup: false,
+      callerUid: verified.uid,
+      callerName,
+      callerAvatar,
+      groupName: '',
+      fallbackSubs: params.fallbackSubs || [],
+      bypassPreferenceFilter: true,
+    });
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        testCall: true,
+        callId: testCallId,
+        ...sent,
+      },
+    };
+  }
+
   const callId = typeof params.body?.callId === 'string' ? params.body.callId.trim() : '';
   if (!VALID_CALL_ID_RE.test(callId)) {
     return {
@@ -492,7 +951,6 @@ export async function handleNotifyCallRequest(params: {
     };
   }
 
-  const db = getAdminDb();
   let callData: Record<string, unknown> | undefined;
   try {
     const snap = await db.collection('calls').doc(callId).get();
@@ -523,7 +981,6 @@ export async function handleNotifyCallRequest(params: {
     };
   }
 
-  const eventType = typeof params.body?.event === 'string' ? params.body.event.trim() : '';
   if (eventType === 'call_ended') {
     const endedRes = await sendCallEndedSilentPush(
       callId,
@@ -576,9 +1033,28 @@ export async function handleNotifyCallRequest(params: {
   const mode =
     params.body?.mode === 'video' || callData?.mode === 'video' ? 'video' : 'audio';
   const isGroup = Boolean(params.body?.isGroup ?? callData?.isGroup);
+  const groupId = String(params.body?.groupId || callData?.groupId || '').trim().slice(0, 128);
   const groupName = String(params.body?.groupName || callData?.groupName || '')
     .trim()
     .slice(0, 80);
+
+  if (eventType === 'call_cancelled' || eventType === 'call_missed') {
+    const missedRes = await finalizeMissedCallOnServer({
+      callId,
+      recipientUids,
+      mode,
+      isGroup,
+      groupId,
+      callerUid,
+      callerName,
+      callerAvatar,
+      fallbackSubs: params.fallbackSubs || [],
+    });
+    return {
+      status: 200,
+      body: { ok: true, callId, event: eventType, ...missedRes },
+    };
+  }
 
   if (activeRingLoops.has(callId)) {
     return {
@@ -612,7 +1088,22 @@ export async function handleNotifyCallRequest(params: {
 
       lastStatus = currentStatus;
       if (!RINGING_STATUSES.has(currentStatus)) {
-        await sendCallEndedSilentPush(callId, recipientUids, params.fallbackSubs || []);
+        if (currentStatus === 'cancelled' || currentStatus === 'missed') {
+          await finalizeMissedCallOnServer({
+            callId,
+            recipientUids,
+            mode,
+            isGroup,
+            groupId,
+            callerUid,
+            callerName,
+            callerAvatar,
+            fallbackSubs: params.fallbackSubs || [],
+          });
+          lastStatus = 'missed';
+        } else {
+          await sendCallEndedSilentPush(callId, recipientUids, params.fallbackSubs || []);
+        }
         break;
       }
 
@@ -632,6 +1123,19 @@ export async function handleNotifyCallRequest(params: {
       totalWebPushSent += sent.webPushSent;
 
       if (Date.now() - startedAt >= RING_DURATION_MS) {
+        // Server enforces 45s missed-call state transition even if the caller closed the app
+        await finalizeMissedCallOnServer({
+          callId,
+          recipientUids,
+          mode,
+          isGroup,
+          groupId,
+          callerUid,
+          callerName,
+          callerAvatar,
+          fallbackSubs: params.fallbackSubs || [],
+        });
+        lastStatus = 'missed';
         break;
       }
 
@@ -713,8 +1217,16 @@ export async function handleNotifyMessageRequest(params: {
       ? `/?openGroup=${encodeURIComponent(conversationId)}`
       : `/?openChat=${encodeURIComponent(verified.uid)}`;
 
+  const eligibleRecipients = await filterUidsByAlertPreference(recipientUids, 'message');
+  if (eligibleRecipients.length === 0) {
+    return {
+      status: 200,
+      body: { ok: true, fcmSent: 0, webPushSent: 0, suppressedByPreferences: true },
+    };
+  }
+
   const { fcmTokens, webPushSubs } = await fetchRecipientTokens(
-    recipientUids,
+    eligibleRecipients,
     params.fallbackSubs || []
   );
 
@@ -762,10 +1274,10 @@ export async function handleNotifyMessageRequest(params: {
             code === 'messaging/registration-token-not-registered' ||
             code === 'messaging/invalid-registration-token'
           ) {
-            const docId = fcmTokens[idx]?.docId;
-            if (docId) {
+            const docPath = fcmTokens[idx]?.docPath;
+            if (docPath) {
               staleDeletes.push(
-                db.collection('pushTokens').doc(docId).delete().catch(() => {})
+                db.doc(docPath).delete().catch(() => {})
               );
             }
           }

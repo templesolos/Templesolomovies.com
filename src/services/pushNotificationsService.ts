@@ -15,6 +15,53 @@ import type { NotificationType, SubmissionRecord } from '../types/cinema';
 
 const PUSH_TOKENS_COLLECTION = 'pushTokens';
 let cachedVapidPublicKey: string | null = null;
+let fcmTokenSavedFlag = false;
+const fcmStatusListeners = new Set<(saved: boolean) => void>();
+
+function notifyFcmTokenSaved(saved: boolean): void {
+  if (fcmTokenSavedFlag === saved) return;
+  fcmTokenSavedFlag = saved;
+  fcmStatusListeners.forEach((cb) => {
+    try {
+      cb(saved);
+    } catch {
+      // Ignore listener error
+    }
+  });
+}
+
+export function getFcmTokenSavedStatus(): boolean {
+  return fcmTokenSavedFlag;
+}
+
+export function subscribeFcmTokenStatus(listener: (saved: boolean) => void): () => void {
+  fcmStatusListeners.add(listener);
+  listener(fcmTokenSavedFlag);
+  return () => {
+    fcmStatusListeners.delete(listener);
+  };
+}
+
+export async function refreshFcmTokenSavedStatus(uid: string | null): Promise<boolean> {
+  if (!uid) {
+    notifyFcmTokenSaved(false);
+    return false;
+  }
+  try {
+    const snap = await getDocsFromServer(collection(db, 'users', uid, 'fcmTokens')).catch(() =>
+      getDocs(collection(db, 'users', uid, 'fcmTokens'))
+    );
+    const hasToken = snap.docs.some((d) => {
+      const tokenVal = (d.data() as { token?: unknown })?.token;
+      return typeof tokenVal === 'string' && tokenVal.trim().length > 0;
+    });
+    notifyFcmTokenSaved(hasToken);
+    return hasToken;
+  } catch (err) {
+    console.warn('[Push] refreshFcmTokenSavedStatus failed:', getFirebaseErrorCode(err));
+    return fcmTokenSavedFlag;
+  }
+}
 
 export function getFirebaseErrorCode(err: unknown): string {
   if (err && typeof err === 'object') {
@@ -129,16 +176,22 @@ async function getPushRegistration(): Promise<ServiceWorkerRegistration | null> 
     return null;
   }
   try {
+    // Prefer VitePWA's root /sw.js (which already imports /sw-music-notifications.js) so we never race or hijack / scope
     const existing = await navigator.serviceWorker.getRegistration('/');
     if (existing) return existing;
-    return await navigator.serviceWorker.register('/sw-music-notifications.js');
-  } catch (err) {
-    console.warn('[Push] Root SW lookup/register failed:', getFirebaseErrorCode(err));
-    try {
-      return await navigator.serviceWorker.ready;
-    } catch {
-      return null;
+    const readyPromise = navigator.serviceWorker.ready.catch(() => null);
+    const timed = new Promise<ServiceWorkerRegistration | null>((resolve) =>
+      window.setTimeout(() => resolve(null), 1500)
+    );
+    const readyReg = await Promise.race([readyPromise, timed]);
+    if (readyReg) return readyReg;
+    if (import.meta.env.DEV) {
+      return await navigator.serviceWorker.register('/sw-music-notifications.js', { scope: '/' });
     }
+    return null;
+  } catch (err) {
+    console.warn('[Push] Root SW lookup failed:', getFirebaseErrorCode(err));
+    return null;
   }
 }
 
@@ -147,6 +200,7 @@ async function getFcmServiceWorkerRegistration(): Promise<ServiceWorkerRegistrat
     return null;
   }
   try {
+    // Dedicated scope /firebase-cloud-messaging-push-scope prevents any scope collision with VitePWA /sw.js at /
     return await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
       scope: '/firebase-cloud-messaging-push-scope',
     });
@@ -258,6 +312,35 @@ export async function registerPushSubscriptionForUser(params: {
           kind: 'fcm',
           token: fcmToken,
         });
+
+        // Persist canonical per-user token doc at users/{uid}/fcmTokens/{tokenId}
+        const userTokenRef = doc(db, 'users', uid, 'fcmTokens', fcmTokenId);
+        try {
+          const existingUserToken = await getDocFromServer(userTokenRef).catch(() => null);
+          await setDoc(
+            userTokenRef,
+            {
+              tokenId: fcmTokenId,
+              uid,
+              token: fcmToken.slice(0, 2000),
+              platform: 'web',
+              userAgent: (navigator.userAgent || '').slice(0, 400),
+              updatedAt: serverTimestamp(),
+              createdAt:
+                existingUserToken?.exists() && existingUserToken.data()?.createdAt
+                  ? existingUserToken.data()?.createdAt
+                  : serverTimestamp(),
+            },
+            { merge: false }
+          );
+          notifyFcmTokenSaved(true);
+        } catch (userTokenErr) {
+          console.error(
+            '[Push] users/{uid}/fcmTokens write failed:',
+            getFirebaseErrorCode(userTokenErr),
+            userTokenErr
+          );
+        }
         fcmRegistered = true;
       }
     }

@@ -25,7 +25,10 @@ import { useBatterySaver } from './hooks/useBatterySaver';
 import { useDownloadManager } from './hooks/useDownloadManager';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { useMusicPlayer } from './contexts/MusicPlayerContext';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { db } from './lib/firebase';
 import { useCall } from './contexts/CallContext';
+import { CallDebugPanel } from './components/calls/CallDebugPanel';
 import { CallOverlay } from './components/calls/CallOverlay';
 import { voiceNotePlayer } from './utils/voiceNoteAudio';
 import {
@@ -143,6 +146,7 @@ import {
   subscribeMySubmissions,
 } from './services/submissionsService';
 import {
+  getFirebaseErrorCode,
   registerPushSubscriptionForUser,
   showBrowserMessageNotification,
 } from './services/pushNotificationsService';
@@ -886,7 +890,12 @@ export default function App() {
   const isLowNetwork = isLowDataActive;
   const { setBusyActivity, isMicBusy } = usePWAInstall();
   const { pauseMusic, currentTrack, isMiniDismissed } = useMusicPlayer();
-  const { isFullScreenCall, syncSocialSnapshot } = useCall();
+  const {
+    isFullScreenCall,
+    syncSocialSnapshot,
+    handleRootRingingSnapshot,
+    setRootCallListenerStatus,
+  } = useCall();
 
   useEffect(() => {
     voiceNotePlayer.registerExternalMediaPause(pauseMusic);
@@ -1196,6 +1205,45 @@ export default function App() {
     );
   }, [authReady, user, acceptedFriendUids]);
 
+  // Root incoming call listener (independent of active screen / Chat view)
+  useEffect(() => {
+    if (!authReady || !user) {
+      setRootCallListenerStatus(false, null);
+      return;
+    }
+    console.log('[Calls] listener started', { uid: user.uid });
+    setRootCallListenerStatus(true, null);
+
+    const q = query(
+      collection(db, 'calls'),
+      where('receiverId', '==', user.uid),
+      where('status', '==', 'ringing')
+    );
+
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        console.log('[Calls] snapshot received', {
+          uid: user.uid,
+          count: snap.docs.length,
+        });
+        setRootCallListenerStatus(true, null);
+        handleRootRingingSnapshot(snap);
+      },
+      (err) => {
+        const code = getFirebaseErrorCode(err);
+        console.error('[Calls] Incoming call listener error:', code, err);
+        setRootCallListenerStatus(false, code);
+        showNotice(`Incoming call listener error (${code})`);
+      }
+    );
+
+    return () => {
+      setRootCallListenerStatus(false, null);
+      unsub();
+    };
+  }, [authReady, user, handleRootRingingSnapshot, setRootCallListenerStatus, showNotice]);
+
   useEffect(() => {
     const groupById: Record<string, GroupConversation> = {};
     for (const g of groupConversations) {
@@ -1206,6 +1254,7 @@ export default function App() {
       acceptedFriendUids: new Set(acceptedFriendUids),
       myWhoCanCallMe: myMessengerUser?.whoCanCallMe || 'friends',
       groupById,
+      callAlertsEnabled: settings.notificationsEnabled && settings.callAlertsEnabled,
       onNotify: showNotice,
     });
   }, [
@@ -1213,16 +1262,17 @@ export default function App() {
     acceptedFriendUids,
     myMessengerUser?.whoCanCallMe,
     groupConversations,
+    settings.notificationsEnabled,
+    settings.callAlertsEnabled,
     showNotice,
     syncSocialSnapshot,
   ]);
 
   const unreadChatCount = useMemo(() => {
     if (!user) return 0;
-    const acceptedSet = new Set(acceptedFriendUids);
     const dmUnread = conversations.reduce((sum, conv) => {
       const partnerUid = conv.participants.find((id) => id !== user.uid);
-      if (!partnerUid || !acceptedSet.has(partnerUid) || blockedUids.has(partnerUid)) {
+      if (!partnerUid || blockedUids.has(partnerUid)) {
         return sum;
       }
       return sum + (conv.unreadCount[user.uid] || 0);
@@ -1232,7 +1282,7 @@ export default function App() {
       0
     );
     return dmUnread + groupUnread;
-  }, [user, conversations, groupConversations, acceptedFriendUids, blockedUids]);
+  }, [user, conversations, groupConversations, blockedUids]);
 
   const pendingFriendRequestsCount = useMemo(() => {
     if (!user) return 0;
@@ -1491,7 +1541,14 @@ export default function App() {
           typeof document !== 'undefined' &&
           !document.hidden &&
           activeMessengerPartner?.uid === senderUid;
-        if (!chatNotificationsEnabled || isViewingThisDm) continue;
+        if (
+          !chatNotificationsEnabled ||
+          !settings.notificationsEnabled ||
+          !settings.messageAlertsEnabled ||
+          isViewingThisDm
+        ) {
+          continue;
+        }
 
         if (!newestIncoming || ts > newestIncoming.ts) {
           newestIncoming = {
@@ -1532,7 +1589,14 @@ export default function App() {
           typeof document !== 'undefined' &&
           !document.hidden &&
           activeMessengerPartner === null;
-        if (!chatNotificationsEnabled || isViewingGroupThread) continue;
+        if (
+          !chatNotificationsEnabled ||
+          !settings.notificationsEnabled ||
+          !settings.messageAlertsEnabled ||
+          isViewingGroupThread
+        ) {
+          continue;
+        }
 
         if (!newestIncoming || ts > newestIncoming.ts) {
           newestIncoming = {
@@ -1583,6 +1647,8 @@ export default function App() {
     groupConversations,
     blockedUids,
     chatNotificationsEnabled,
+    settings.notificationsEnabled,
+    settings.messageAlertsEnabled,
     mainView,
     activeMessengerPartner,
     openIncomingChatTarget,
@@ -5340,6 +5406,7 @@ export default function App() {
       )}
 
       <CallOverlay />
+      {isAdmin && <CallDebugPanel />}
     </div>
   );
 }

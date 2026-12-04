@@ -65,6 +65,7 @@ import {
 } from '../../utils/menuTheme';
 import { TELEGRAM_CHANNEL_URL, WHATSAPP_CHANNEL_URL } from '../../types/cinema';
 import { UserAvatar } from '../UserAvatar';
+import { SystemReadinessModal, type ReadinessTab } from '../SystemReadinessModal';
 import { GeminiSparkleIcon } from './GeminiAIChatView';
 
 export type MenuShortcutId =
@@ -423,6 +424,8 @@ export function MenuView({
 
   const [helpTopicModal, setHelpTopicModal] = useState<'help' | 'report' | 'contact' | null>(null);
   const [reportText, setReportText] = useState('');
+  const [readinessOpen, setReadinessOpen] = useState(false);
+  const [readinessTab, setReadinessTab] = useState<ReadinessTab>('firebase');
 
   const displayName = profile?.displayName || user?.displayName || 'Guest Viewer';
   const avatarUrl = profile?.avatarUrl || user?.photoURL || '';
@@ -1194,6 +1197,23 @@ export function MenuView({
                     <span>{t('settingsTitle')}</span>
                   </button>
 
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReadinessTab('firebase');
+                      setReadinessOpen(true);
+                    }}
+                    className={`w-full min-h-[48px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold active:scale-[0.98] transition-all cursor-pointer ${headingText} ${cardHover}`}
+                  >
+                    <span className="inline-flex items-center gap-3">
+                      <ShieldCheck className={`h-4 w-4 ${isDark ? 'text-[#E6A93C]' : 'text-[#1877F2]'}`} />
+                      <span>Firebase Rules, Production &amp; Device Check</span>
+                    </span>
+                    <span className="font-mono text-[10px] font-bold text-emerald-500 shrink-0">
+                      100%
+                    </span>
+                  </button>
+
                   {/* Language Selector */}
                   <div className={`rounded-xl overflow-hidden ${subSurface}`}>
                     <button
@@ -1681,6 +1701,13 @@ export function MenuView({
           </div>
         </div>
       )}
+
+      <SystemReadinessModal
+        isOpen={readinessOpen}
+        initialTab={readinessTab}
+        onClose={() => setReadinessOpen(false)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

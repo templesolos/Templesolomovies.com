@@ -1945,6 +1945,32 @@ export function subscribeChatMessages(
     );
   };
 
+  const receiverMap = new Map<string, PrivateChatMessage>();
+  const qReceiver = query(
+    collection(db, 'messages'),
+    where('receiverId', '==', myUid),
+    orderBy('createdAt', 'asc'),
+    limit(200)
+  );
+  const unsubReceiver = onSnapshot(
+    qReceiver,
+    (snap) => {
+      receiverMap.clear();
+      for (const d of snap.docs) {
+        const mapped = mapChatMessage(d.id, d.data() as Record<string, unknown>);
+        if (mapped.chatId === chatId) {
+          receiverMap.set(mapped.messageId, mapped);
+          directMap.set(mapped.messageId, mapped);
+        }
+      }
+      directReady = true;
+      emitMerged();
+    },
+    (err) => {
+      console.warn('[PrivateChat listener] Receiver query warning:', err);
+    }
+  );
+
   const qDirect = query(
     collection(db, 'messages'),
     where('participants', 'array-contains', myUid),
@@ -1957,6 +1983,9 @@ export function subscribeChatMessages(
     qDirect,
     (snap) => {
       directMap.clear();
+      for (const [id, msg] of receiverMap.entries()) {
+        directMap.set(id, msg);
+      }
       for (const d of snap.docs) {
         const mapped = mapChatMessage(d.id, d.data() as Record<string, unknown>);
         directMap.set(mapped.messageId, mapped);
@@ -1996,6 +2025,7 @@ export function subscribeChatMessages(
   );
 
   return () => {
+    unsubReceiver();
     unsubDirect?.();
     unsubFallback?.();
     unsubLegacy();

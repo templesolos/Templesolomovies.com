@@ -122,7 +122,7 @@ export const NewReleasesRow = memo(function NewReleasesRow({
             return (
               <article
                 key={movie.id}
-                className="studio-card perf-card group w-[46vw] min-w-[162px] max-w-[210px] shrink-0 snap-start sm:w-auto sm:max-w-none flex flex-col overflow-hidden rounded-2xl md:hover:-translate-y-0.5"
+                className="studio-card perf-card group w-[46vw] min-w-[162px] max-w-[210px] shrink-0 snap-start sm:w-auto sm:max-w-none flex flex-col overflow-hidden rounded-2xl md:hover:-translate-y-0.5 hover:border-[#E6A93C]/45"
               >
                 <div
                   onClick={() => onSelectMovie(movie)}
@@ -138,9 +138,9 @@ export const NewReleasesRow = memo(function NewReleasesRow({
                   className="relative aspect-[3/4] w-full overflow-hidden bg-[#14141A] cursor-pointer"
                 >
                   <NewReleasePoster posterUrl={movie.posterUrl} title={movie.title} />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/25 to-black/20" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/28 to-black/15" />
 
-                  <span className="absolute top-2.5 left-2.5 font-mono text-[11px] font-semibold tabular-nums text-[#F5C563] drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]">
+                  <span className="absolute top-2.5 left-2.5 font-mono text-[11px] font-bold tabular-nums text-[#F5C563] drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]">
                     {movie.year}
                   </span>
 
@@ -168,7 +168,7 @@ export const NewReleasesRow = memo(function NewReleasesRow({
                   </button>
 
                   <div className="pointer-events-none hidden sm:flex absolute inset-0 items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
-                    <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-[#050507]/85 text-[#F5C563] shadow-lg">
+                    <span className="flex h-12 w-12 items-center justify-center rounded-full border border-[#F5C563]/65 bg-[#050507]/88 text-[#F5C563] shadow-[0_8px_24px_rgba(0,0,0,0.7)]">
                       <Play className="h-4.5 w-4.5 fill-current ml-0.5" aria-hidden="true" />
                     </span>
                   </div>

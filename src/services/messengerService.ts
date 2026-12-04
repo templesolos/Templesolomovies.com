@@ -250,6 +250,12 @@ function mapConversationMessage(id: string, d: Record<string, unknown>): Convers
     participantB: String(d.participantB || ''),
     participants: Array.isArray(d.participants) ? d.participants.map(String) : [],
     senderId: String(d.senderId || ''),
+    receiverId:
+      typeof d.receiverId === 'string' && d.receiverId.trim()
+        ? d.receiverId.trim()
+        : Array.isArray(d.participants)
+          ? d.participants.map(String).find((uid) => uid && uid !== String(d.senderId || ''))
+          : undefined,
     senderName: String(d.senderName || 'Member'),
     senderUsername:
       typeof d.senderUsername === 'string' && d.senderUsername.trim()
@@ -836,6 +842,7 @@ export async function uploadMessengerMedia(params: {
 }
 
 export async function sendConversationMessage(params: {
+  messageId?: string;
   sender: { uid: string; displayName: string; username?: string; avatarUrl?: string };
   recipient: { uid: string; displayName: string; avatarUrl?: string };
   type: ConversationMessageType;
@@ -850,6 +857,7 @@ export async function sendConversationMessage(params: {
   statusReplyRef?: StatusReplyRef;
 }): Promise<string> {
   const {
+    messageId: customMessageId,
     sender,
     recipient,
     type,
@@ -882,10 +890,19 @@ export async function sendConversationMessage(params: {
   })().slice(0, 300);
 
   const convRef = doc(db, 'conversations', conversationId);
-  const messageId = makeId('msg');
+  const messageId =
+    customMessageId && /^[a-zA-Z0-9_-]{1,128}$/.test(customMessageId)
+      ? customMessageId
+      : makeId('msg');
   const msgRef = doc(db, 'conversations', conversationId, 'messages', messageId);
 
   try {
+    if (customMessageId) {
+      const existingMsg = await getDoc(msgRef).catch(() => null);
+      if (existingMsg?.exists()) {
+        return conversationId;
+      }
+    }
     const convSnap = await getDoc(convRef).catch(() => null);
     const batch = writeBatch(db);
     const participantNames = {
@@ -950,6 +967,7 @@ export async function sendConversationMessage(params: {
       participantB,
       participants: [participantA, participantB],
       senderId: sender.uid,
+      ...(recipient.uid !== sender.uid ? { receiverId: recipient.uid } : {}),
       senderName: sender.displayName.slice(0, 40) || 'Member',
       type,
       content: cleanContent,
@@ -1483,6 +1501,7 @@ export async function createGroupConversation(params: {
 }
 
 export async function sendGroupMessage(params: {
+  messageId?: string;
   group: GroupConversation;
   sender: { uid: string; displayName: string; username?: string; avatarUrl?: string };
   type: ConversationMessageType;
@@ -1495,7 +1514,20 @@ export async function sendGroupMessage(params: {
   sharedMovie?: SharedMovieCard;
   sharedReel?: SharedReelCard;
 }): Promise<void> {
-  const { group, sender, type, content, mediaUrl, attachmentName, voiceDurationSec, voiceWaveform, callHistory, sharedMovie, sharedReel } = params;
+  const {
+    messageId: customMessageId,
+    group,
+    sender,
+    type,
+    content,
+    mediaUrl,
+    attachmentName,
+    voiceDurationSec,
+    voiceWaveform,
+    callHistory,
+    sharedMovie,
+    sharedReel,
+  } = params;
   const cleanContent = content.trim().slice(0, 2000);
   const previewText = (() => {
     if (type === 'voice_note') {
@@ -1509,9 +1541,18 @@ export async function sendGroupMessage(params: {
     return cleanContent || '👍';
   })().slice(0, 300);
 
-  const messageId = makeId('gmsg');
+  const messageId =
+    customMessageId && /^[a-zA-Z0-9_-]{1,128}$/.test(customMessageId)
+      ? customMessageId
+      : makeId('gmsg');
   const msgRef = doc(db, 'groupConversations', group.id, 'messages', messageId);
   const groupRef = doc(db, 'groupConversations', group.id);
+  if (customMessageId) {
+    const existingMsg = await getDoc(msgRef).catch(() => null);
+    if (existingMsg?.exists()) {
+      return;
+    }
+  }
   const batch = writeBatch(db);
 
   const nextUnread: Record<string, number> = {};

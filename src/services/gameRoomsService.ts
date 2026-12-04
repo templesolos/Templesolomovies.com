@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, getFreshIdToken, waitForAuthReady } from '../lib/firebase';
 import { getGameServerUrl, resolveApiUrl } from './cloudinary';
+import { getClientConfiguredIceServers, mergeIceServers } from '../utils/iceServers';
 import type { ArcadeGameId, ArcadeRoomParticipant } from '../types/cinema';
 
 export type GameRoomTransport = 'online' | 'bluetooth';
@@ -55,11 +56,6 @@ export interface CodedGameError extends Error {
 const VALID_GAME_IDS = new Set<ArcadeGameId>(['ludo', 'runner', 'football', 'blocks', 'whot']);
 const ROOM_CODE_REGEX = /^[A-Z0-9_-]{4,24}$/;
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-const DEFAULT_GAME_ICE_SERVERS: RTCIceServer[] = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun.relay.metered.ca:80' },
-];
 
 export function shouldUseFirestoreGameMode(): boolean {
   return !getGameServerUrl();
@@ -690,23 +686,24 @@ export async function findOrCreateQuickMatchRoom(params: {
 }
 
 export async function fetchGameIceServers(): Promise<RTCIceServer[]> {
+  const clientServers = getClientConfiguredIceServers();
   try {
     const token = await getFreshIdToken(false).catch(() => null);
-    if (!token) return DEFAULT_GAME_ICE_SERVERS;
+    if (!token) return clientServers;
     const res = await fetch(resolveApiUrl('/api/ice-servers'), {
       headers: { Authorization: `Bearer ${token}` },
     });
-    if (!res.ok) return DEFAULT_GAME_ICE_SERVERS;
+    if (!res.ok) return clientServers;
     const ct = (res.headers.get('content-type') || '').toLowerCase();
-    if (!ct.includes('application/json')) return DEFAULT_GAME_ICE_SERVERS;
+    if (!ct.includes('application/json')) return clientServers;
     const data = (await res.json()) as { iceServers?: RTCIceServer[] };
     if (Array.isArray(data?.iceServers) && data.iceServers.length > 0) {
-      return data.iceServers;
+      return mergeIceServers(clientServers, data.iceServers);
     }
   } catch {
-    // Gracefully fall back to public STUN servers when /api/ice-servers is unavailable
+    // Gracefully fall back to client-configured STUN + VITE_TURN_* servers
   }
-  return DEFAULT_GAME_ICE_SERVERS;
+  return clientServers;
 }
 
 export class GameWebRtcPeer {

@@ -7,6 +7,7 @@ import {
   Film,
   Play,
   Plus,
+  Star,
   Tv,
 } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -300,12 +301,16 @@ export const HeroSpotlight = memo(function HeroSpotlight({
               />
             )}
 
-            {/* Multi-Stop Optical Cinema Contrast Scrims */}
-            <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/55 to-black/25" />
+            {/* Multi-Stop Optical Cinema Contrast Scrims + Specular 24K Gold Stage Rim */}
+            <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/55 to-black/20" />
             <div className="absolute inset-0 bg-gradient-to-r from-[#050507]/95 via-[#050507]/45 to-transparent" />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-white/25 to-transparent"
+              className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#E6A93C]/55 to-transparent"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 rounded-[22px] ring-1 ring-inset ring-white/[0.06]"
             />
 
             {/* Top Row: Clean Editorial Kicker + Unboxed Live Telemetry + Carousel Arrows */}
@@ -325,8 +330,14 @@ export const HeroSpotlight = memo(function HeroSpotlight({
               </div>
 
               <div className="flex items-center gap-3">
-                <div className="hidden md:flex items-center gap-2.5 text-xs font-mono tabular-nums text-white/80 rounded-xl bg-[#050507]/85 border border-white/[0.08] px-3.5 py-2">
-                  <span>{totalMovies} titles</span>
+                {isHeroHovered && heroVideoReady && (
+                  <span className="hidden lg:inline-flex items-center gap-1.5 rounded-lg border border-[#E6A93C]/40 bg-[#050507]/85 px-2.5 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#F5C563]">
+                    <Film className="h-3 w-3" aria-hidden="true" />
+                    <span>Trailer Preview</span>
+                  </span>
+                )}
+                <div className="hidden md:flex items-center gap-2.5 text-xs font-mono tabular-nums text-white/85 rounded-xl bg-[#050507]/88 border border-white/[0.09] px-3.5 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+                  <span className="text-[#F5C563]">{totalMovies} titles</span>
                   <span aria-hidden="true" className="text-white/30">·</span>
                   <span>
                     {totalDownloads.toLocaleString()} {t('downloadsLabel')}
@@ -362,21 +373,26 @@ export const HeroSpotlight = memo(function HeroSpotlight({
             <div className="relative z-10 p-4 sm:p-8 lg:p-10 flex flex-col gap-5">
               <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 min-w-0">
                 <div key={currentMovie.id} className="max-w-2xl min-w-0 w-full animate-studio-rise">
-                  <h1 className="font-display text-3xl sm:text-5xl lg:text-[3.5rem] font-extrabold tracking-tight text-white leading-[1.04] text-balance break-words drop-shadow-[0_4px_20px_rgba(0,0,0,0.65)]">
+                  <h1 className="font-display text-3xl sm:text-5xl lg:text-[3.6rem] font-extrabold tracking-tight text-white leading-[1.03] text-balance break-words drop-shadow-[0_6px_24px_rgba(0,0,0,0.75)]">
                     {currentMovie.title}
                   </h1>
 
                   <div className="mt-3 flex flex-wrap items-center gap-2.5 text-xs sm:text-sm font-medium text-[#E4E4E7]/90 font-mono tabular-nums">
-                    <span className="text-[#F5C563] font-semibold">{currentMovie.year}</span>
+                    <span className="text-[#F5C563] font-bold">{currentMovie.year}</span>
                     <span aria-hidden="true" className="text-white/35">·</span>
                     <span>{currentMovie.genre}</span>
                     <span aria-hidden="true" className="text-white/35">·</span>
                     <span>{currentMovie.quality}</span>
                     <span aria-hidden="true" className="text-white/35">·</span>
                     <span>{currentMovie.duration}</span>
+                    <span aria-hidden="true" className="text-white/35">·</span>
+                    <span className="inline-flex items-center gap-1 text-[#F5C563]">
+                      <Star className="h-3.5 w-3.5 fill-[#F5C563]" aria-hidden="true" />
+                      <span>{(currentMovie.imdbRating ?? 8.2).toFixed(1)}</span>
+                    </span>
                   </div>
 
-                  <p className="hidden sm:block mt-3 text-sm sm:text-[15px] text-white/75 leading-relaxed line-clamp-2 max-w-xl">
+                  <p className="hidden sm:block mt-3 text-sm sm:text-[15px] text-white/80 leading-relaxed line-clamp-2 max-w-xl">
                     {currentMovie.synopsis}
                   </p>
 
