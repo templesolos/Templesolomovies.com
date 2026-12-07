@@ -37,7 +37,13 @@ import {
   storage,
   waitForAuthReady,
 } from '../lib/firebase';
-import { uploadToCloudinaryUnsigned } from './cloudinary';
+import {
+  compressPosterIfNeeded,
+  hydrateCloudinaryConfigFromServer,
+  inferUploadMimeType,
+  uploadToCloudinaryUnsigned,
+} from './cloudinary';
+import { deriveCloudinaryPosterUrl } from '../utils/reelMedia';
 import {
   extractMentionUsernames,
   generateUsernameSuggestions,
@@ -808,17 +814,76 @@ export async function uploadAvatarToStorage(
   file: File,
   onProgress?: (pct: number) => void
 ): Promise<string> {
-  if (!file.type.startsWith('image/')) {
+  const mime = (file.type || '').toLowerCase();
+  const isImage =
+    mime.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|avif|bmp|heic|heif)$/i.test(file.name || '');
+  if (!isImage) {
     throw new Error('Please choose a valid image file (JPG, PNG, or WebP).');
   }
+
+  let preparedFile = file;
   if (file.size > MAX_AVATAR_BYTES) {
+    preparedFile = await compressPosterIfNeeded(file, 4.5 * 1024 * 1024, true, 1080);
+  }
+  if (preparedFile.size <= 0 || preparedFile.size > MAX_AVATAR_BYTES) {
     throw new Error('Avatar image must be 5 MB or smaller.');
   }
-  const cldResult = await uploadToCloudinaryUnsigned(file, {
-    folder: `temple-cinema/avatars/${uid}`,
-    onProgress,
-  });
-  return cldResult.secure_url;
+
+  const ext = (preparedFile.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+  const storagePath = `avatars/${uid}/${makeId('avatar')}.${ext}`;
+  const contentType = inferUploadMimeType(preparedFile);
+
+  try {
+    const storageRef = ref(storage, storagePath);
+    const task = uploadBytesResumable(storageRef, preparedFile, {
+      contentType: contentType.startsWith('image/') ? contentType : 'image/jpeg',
+    });
+
+    const url = await new Promise<string>((resolve, reject) => {
+      let stallTimer: number | null = null;
+      const resetStall = () => {
+        if (stallTimer !== null) window.clearTimeout(stallTimer);
+        stallTimer = window.setTimeout(() => {
+          task.cancel();
+          reject(new Error('Storage avatar upload stalled'));
+        }, 25_000);
+      };
+      resetStall();
+
+      task.on(
+        'state_changed',
+        (snap) => {
+          resetStall();
+          if (snap.totalBytes > 0) {
+            onProgress?.(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
+          }
+        },
+        (err) => {
+          if (stallTimer !== null) window.clearTimeout(stallTimer);
+          reject(err);
+        },
+        async () => {
+          if (stallTimer !== null) window.clearTimeout(stallTimer);
+          try {
+            const dlUrl = await getDownloadURL(task.snapshot.ref);
+            resolve(dlUrl);
+          } catch (dlErr) {
+            reject(dlErr);
+          }
+        }
+      );
+    });
+
+    return url;
+  } catch {
+    await hydrateCloudinaryConfigFromServer().catch(() => null);
+    const cldResult = await uploadToCloudinaryUnsigned(preparedFile, {
+      folder: `temple-cinema/avatars/${uid}`,
+      onProgress,
+    });
+    return cldResult.secure_url;
+  }
 }
 
 export async function isFollowingUser(myUid: string, targetUid: string): Promise<boolean> {
@@ -1018,11 +1083,26 @@ export async function validateMp4ReelFile(file: File): Promise<{ durationSec: nu
       const durationSec = await new Promise<number>((resolve, reject) => {
         const video = document.createElement('video');
         video.preload = 'metadata';
+        let settled = false;
         const cleanup = () => {
+          window.clearTimeout(timer);
           video.onloadedmetadata = null;
           video.onerror = null;
         };
+        const timer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(
+            createCodedError(
+              'reel/metadata-timeout',
+              'Reading video duration timed out. Please try an MP4 or WEBM clip.'
+            )
+          );
+        }, 15_000);
         video.onloadedmetadata = () => {
+          if (settled) return;
+          settled = true;
           const d = Number(video.duration);
           cleanup();
           if (!Number.isFinite(d) || d <= 0) {
@@ -1032,6 +1112,8 @@ export async function validateMp4ReelFile(file: File): Promise<{ durationSec: nu
           resolve(d);
         };
         video.onerror = () => {
+          if (settled) return;
+          settled = true;
           cleanup();
           reject(
             createCodedError(
@@ -1060,6 +1142,82 @@ export async function validateMp4ReelFile(file: File): Promise<{ durationSec: nu
   }
 }
 
+function resolveReelFileExtension(file: File): string {
+  const match = /\.(mp4|webm|mov|m4v)$/i.exec(file.name || '');
+  if (match?.[1]) return match[1].toLowerCase();
+  const mime = (file.type || '').toLowerCase();
+  if (mime.includes('webm')) return 'webm';
+  if (mime.includes('quicktime')) return 'mov';
+  return 'mp4';
+}
+
+async function uploadReelThumbnailBestEffort(params: {
+  thumbnailBlob: Blob;
+  uid: string;
+  reelId: string;
+  signal?: AbortSignal;
+  getAuthToken?: (forceRefresh?: boolean) => Promise<string | null>;
+}): Promise<string> {
+  const { thumbnailBlob, uid, reelId, signal, getAuthToken } = params;
+  const rawThumbFile = new File([thumbnailBlob], `${reelId}_thumb.jpg`, { type: 'image/jpeg' });
+  const thumbFile = await compressPosterIfNeeded(rawThumbFile, 800 * 1024, true, 720).catch(() => rawThumbFile);
+  if (thumbFile.size <= 0 || thumbFile.size > 5 * 1024 * 1024) {
+    return '';
+  }
+
+  const thumbPath = `reels/${uid}/${reelId}_thumb.jpg`;
+  try {
+    const thumbRef = ref(storage, thumbPath);
+    const task = uploadBytesResumable(thumbRef, thumbFile, {
+      contentType: 'image/jpeg',
+      customMetadata: { userId: uid, reelId },
+    });
+    const url = await new Promise<string>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        task.cancel();
+        reject(new Error('Thumbnail upload stalled'));
+      }, 20_000);
+      const onAbort = () => {
+        window.clearTimeout(timer);
+        task.cancel();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      task.on(
+        'state_changed',
+        undefined,
+        (err) => {
+          window.clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+        async () => {
+          window.clearTimeout(timer);
+          signal?.removeEventListener('abort', onAbort);
+          try {
+            resolve(await getDownloadURL(task.snapshot.ref));
+          } catch (dlErr) {
+            reject(dlErr);
+          }
+        }
+      );
+    });
+    return url;
+  } catch {
+    if (signal?.aborted) return '';
+    try {
+      await hydrateCloudinaryConfigFromServer().catch(() => null);
+      const cldThumb = await uploadToCloudinaryUnsigned(thumbFile, {
+        folder: `temple-cinema/reels/${uid}/thumbs`,
+        signal,
+        getAuthToken,
+      });
+      return cldThumb.secure_url || '';
+    } catch {
+      return '';
+    }
+  }
+}
+
 export async function uploadReelVideo(params: {
   file: File;
   title?: string;
@@ -1078,8 +1236,11 @@ export async function uploadReelVideo(params: {
 }): Promise<ReelPost> {
   const {
     file,
+    title,
     caption,
+    thumbnailBlob,
     durationSec,
+    movie,
     authorUid,
     authorName,
     authorUsername,
@@ -1134,23 +1295,27 @@ export async function uploadReelVideo(params: {
     throw createCodedError(code, message);
   }
 
-  // Step 3: Upload video to Storage at reels/{uid}/{timestamp}.mp4 and get download URL
+  const reelRef = doc(collection(db, 'reels'));
+  const reelId = reelRef.id;
   const timestamp = Date.now();
-  const storagePath = `reels/${effectiveUid}/${timestamp}.mp4`;
+  const ext = resolveReelFileExtension(file);
+  let storagePath = `reels/${effectiveUid}/${timestamp}_${reelId}.${ext}`;
   if (storagePath.length > 300) {
     const err = createCodedError('reel/invalid-storage-path', 'Storage path exceeds 300 characters.');
     console.error(err.code, err.message);
     throw err;
   }
 
-  const reelRef = doc(collection(db, 'reels'));
-  const reelId = reelRef.id;
   const storageRef = ref(storage, storagePath);
+  const resolvedVideoMime = inferUploadMimeType(file);
+  const videoContentType = resolvedVideoMime.startsWith('video/') ? resolvedVideoMime : 'video/mp4';
 
-  onStatus?.('Uploading Reel video to Firebase Storage...');
+  onStatus?.('Uploading Reel video...');
   onProgress?.(2);
 
   let videoUrl = '';
+  let uploadedToFirebase = false;
+
   try {
     videoUrl = await new Promise<string>((resolve, reject) => {
       if (signal?.aborted) {
@@ -1159,14 +1324,26 @@ export async function uploadReelVideo(params: {
       }
 
       const uploadTask = uploadBytesResumable(storageRef, file, {
-        contentType: file.type && file.type.startsWith('video/') ? file.type : 'video/mp4',
+        contentType: videoContentType,
         customMetadata: {
           userId: effectiveUid,
           reelId,
         },
       });
 
+      let stallTimer: number | null = null;
+      let lastBytes = 0;
+      const resetStall = () => {
+        if (stallTimer !== null) window.clearTimeout(stallTimer);
+        stallTimer = window.setTimeout(() => {
+          uploadTask.cancel();
+          reject(createCodedError('reel/storage-stalled', 'Storage upload stalled for 25 seconds.'));
+        }, 25_000);
+      };
+      resetStall();
+
       const onAbort = () => {
+        if (stallTimer !== null) window.clearTimeout(stallTimer);
         uploadTask.cancel();
       };
       signal?.addEventListener('abort', onAbort, { once: true });
@@ -1174,16 +1351,22 @@ export async function uploadReelVideo(params: {
       uploadTask.on(
         'state_changed',
         (snapshot) => {
+          if (snapshot.bytesTransferred > lastBytes) {
+            lastBytes = snapshot.bytesTransferred;
+            resetStall();
+          }
           if (snapshot.totalBytes > 0) {
-            const pct = Math.min(95, Math.max(2, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 95)));
+            const pct = Math.min(92, Math.max(2, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 92)));
             onProgress?.(pct);
           }
         },
         (err) => {
+          if (stallTimer !== null) window.clearTimeout(stallTimer);
           signal?.removeEventListener('abort', onAbort);
           reject(err);
         },
         async () => {
+          if (stallTimer !== null) window.clearTimeout(stallTimer);
           signal?.removeEventListener('abort', onAbort);
           try {
             const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
@@ -1194,39 +1377,109 @@ export async function uploadReelVideo(params: {
         }
       );
     });
-  } catch (err) {
-    const { code, message } = extractFirebaseErrorDetails(err);
-    console.error(code, message);
-    throw createCodedError(code, message);
+    uploadedToFirebase = true;
+  } catch (storageErr) {
+    const { code, message } = extractFirebaseErrorDetails(storageErr);
+    if (signal?.aborted || code === 'reel/cancelled' || code === 'storage/canceled') {
+      if (code === 'reel/storage-stalled' && !signal?.aborted) {
+        // Fall through cleanly to Cloudinary on stall
+      } else {
+        throw createCodedError('reel/cancelled', 'Reel upload cancelled.');
+      }
+    }
+
+    try {
+      onStatus?.('Switching Reel upload to Cloudinary CDN...');
+      await hydrateCloudinaryConfigFromServer().catch(() => null);
+      const cldRes = await uploadToCloudinaryUnsigned(file, {
+        folder: `temple-cinema/reels/${effectiveUid}`,
+        chunkSizeBytes: 5 * 1024 * 1024,
+        signal,
+        getAuthToken,
+        onProgress: (pct) => onProgress?.(Math.min(92, Math.max(5, Math.round(pct * 0.92)))),
+        onStatus,
+      });
+      videoUrl = cldRes.secure_url;
+      storagePath = `cloudinary/${cldRes.public_id}`.slice(0, 300);
+    } catch (cldErr) {
+      const cldDetails = extractFirebaseErrorDetails(cldErr);
+      const finalMsg =
+        cldDetails.message && cldDetails.message !== message
+          ? `${cldDetails.message} (Storage: ${message})`
+          : message || cldDetails.message;
+      console.error(code, finalMsg);
+      throw createCodedError(code, finalMsg);
+    }
   }
 
-  // Step 4: Validate field lengths and write reels/{reelId} + profiles/{uid}.reelsCount in one writeBatch
+  if (signal?.aborted) {
+    if (uploadedToFirebase) {
+      await deleteObject(storageRef).catch(() => {});
+    }
+    throw createCodedError('reel/cancelled', 'Reel upload cancelled.');
+  }
+
+  let uploadedThumbUrl = '';
+  if (thumbnailBlob && thumbnailBlob.size > 0) {
+    onStatus?.('Uploading cover frame...');
+    onProgress?.(94);
+    uploadedThumbUrl = await uploadReelThumbnailBestEffort({
+      thumbnailBlob,
+      uid: effectiveUid,
+      reelId,
+      signal,
+      getAuthToken,
+    });
+  }
+  if (!uploadedThumbUrl && !uploadedToFirebase) {
+    uploadedThumbUrl = deriveCloudinaryPosterUrl(videoUrl) || '';
+  }
+
+  // Step 4: Validate field lengths strictly matching firestore.rules isValidReel
   const cleanAuthorName = authorName.trim().slice(0, 40) || 'Member';
   const cleanAvatarUrl = authorAvatarUrl.trim().slice(0, 1000);
   const cleanCaption = caption.trim().slice(0, 400);
   const cleanVideoUrl = videoUrl.trim();
+  const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 120) : '';
+  const cleanUsername =
+    typeof authorUsername === 'string' && authorUsername.trim().length >= 3
+      ? authorUsername.trim().toLowerCase().slice(0, 30)
+      : '';
+  const cleanThumbUrl = uploadedThumbUrl.trim().slice(0, 1000);
+  const rawMovieId = movie?.id ? String(movie.id).trim().slice(0, 128) : '';
+  const cleanMovieId = /^[a-zA-Z0-9._:-]{1,128}$/.test(rawMovieId) ? rawMovieId : '';
+  const cleanMovieTitle =
+    cleanMovieId && movie?.title ? String(movie.title).trim().slice(0, 140) : '';
+  const cleanMoviePosterUrl =
+    cleanMovieId && movie?.posterUrl ? String(movie.posterUrl).trim().slice(0, 1000) : '';
 
   if (cleanAuthorName.length < 1 || cleanAuthorName.length > 40) {
     const err = createCodedError('reel/invalid-author-name', 'Author name must be 1 to 40 characters.');
     console.error(err.code, err.message);
-    await deleteObject(storageRef).catch(() => {});
+    if (uploadedToFirebase) await deleteObject(storageRef).catch(() => {});
     throw err;
   }
   if (!cleanVideoUrl || cleanVideoUrl.length > 1200) {
     const err = createCodedError('reel/invalid-video-url', 'Download URL must be 1 to 1200 characters.');
     console.error(err.code, err.message);
-    await deleteObject(storageRef).catch(() => {});
+    if (uploadedToFirebase) await deleteObject(storageRef).catch(() => {});
     throw err;
   }
 
-  const docPayload = {
+  const docPayload: Record<string, unknown> = {
     reelId,
     authorUid: effectiveUid,
     authorName: cleanAuthorName,
+    ...(cleanUsername ? { authorUsername: cleanUsername } : {}),
     authorAvatarUrl: cleanAvatarUrl,
     videoUrl: cleanVideoUrl,
     storagePath,
     caption: cleanCaption,
+    ...(cleanTitle ? { title: cleanTitle } : {}),
+    ...(cleanThumbUrl ? { thumbnailUrl: cleanThumbUrl } : {}),
+    ...(cleanMovieId ? { movieId: cleanMovieId } : {}),
+    ...(cleanMovieTitle ? { movieTitle: cleanMovieTitle } : {}),
+    ...(cleanMoviePosterUrl ? { moviePosterUrl: cleanMoviePosterUrl } : {}),
     durationSec: Number(validatedDuration),
     fileSizeBytes: Number(file.size),
     likesCount: 0,
@@ -1270,11 +1523,13 @@ export async function uploadReelVideo(params: {
   } catch (err) {
     const { code, message } = extractFirebaseErrorDetails(err);
     console.error(code, message);
-    try {
-      await deleteObject(storageRef);
-    } catch (cleanupErr) {
-      const cleanupDetails = extractFirebaseErrorDetails(cleanupErr);
-      console.error(cleanupDetails.code, cleanupDetails.message);
+    if (uploadedToFirebase) {
+      try {
+        await deleteObject(storageRef);
+      } catch (cleanupErr) {
+        const cleanupDetails = extractFirebaseErrorDetails(cleanupErr);
+        console.error(cleanupDetails.code, cleanupDetails.message);
+      }
     }
     throw createCodedError(code, message);
   }
@@ -1283,10 +1538,16 @@ export async function uploadReelVideo(params: {
     reelId,
     authorUid: effectiveUid,
     authorName: cleanAuthorName,
+    ...(cleanUsername ? { authorUsername: cleanUsername } : {}),
     authorAvatarUrl: cleanAvatarUrl,
     videoUrl: cleanVideoUrl,
     storagePath,
     caption: cleanCaption,
+    ...(cleanTitle ? { title: cleanTitle } : {}),
+    ...(cleanThumbUrl ? { thumbnailUrl: cleanThumbUrl } : {}),
+    ...(cleanMovieId ? { movieId: cleanMovieId } : {}),
+    ...(cleanMovieTitle ? { movieTitle: cleanMovieTitle } : {}),
+    ...(cleanMoviePosterUrl ? { moviePosterUrl: cleanMoviePosterUrl } : {}),
     durationSec: Number(validatedDuration),
     fileSizeBytes: Number(file.size),
     likesCount: 0,

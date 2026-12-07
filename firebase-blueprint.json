@@ -2499,7 +2499,7 @@
         "toUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "participantUids": { "type": "array" },
         "kind": { "type": "string", "enum": ["offer", "answer", "ice", "ringing", "decline", "cancel", "end", "busy", "state"] },
-        "payloadJson": { "type": "string", "minLength": 0, "maxLength": 16000 },
+        "payloadJson": { "type": "string", "minLength": 0, "maxLength": 65536 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["signalId", "callId", "fromUid", "toUid", "participantUids", "kind", "payloadJson", "createdAt"]

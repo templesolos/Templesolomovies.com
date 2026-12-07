@@ -13,7 +13,6 @@ import {
   Play,
   RotateCcw,
   ShieldCheck,
-  Smartphone,
   Trash2,
   Upload,
   Video,
@@ -33,6 +32,7 @@ import {
   CloudinaryStorageRejectedError,
   CloudinaryUploadPausedError,
   compressPosterIfNeeded,
+  getCloudinaryAutoPosterUrl,
   getCloudinaryConfig,
   hydrateCloudinaryConfigFromServer,
   inferMediaMimeType,
@@ -201,10 +201,13 @@ export function AdminUploadModal({
   const [uploadStatusNote, setUploadStatusNote] = useState('');
   const [uploadSpeedText, setUploadSpeedText] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [isDraggingPoster, setIsDraggingPoster] = useState(false);
+  const [isDraggingVideo, setIsDraggingVideo] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const pauseControllerRef = useRef<AbortController | null>(null);
   const compressAbortRef = useRef<AbortController | null>(null);
   const firebaseUploadRef = useRef<ResumableUploadController | null>(null);
+  const firebasePosterRef = useRef<ResumableUploadController | null>(null);
 
   const posterInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
@@ -224,10 +227,6 @@ export function AdminUploadModal({
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  const [apkUploading, setApkUploading] = useState(false);
-  const [apkError, setApkError] = useState<string | null>(null);
-  const apkInputRef = useRef<HTMLInputElement | null>(null);
-
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -239,13 +238,13 @@ export function AdminUploadModal({
       if (cfg.uploadPreset) setPresetInput(cfg.uploadPreset);
     });
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isUploading && !apkUploading) {
+      if (e.key === 'Escape' && !isUploading) {
         onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, isUploading, apkUploading]);
+  }, [isOpen, isUploading]);
 
   useEffect(() => {
     const syncConn = () => {
@@ -267,7 +266,7 @@ export function AdminUploadModal({
     };
   }, [wifiOnlyUpload, isUploading]);
 
-  const { setBusyActivity, hasApkFile, apkSizeBytes, refreshApkStatus } = usePWAInstall();
+  const { setBusyActivity } = usePWAInstall();
 
   useEffect(() => {
     setBusyActivity('upload', isUploading);
@@ -360,6 +359,14 @@ export function AdminUploadModal({
       (probe as HTMLVideoElement).muted = true;
     }
     const probeUrl = URL.createObjectURL(file);
+    let probeCleaned = false;
+    const cleanupProbeUrl = () => {
+      if (probeCleaned) return;
+      probeCleaned = true;
+      window.clearTimeout(probeSafetyTimer);
+      URL.revokeObjectURL(probeUrl);
+    };
+    const probeSafetyTimer = window.setTimeout(cleanupProbeUrl, 15_000);
     probe.src = probeUrl;
     probe.onloadedmetadata = () => {
       if (probe.duration && Number.isFinite(probe.duration)) {
@@ -370,13 +377,13 @@ export function AdminUploadModal({
           return;
         }
       }
-      URL.revokeObjectURL(probeUrl);
+      cleanupProbeUrl();
     };
     if (!detectedAudio) {
       const videoProbe = probe as HTMLVideoElement;
       videoProbe.onseeked = () => {
         try {
-          if (!posterFile && videoProbe.videoWidth > 0 && videoProbe.videoHeight > 0) {
+          if (videoProbe.videoWidth > 0 && videoProbe.videoHeight > 0) {
             const canvas = document.createElement('canvas');
             canvas.width = videoProbe.videoWidth;
             canvas.height = videoProbe.videoHeight;
@@ -391,11 +398,14 @@ export function AdminUploadModal({
                     });
                     setPosterFile((prev) => {
                       if (prev) return prev;
-                      setPosterPreviewUrl(URL.createObjectURL(captured));
+                      setPosterPreviewUrl((oldUrl) => {
+                        if (oldUrl) URL.revokeObjectURL(oldUrl);
+                        return URL.createObjectURL(captured);
+                      });
                       return captured;
                     });
                   }
-                  URL.revokeObjectURL(probeUrl);
+                  cleanupProbeUrl();
                 },
                 'image/jpeg',
                 0.88
@@ -406,11 +416,11 @@ export function AdminUploadModal({
         } catch {
           // Ignore unsupported codec frame capture failures
         }
-        URL.revokeObjectURL(probeUrl);
+        cleanupProbeUrl();
       };
-      videoProbe.onerror = () => URL.revokeObjectURL(probeUrl);
+      videoProbe.onerror = cleanupProbeUrl;
     } else {
-      probe.onerror = () => URL.revokeObjectURL(probeUrl);
+      probe.onerror = cleanupProbeUrl;
     }
 
     if (file.size > MAX_MOVIE_UPLOAD_BYTES) {
@@ -498,6 +508,10 @@ export function AdminUploadModal({
   };
 
   const handleCancelUpload = () => {
+    if (firebasePosterRef.current) {
+      firebasePosterRef.current.cancel();
+      firebasePosterRef.current = null;
+    }
     if (firebaseUploadRef.current) {
       firebaseUploadRef.current.cancel();
       firebaseUploadRef.current = null;
@@ -664,6 +678,7 @@ export function AdminUploadModal({
     activeQuality: MovieQuality;
     video: File;
     poster: File | null;
+    signal: AbortSignal;
   }): Promise<Movie> => {
     if (!user) {
       throw new Error('Administrator sign-in required for Cloud Storage uploads.');
@@ -680,11 +695,38 @@ export function AdminUploadModal({
         uid: user.uid,
         file: preparedPoster,
         folderPrefix: 'uploads/posters',
+        signal: params.signal,
         onProgress: (prog) => setPosterProgress(prog.pct),
       });
-      const posterResult = await posterTask.promise;
-      finalPosterUrl = posterResult.downloadUrl;
-      setPosterProgress(100);
+      firebasePosterRef.current = posterTask;
+      try {
+        const posterResult = await posterTask.promise;
+        finalPosterUrl = posterResult.downloadUrl;
+        setPosterProgress(100);
+      } catch (posterErr) {
+        const code = (posterErr as { code?: string } | undefined)?.code;
+        if (params.signal.aborted || code === 'storage/canceled') {
+          throw posterErr;
+        }
+        console.warn('[AdminUploadModal] Poster upload to Cloud Storage failed, attempting fallback:', posterErr);
+        const cfg = await hydrateCloudinaryConfigFromServer();
+        if (cfg.isConfigured) {
+          try {
+            const cldPoster = await uploadToCloudinaryUnsigned(preparedPoster, {
+              folder: isMusicMode ? 'temple-cinema/music-covers' : 'temple-cinema/posters',
+              signal: params.signal,
+              onProgress: (pct) => setPosterProgress(pct),
+              getAuthToken: (force = false) => getIdToken(force),
+            });
+            finalPosterUrl = cldPoster.secure_url;
+            setPosterProgress(100);
+          } catch {
+            // Keep default poster if poster fallback also fails
+          }
+        }
+      } finally {
+        firebasePosterRef.current = null;
+      }
     }
 
     setUploadStatusNote(
@@ -721,12 +763,14 @@ export function AdminUploadModal({
       uid: user.uid,
       file: params.video,
       folderPrefix: isMusicMode ? 'uploads/music' : 'uploads/movies',
+      signal: params.signal,
       onProgress: handleProgress,
     });
     firebaseUploadRef.current = controller;
 
-    const uploadRes = await controller.promise;
-    firebaseUploadRef.current = null;
+    const uploadRes = await controller.promise.finally(() => {
+      firebaseUploadRef.current = null;
+    });
     setIsStalled(false);
     setVideoProgress(100);
 
@@ -756,11 +800,158 @@ export function AdminUploadModal({
       downloads: 0,
       featured: false,
       isSeeded: false,
+      cloudinaryUploaded: false,
       ownerUid: user.uid,
       createdAt: new Date().toISOString(),
     };
 
     let publishedMovie = newMovie;
+    try {
+      const token = await getIdToken();
+      if (token) {
+        const syncRes = await fetch(resolveApiUrl('/api/movies/cloudinary'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ ...newMovie, cloudinaryUploaded: false }),
+        });
+        if (syncRes.ok) {
+          const syncData = await safeReadJson<{ movie?: Movie }>(syncRes);
+          if (syncData?.movie) {
+            publishedMovie = {
+              ...syncData.movie,
+              ownerUid: syncData.movie.ownerUid || newMovie.ownerUid,
+            };
+          }
+        }
+      }
+    } catch {
+      // Static CDN deploy keeps movie synced via Firestore client SDK
+    }
+
+    return publishedMovie;
+  };
+
+  const uploadViaCloudinary = async (params: {
+    cleanTitle: string;
+    cleanDescription: string;
+    cleanDirector: string;
+    parsedYear: number;
+    parsedRating: number;
+    cleanRuntime: string;
+    cleanTrailer: string;
+    activeQuality: MovieQuality;
+    video: File;
+    poster: File | null;
+    signal: AbortSignal;
+    pauseSignal: AbortSignal;
+    resuming: boolean;
+  }): Promise<Movie> => {
+    const isMusicMode = uploadMediaKind === 'music';
+    const cfg = await hydrateCloudinaryConfigFromServer();
+    setCloudinaryConfig(cfg);
+    if (!cfg.isConfigured) {
+      throw new Error(
+        'Cloudinary preset is not configured. Enter your Cloud Name & Unsigned Upload Preset above or switch to Cloud Storage (2 GB).'
+      );
+    }
+
+    setUploadStatusNote(
+      params.resuming
+        ? 'Resuming upload to Cloudinary...'
+        : isMusicMode
+          ? 'Uploading Temple Music to Cloudinary...'
+          : 'Uploading poster and video to Cloudinary...'
+    );
+
+    const compressedPoster = params.poster
+      ? await compressPosterIfNeeded(params.poster, 280 * 1024, true)
+      : null;
+
+    const posterPromise = compressedPoster
+      ? uploadToCloudinaryUnsigned(compressedPoster, {
+          folder: isMusicMode ? 'temple-cinema/music-covers' : 'temple-cinema/posters',
+          onProgress: (pct) => setPosterProgress(pct),
+          signal: params.signal,
+          pauseSignal: params.pauseSignal,
+          getAuthToken: (force = false) => getIdToken(force),
+        }).catch((err) => {
+          if (
+            err instanceof CloudinaryUploadPausedError ||
+            params.pauseSignal.aborted ||
+            params.signal.aborted
+          ) {
+            throw err;
+          }
+          console.warn('[AdminUploadModal] Cloudinary poster upload failed, falling back to auto poster:', err);
+          return null;
+        })
+      : Promise.resolve(null);
+
+    const videoPromise = uploadToCloudinaryUnsigned(params.video, {
+      folder: isMusicMode ? 'temple-cinema/music' : 'temple-cinema/videos',
+      onProgress: (pct) => setVideoProgress(pct),
+      onStats: (stats) => setUploadSpeedText(formatUploadTelemetry(stats)),
+      signal: params.signal,
+      pauseSignal: params.pauseSignal,
+      getAuthToken: (force = false) => getIdToken(force),
+    });
+
+    const [posterRes, videoRes] = await Promise.all([posterPromise, videoPromise]);
+
+    const derivedRuntime =
+      runtime.trim() ||
+      (videoRes.duration && Number.isFinite(videoRes.duration)
+        ? formatDurationSeconds(videoRes.duration)
+        : params.cleanRuntime);
+
+    const cloudinaryAutoPosterUrl = !isMusicMode
+      ? getCloudinaryAutoPosterUrl(videoRes.secure_url)
+      : null;
+
+    const finalPosterUrl =
+      posterRes?.secure_url ||
+      cloudinaryAutoPosterUrl ||
+      (isMusicMode ? '/app-icon.jpg' : '/storage/posters/midnight_meridian_poster.jpg');
+
+    const movieId = `movie-cld-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const newMovie: Movie = {
+      id: movieId,
+      title: params.cleanTitle,
+      genre: isMusicMode ? 'Temple Music' : genre,
+      category: isMusicMode ? 'Music' : category,
+      mediaKind: isMusicMode ? 'music' : 'video',
+      ...(isMusicMode && artist.trim() ? { artist: artist.trim() } : {}),
+      ...(isMusicMode && musicSubGenre.trim() ? { musicGenre: musicSubGenre.trim() } : {}),
+      year: params.parsedYear,
+      duration: derivedRuntime,
+      quality: params.activeQuality,
+      director: params.cleanDirector,
+      uploader: defaultUploader || 'TempleSolo Admin',
+      synopsis: params.cleanDescription,
+      imdbRating: params.parsedRating,
+      ageRating,
+      posterUrl: finalPosterUrl,
+      backdropUrl: finalPosterUrl,
+      ...(params.cleanTrailer ? { trailerUrl: params.cleanTrailer } : {}),
+      videoUrl: videoRes.secure_url,
+      fileName: params.video.name || `${params.cleanTitle}.${isMusicMode ? 'mp3' : 'mp4'}`,
+      fileSizeBytes: videoRes.bytes || params.video.size,
+      mimeType: inferMediaMimeType(params.video),
+      downloads: 0,
+      featured: false,
+      isSeeded: false,
+      ...(user?.uid ? { ownerUid: user.uid } : {}),
+      cloudinaryPublicId: videoRes.public_id,
+      ...(posterRes?.public_id ? { posterPublicId: posterRes.public_id } : {}),
+      videoPublicId: videoRes.public_id,
+      cloudinaryUploaded: true,
+      createdAt: new Date().toISOString(),
+    };
+
+    let publishedMovie: Movie = newMovie;
     try {
       const token = await getIdToken();
       if (token) {
@@ -819,13 +1010,6 @@ export function AdminUploadModal({
     const effectiveTarget =
       isOverCloudinaryFreeLimit && uploadTarget === 'cloudinary' ? 'firebase' : uploadTarget;
 
-    if (effectiveTarget === 'cloudinary' && !cloudinaryConfig.isConfigured) {
-      setFormError(
-        'Enter your public Cloudinary Cloud Name & Unsigned Upload Preset above and click Save Preset, or switch to Cloud Storage (2 GB).'
-      );
-      return;
-    }
-
     if (posterFile) {
       const posterValidationError = validatePosterFile(posterFile);
       if (posterValidationError) {
@@ -868,6 +1052,17 @@ export function AdminUploadModal({
       return;
     }
 
+    if (effectiveTarget === 'cloudinary') {
+      const refreshed = await hydrateCloudinaryConfigFromServer();
+      setCloudinaryConfig(refreshed);
+      if (!refreshed.isConfigured && !user) {
+        setFormError(
+          'Enter your public Cloudinary Cloud Name & Unsigned Upload Preset above and click Save Preset, or switch to Cloud Storage (2 GB).'
+        );
+        return;
+      }
+    }
+
     const controller = new AbortController();
     const pauseController = new AbortController();
     abortControllerRef.current = controller;
@@ -884,263 +1079,215 @@ export function AdminUploadModal({
     setUploadStatusNote(resuming ? 'Resuming upload from saved parts...' : 'Preparing upload...');
     setUploadSpeedText('');
 
+    const sharedParams = {
+      cleanTitle,
+      cleanDescription,
+      cleanDirector,
+      parsedYear,
+      parsedRating,
+      cleanRuntime,
+      cleanTrailer,
+      activeQuality,
+      video: activeVideo,
+      poster: posterFile,
+    };
+
+    const isPauseOrAbort = (err: unknown) =>
+      err instanceof UploadPausedError ||
+      err instanceof CloudinaryUploadPausedError ||
+      pauseController.signal.aborted ||
+      controller.signal.aborted ||
+      (err as { code?: string } | undefined)?.code === 'storage/canceled';
+
+    const finishSuccess = (uploadedMovie: Movie, note: string) => {
+      onCreateMovie(uploadedMovie);
+      onNotify(note);
+      resetUploadForm();
+      setActiveTab('manage');
+    };
+
     try {
       if (effectiveTarget === 'firebase') {
-        const uploadedMovie = await uploadViaFirebaseStorage({
-          cleanTitle,
-          cleanDescription,
-          cleanDirector,
-          parsedYear,
-          parsedRating,
-          cleanRuntime,
-          cleanTrailer,
-          activeQuality,
-          video: activeVideo,
-          poster: posterFile,
-        });
-        onCreateMovie(uploadedMovie);
-        onNotify(
-          isMusicMode
-            ? `"${uploadedMovie.title}" published to Temple Music!`
-            : `"${uploadedMovie.title}" uploaded to Cloud Storage and published!`
-        );
-        resetUploadForm();
-        setActiveTab('manage');
-        return;
+        try {
+          const uploadedMovie = await uploadViaFirebaseStorage({
+            ...sharedParams,
+            signal: controller.signal,
+          });
+          finishSuccess(
+            uploadedMovie,
+            isMusicMode
+              ? `"${uploadedMovie.title}" published to Temple Music!`
+              : `"${uploadedMovie.title}" uploaded to Cloud Storage and published!`
+          );
+          return;
+        } catch (fbErr) {
+          if (isPauseOrAbort(fbErr)) throw fbErr;
+          console.warn('[AdminUploadModal] Cloud Storage upload failed, trying fallback:', fbErr);
+
+          if (!isOverCloudinaryFreeLimit) {
+            const cfg = await hydrateCloudinaryConfigFromServer();
+            setCloudinaryConfig(cfg);
+            if (cfg.isConfigured) {
+              setUploadTarget('cloudinary');
+              setVideoProgress(0);
+              setPosterProgress(0);
+              setUploadStatusNote('Cloud Storage unavailable — switching automatically to Cloudinary...');
+              try {
+                const cldMovie = await uploadViaCloudinary({
+                  ...sharedParams,
+                  signal: controller.signal,
+                  pauseSignal: pauseController.signal,
+                  resuming: false,
+                });
+                finishSuccess(
+                  cldMovie,
+                  isMusicMode
+                    ? `"${cldMovie.title}" published to Temple Music via Cloudinary!`
+                    : `"${cldMovie.title}" uploaded via Cloudinary fallback and published!`
+                );
+                return;
+              } catch (cldFallbackErr) {
+                if (isPauseOrAbort(cldFallbackErr)) throw cldFallbackErr;
+                console.warn('[AdminUploadModal] Cloudinary fallback failed, trying Vault Server:', cldFallbackErr);
+              }
+            }
+          }
+
+          try {
+            setUploadTarget('server');
+            setVideoProgress(0);
+            setUploadStatusNote('Switching automatically to Temple Vault Server...');
+            const vaultMovie = await uploadViaVaultServer({
+              ...sharedParams,
+              signal: controller.signal,
+              pauseSignal: pauseController.signal,
+            });
+            finishSuccess(vaultMovie, `"${vaultMovie.title}" uploaded via Temple Vault Server and published!`);
+            return;
+          } catch (vaultFallbackErr) {
+            if (isPauseOrAbort(vaultFallbackErr)) throw vaultFallbackErr;
+            if (vaultFallbackErr instanceof StaticHostUploadError) {
+              throw fbErr;
+            }
+            throw vaultFallbackErr;
+          }
+        }
       }
 
       if (effectiveTarget === 'server') {
         try {
           const uploadedMovie = await uploadViaVaultServer({
-            cleanTitle,
-            cleanDescription,
-            cleanDirector,
-            parsedYear,
-            parsedRating,
-            cleanRuntime,
-            cleanTrailer,
-            activeQuality,
-            video: activeVideo,
-            poster: posterFile,
+            ...sharedParams,
             signal: controller.signal,
             pauseSignal: pauseController.signal,
           });
-          onCreateMovie(uploadedMovie);
-          onNotify(
+          finishSuccess(
+            uploadedMovie,
             isMusicMode
               ? `"${uploadedMovie.title}" published to Temple Music!`
               : `"${uploadedMovie.title}" uploaded and published to Home, Trending, and Search!`
           );
-          resetUploadForm();
-          setActiveTab('manage');
           return;
         } catch (vaultErr) {
-          if (vaultErr instanceof StaticHostUploadError) {
+          if (isPauseOrAbort(vaultErr)) throw vaultErr;
+          console.warn('[AdminUploadModal] Vault server upload failed, switching to Cloud Storage:', vaultErr);
+          try {
             setUploadTarget('firebase');
+            setVideoProgress(0);
             setUploadStatusNote(
-              'Vault server unavailable — automatically switching to Cloud Storage (2 GB)...'
+              vaultErr instanceof StaticHostUploadError
+                ? 'Vault server unavailable — automatically switching to Cloud Storage (2 GB)...'
+                : 'Vault server interrupted — automatically switching to Cloud Storage (2 GB)...'
             );
             const uploadedMovie = await uploadViaFirebaseStorage({
-              cleanTitle,
-              cleanDescription,
-              cleanDirector,
-              parsedYear,
-              parsedRating,
-              cleanRuntime,
-              cleanTrailer,
-              activeQuality,
-              video: activeVideo,
-              poster: posterFile,
+              ...sharedParams,
+              signal: controller.signal,
             });
-            onCreateMovie(uploadedMovie);
-            onNotify(`"${uploadedMovie.title}" uploaded to Cloud Storage and published!`);
-            resetUploadForm();
-            setActiveTab('manage');
+            finishSuccess(uploadedMovie, `"${uploadedMovie.title}" uploaded to Cloud Storage and published!`);
             return;
+          } catch (fbFallbackErr) {
+            if (isPauseOrAbort(fbFallbackErr)) throw fbFallbackErr;
+            if (!isOverCloudinaryFreeLimit) {
+              const cfg = await hydrateCloudinaryConfigFromServer();
+              if (cfg.isConfigured) {
+                setUploadTarget('cloudinary');
+                setVideoProgress(0);
+                setUploadStatusNote('Trying Cloudinary direct upload...');
+                const cldMovie = await uploadViaCloudinary({
+                  ...sharedParams,
+                  signal: controller.signal,
+                  pauseSignal: pauseController.signal,
+                  resuming: false,
+                });
+                finishSuccess(cldMovie, `"${cldMovie.title}" uploaded via Cloudinary and published!`);
+                return;
+              }
+            }
+            throw fbFallbackErr;
           }
-          throw vaultErr;
         }
       }
 
-      setUploadStatusNote(
-        resuming
-          ? 'Resuming upload to Cloudinary...'
-          : isMusicMode
-          ? 'Uploading Temple Music to Cloudinary...'
-          : 'Uploading poster and video to Cloudinary...'
-      );
-      const compressedPoster = posterFile
-        ? await compressPosterIfNeeded(posterFile, 280 * 1024, true)
-        : null;
-      let posterRes: { secure_url: string; public_id: string } | null = null;
-      let videoRes;
       try {
-        [posterRes, videoRes] = await Promise.all([
-          compressedPoster
-            ? uploadToCloudinaryUnsigned(compressedPoster, {
-                folder: isMusicMode ? 'temple-cinema/music-covers' : 'temple-cinema/posters',
-                onProgress: (pct) => setPosterProgress(pct),
-                signal: controller.signal,
-                pauseSignal: pauseController.signal,
-                getAuthToken: (force = false) => getIdToken(force),
-              })
-            : Promise.resolve(null),
-          uploadToCloudinaryUnsigned(activeVideo, {
-            folder: isMusicMode ? 'temple-cinema/music' : 'temple-cinema/videos',
-            onProgress: (pct) => setVideoProgress(pct),
-            onStats: (stats) => setUploadSpeedText(formatUploadTelemetry(stats)),
+        const publishedMovie = await uploadViaCloudinary({
+          ...sharedParams,
+          signal: controller.signal,
+          pauseSignal: pauseController.signal,
+          resuming,
+        });
+        finishSuccess(
+          publishedMovie,
+          isMusicMode
+            ? `"${publishedMovie.title}" published to Temple Music!`
+            : `"${publishedMovie.title}" uploaded via Cloudinary and published to Home, Trending, and Search!`
+        );
+        return;
+      } catch (cloudErr) {
+        if (isPauseOrAbort(cloudErr)) throw cloudErr;
+        const reasonLabel =
+          cloudErr instanceof CloudinaryFileTooLargeError
+            ? 'size limit'
+            : cloudErr instanceof CloudinaryStorageRejectedError
+              ? 'storage/quota limit'
+              : 'upload error';
+        setPosterProgress(0);
+        setVideoProgress(0);
+        setUploadSpeedText('');
+
+        try {
+          setUploadTarget('server');
+          setUploadStatusNote(
+            `Cloudinary (${reasonLabel}) — automatically uploading to Temple Vault Server...`
+          );
+          const fallbackMovie = await uploadViaVaultServer({
+            ...sharedParams,
             signal: controller.signal,
             pauseSignal: pauseController.signal,
-            getAuthToken: (force = false) => getIdToken(force),
-          }),
-        ]);
-      } catch (cloudErr) {
-        if (
-          cloudErr instanceof CloudinaryUploadPausedError ||
-          pauseController.signal.aborted
-        ) {
-          throw cloudErr;
-        }
-        if (
-          cloudErr instanceof CloudinaryStorageRejectedError &&
-          !controller.signal.aborted
-        ) {
-          const reasonLabel =
-            cloudErr instanceof CloudinaryFileTooLargeError
-              ? 'size limit'
-              : 'storage/quota limit';
-          setUploadTarget('server');
-          setPosterProgress(0);
-          setVideoProgress(0);
-          setUploadSpeedText('');
-          setUploadStatusNote(
-            `Cloudinary rejected (${reasonLabel}) — automatically uploading to Temple Vault Server...`
-          );
-          onNotify(
-            `Cloudinary rejected upload (${reasonLabel}) — automatically switched to Temple Vault Server.`
-          );
-          try {
-            const fallbackMovie = await uploadViaVaultServer({
-              cleanTitle,
-              cleanDescription,
-              cleanDirector,
-              parsedYear,
-              parsedRating,
-              cleanRuntime,
-              cleanTrailer,
-              activeQuality,
-              video: activeVideo,
-              poster: posterFile,
-              signal: controller.signal,
-              pauseSignal: pauseController.signal,
-            });
-            onCreateMovie(fallbackMovie);
-            onNotify(
-              `"${fallbackMovie.title}" was automatically saved to Temple Vault Server after Cloudinary rejection!`
-            );
-            resetUploadForm();
-            setActiveTab('manage');
-            return;
-          } catch (fallbackErr) {
-            if (fallbackErr instanceof StaticHostUploadError) {
-              throw new Error(
-                `${cloudErr.message} Configure VITE_API_BASE_URL to enable automatic Temple Vault Server fallback on static hosts.`
-              );
-            }
-            throw fallbackErr;
-          }
-        }
-        throw cloudErr;
-      }
-
-      const derivedRuntime =
-        runtime.trim() ||
-        (videoRes.duration && Number.isFinite(videoRes.duration)
-          ? formatDurationSeconds(videoRes.duration)
-          : cleanRuntime);
-
-      const cloudinaryAutoPosterUrl =
-        !isMusicMode && videoRes.secure_url.includes('/video/upload/')
-          ? videoRes.secure_url
-              .replace('/video/upload/', '/video/upload/so_1,w_540,q_auto,f_jpg/')
-              .replace(/\.[^/.?#]+(\?.*)?$/i, '.jpg')
-          : null;
-
-      const finalPosterUrl =
-        posterRes?.secure_url ||
-        cloudinaryAutoPosterUrl ||
-        (isMusicMode ? '/app-icon.jpg' : '/storage/posters/midnight_meridian_poster.jpg');
-
-      const movieId = `movie-cld-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const newMovie: Movie = {
-        id: movieId,
-        title: cleanTitle,
-        genre: isMusicMode ? 'Temple Music' : genre,
-        category: isMusicMode ? 'Music' : category,
-        mediaKind: isMusicMode ? 'music' : 'video',
-        ...(isMusicMode && artist.trim() ? { artist: artist.trim() } : {}),
-        ...(isMusicMode && musicSubGenre.trim() ? { musicGenre: musicSubGenre.trim() } : {}),
-        year: parsedYear,
-        duration: derivedRuntime,
-        quality: activeQuality,
-        director: cleanDirector,
-        uploader: defaultUploader || 'TempleSolo Admin',
-        synopsis: cleanDescription,
-        imdbRating: parsedRating,
-        ageRating,
-        posterUrl: finalPosterUrl,
-        backdropUrl: finalPosterUrl,
-        ...(cleanTrailer ? { trailerUrl: cleanTrailer } : {}),
-        videoUrl: videoRes.secure_url,
-        fileName: activeVideo.name || `${cleanTitle}.${isMusicMode ? 'mp3' : 'mp4'}`,
-        fileSizeBytes: videoRes.bytes || activeVideo.size,
-        mimeType: inferMediaMimeType(activeVideo),
-        downloads: 0,
-        featured: false,
-        isSeeded: false,
-        ...(user?.uid ? { ownerUid: user.uid } : {}),
-        cloudinaryPublicId: videoRes.public_id,
-        ...(posterRes?.public_id ? { posterPublicId: posterRes.public_id } : {}),
-        videoPublicId: videoRes.public_id,
-        cloudinaryUploaded: true,
-        createdAt: new Date().toISOString(),
-      };
-
-      let publishedMovie: Movie = newMovie;
-      // Sync to backend so catalog survives restarts and across sessions
-      try {
-        const token = await getIdToken();
-        if (token) {
-          const syncRes = await fetch(resolveApiUrl('/api/movies/cloudinary'), {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify(newMovie),
           });
-          if (syncRes.ok) {
-            const syncData = await safeReadJson<{ movie?: Movie }>(syncRes);
-            if (syncData?.movie) {
-              publishedMovie = {
-                ...syncData.movie,
-                ownerUid: syncData.movie.ownerUid || newMovie.ownerUid,
-              };
-            }
+          finishSuccess(
+            fallbackMovie,
+            `"${fallbackMovie.title}" was automatically saved to Temple Vault Server!`
+          );
+          return;
+        } catch (vaultFallbackErr) {
+          if (isPauseOrAbort(vaultFallbackErr)) throw vaultFallbackErr;
+          if (user) {
+            setUploadTarget('firebase');
+            setVideoProgress(0);
+            setUploadStatusNote('Automatically switching to Cloud Storage (2 GB)...');
+            const fbMovie = await uploadViaFirebaseStorage({
+              ...sharedParams,
+              signal: controller.signal,
+            });
+            finishSuccess(fbMovie, `"${fbMovie.title}" uploaded to Cloud Storage and published!`);
+            return;
           }
+          if (vaultFallbackErr instanceof StaticHostUploadError) {
+            throw cloudErr;
+          }
+          throw vaultFallbackErr;
         }
-      } catch {
-        // Static CDN deploy keeps movie synced via Firestore client SDK
       }
-
-      onCreateMovie(publishedMovie);
-      onNotify(
-        isMusicMode
-          ? `"${publishedMovie.title}" published to Temple Music!`
-          : `"${publishedMovie.title}" uploaded via Cloudinary and published to Home, Trending, and Search!`
-      );
-      resetUploadForm();
-      setActiveTab('manage');
     } catch (err) {
       if (
         err instanceof UploadPausedError ||
@@ -1155,7 +1302,7 @@ export function AdminUploadModal({
         );
         return;
       }
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted || (err as { code?: string } | undefined)?.code === 'storage/canceled') {
         setFormError(null);
         setUploadStatusNote('');
         return;
@@ -1223,58 +1370,6 @@ export function AdminUploadModal({
     onNotify(`Deleted "${movie.title}" from catalog.`);
   };
 
-  const handleUploadApk = async (file: File | undefined) => {
-    if (!file) return;
-    if (!/\.apk$/i.test(file.name)) {
-      setApkError('Select a valid .apk Android installer file.');
-      return;
-    }
-    setApkError(null);
-    setApkUploading(true);
-    try {
-      const token = await getIdToken();
-      if (!token) throw new Error('Admin sign-in session required.');
-      const form = new FormData();
-      form.append('apk', file);
-      const res = await fetch(resolveApiUrl('/api/admin/apk'), {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: form,
-      });
-      const data = await safeReadJson<{ error?: string }>(res);
-      if (!res.ok) {
-        throw new Error(data?.error || `Upload failed (HTTP ${res.status})`);
-      }
-      await refreshApkStatus();
-      onNotify('Android APK uploaded! Every Download App button now downloads temple-cinema.apk directly.');
-    } catch (err) {
-      setApkError(err instanceof Error ? err.message : 'APK upload failed.');
-    } finally {
-      setApkUploading(false);
-      if (apkInputRef.current) apkInputRef.current.value = '';
-    }
-  };
-
-  const handleDeleteApk = async () => {
-    setApkError(null);
-    setApkUploading(true);
-    try {
-      const token = await getIdToken();
-      if (!token) throw new Error('Admin sign-in session required.');
-      const res = await fetch(resolveApiUrl('/api/admin/apk'), {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      await refreshApkStatus();
-      onNotify('Removed hosted APK. Download buttons reverted to native Web App install.');
-    } catch (err) {
-      setApkError(err instanceof Error ? err.message : 'Could not remove APK.');
-    } finally {
-      setApkUploading(false);
-    }
-  };
-
   const sortedManageMovies = [...movies].sort((a, b) => {
     const aCld = a.cloudinaryUploaded ? 1 : 0;
     const bCld = b.cloudinaryUploaded ? 1 : 0;
@@ -1298,14 +1393,14 @@ export function AdminUploadModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A0A0C]/95 md:bg-[#0A0A0C]/85 md:backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#050507]/95 md:bg-[#050507]/85 md:backdrop-blur-md p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="admin-panel-title"
     >
-      <div className="w-full max-w-3xl rounded-2xl border border-[#27272A] bg-[#111114] shadow-2xl overflow-hidden my-auto">
+      <div className="studio-glass animate-studio-rise w-full max-w-3xl rounded-2xl overflow-hidden my-auto">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-[#27272A] px-5 py-4 bg-[#09090B]">
+        <div className="flex items-center justify-between gap-3 border-b border-white/10 px-5 py-4 bg-[#050507]/90">
           <div className="flex items-center gap-3 min-w-0">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#E6A93C]/40 bg-[#E6A93C]/10 text-[#E6A93C]">
               <ShieldCheck className="h-5 w-5" aria-hidden="true" />
@@ -1315,10 +1410,10 @@ export function AdminUploadModal({
                 id="admin-panel-title"
                 className="font-display text-base sm:text-lg font-bold text-[#FAFAFA] truncate"
               >
-                Admin Studio — Cloudinary Vault
+                Admin Studio — Media Vault
               </h2>
               <p className="text-xs text-[#A1A1AA] truncate">
-                Direct uploads, music approvals &amp; catalog management
+                Direct resilient uploads, music approvals &amp; catalog management
               </p>
             </div>
           </div>
@@ -1328,25 +1423,25 @@ export function AdminUploadModal({
             disabled={isUploading}
             onClick={onClose}
             aria-label="Close Admin panel"
-            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA] disabled:opacity-40 cursor-pointer"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#A1A1AA] hover:bg-white/10 hover:text-[#FAFAFA] disabled:opacity-40 cursor-pointer"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-[#27272A] bg-[#09090B] px-5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2 border-b border-white/10 bg-[#050507]/80 px-5 py-2.5">
           <button
             type="button"
             onClick={() => setActiveTab('upload')}
             className={`min-h-[44px] inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
               activeTab === 'upload'
-                ? 'bg-[#E6A93C] text-[#0A0A0C]'
-                : 'border border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:text-[#FAFAFA]'
+                ? 'studio-btn-gold'
+                : 'border border-white/10 bg-[#0B0B10] text-[#D4D4D8] hover:text-[#FAFAFA]'
             }`}
           >
             <Upload className="h-4 w-4" aria-hidden="true" />
-            <span>Upload Movie</span>
+            <span>Upload Media</span>
           </button>
 
           <button
@@ -1354,10 +1449,10 @@ export function AdminUploadModal({
             onClick={() => setActiveTab('approvals')}
             className={`min-h-[44px] inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
               activeTab === 'approvals'
-                ? 'bg-[#E6A93C] text-[#0A0A0C]'
+                ? 'studio-btn-gold'
                 : pendingSubmissions.length > 0
-                  ? 'border border-[#E6A93B]/60 bg-[#E6A93B]/15 text-[#E6A93C] hover:bg-[#E6A93B]/25'
-                  : 'border border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:text-[#FAFAFA]'
+                  ? 'border border-[#E6A93C]/60 bg-[#E6A93C]/15 text-[#E6A93C] hover:bg-[#E6A93C]/25'
+                  : 'border border-white/10 bg-[#0B0B10] text-[#D4D4D8] hover:text-[#FAFAFA]'
             }`}
           >
             <Music2 className="h-4 w-4" aria-hidden="true" />
@@ -1371,8 +1466,8 @@ export function AdminUploadModal({
             onClick={() => setActiveTab('manage')}
             className={`min-h-[44px] inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
               activeTab === 'manage'
-                ? 'bg-[#E6A93C] text-[#0A0A0C]'
-                : 'border border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:text-[#FAFAFA]'
+                ? 'studio-btn-gold'
+                : 'border border-white/10 bg-[#0B0B10] text-[#D4D4D8] hover:text-[#FAFAFA]'
             }`}
           >
             <Layers className="h-4 w-4" aria-hidden="true" />
@@ -1387,7 +1482,7 @@ export function AdminUploadModal({
             className="p-5 sm:p-6 space-y-5 max-h-[78vh] overflow-y-auto"
           >
             {/* Upload Media Selection: Movie / Video vs Temple Music */}
-            <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-3.5">
+            <div className="studio-card rounded-xl p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="text-xs font-semibold text-[#FAFAFA]">Upload Type</span>
@@ -1395,14 +1490,14 @@ export function AdminUploadModal({
                     Select Temple Music to publish songs (MP3, M4A, WAV, FLAC) or music videos
                   </p>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[#27272A] bg-[#111114] p-1">
+                <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-white/10 bg-[#050507] p-1">
                   <button
                     type="button"
                     disabled={isUploading}
                     onClick={() => handleSelectUploadMediaKind('video')}
-                    className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                       uploadMediaKind === 'video'
-                        ? 'bg-[#E6A93C] text-[#0A0A0C]'
+                        ? 'studio-btn-gold'
                         : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
                     }`}
                   >
@@ -1413,9 +1508,9 @@ export function AdminUploadModal({
                     type="button"
                     disabled={isUploading}
                     onClick={() => handleSelectUploadMediaKind('music')}
-                    className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                       uploadMediaKind === 'music'
-                        ? 'bg-[#E6A93C] text-[#0A0A0C]'
+                        ? 'studio-btn-gold'
                         : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
                     }`}
                   >
@@ -1449,17 +1544,17 @@ export function AdminUploadModal({
             )}
 
             {/* Upload Destination Switcher + Optional Public Cloudinary Unsigned Preset */}
-            <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-3.5 space-y-3">
+            <div className="studio-card rounded-xl p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-[#FAFAFA]">Upload Destination</span>
-                <div className="grid grid-cols-3 gap-2 rounded-lg border border-[#27272A] bg-[#111114] p-1">
+                <div className="grid grid-cols-3 gap-2 rounded-lg border border-white/10 bg-[#050507] p-1">
                   <button
                     type="button"
                     disabled={isUploading}
                     onClick={() => setUploadTarget('firebase')}
                     className={`min-h-[48px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                       uploadTarget === 'firebase'
-                        ? 'bg-[#E6A93C] text-[#0A0A0C] font-semibold'
+                        ? 'studio-btn-gold font-semibold'
                         : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
                     }`}
                   >
@@ -1471,7 +1566,7 @@ export function AdminUploadModal({
                     onClick={() => setUploadTarget('cloudinary')}
                     className={`min-h-[48px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                       uploadTarget === 'cloudinary'
-                        ? 'bg-[#E6A93C] text-[#0A0A0C] font-semibold'
+                        ? 'studio-btn-gold font-semibold'
                         : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
                     }`}
                   >
@@ -1483,7 +1578,7 @@ export function AdminUploadModal({
                     onClick={() => setUploadTarget('server')}
                     className={`min-h-[48px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                       uploadTarget === 'server'
-                        ? 'bg-[#E6A93C] text-[#0A0A0C] font-semibold'
+                        ? 'studio-btn-gold font-semibold'
                         : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
                     }`}
                   >
@@ -1504,7 +1599,7 @@ export function AdminUploadModal({
                       onChange={(e) => setCloudNameInput(e.target.value)}
                       placeholder="Public Cloud Name (e.g. my-cinema)"
                       aria-label="Cloudinary Cloud Name"
-                      className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
+                      className="min-h-[44px] w-full rounded-lg border border-white/10 bg-[#050507] px-3 py-1.5 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                     />
                     <input
                       type="text"
@@ -1512,7 +1607,7 @@ export function AdminUploadModal({
                       onChange={(e) => setPresetInput(e.target.value)}
                       placeholder="Unsigned Upload Preset (e.g. temple_unsigned)"
                       aria-label="Cloudinary Unsigned Upload Preset"
-                      className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
+                      className="min-h-[44px] w-full rounded-lg border border-white/10 bg-[#050507] px-3 py-1.5 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                     />
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1522,7 +1617,7 @@ export function AdminUploadModal({
                     <button
                       type="button"
                       onClick={handleSaveCloudSettings}
-                      className="min-h-[48px] rounded-lg bg-[#E6A93C] px-3.5 py-1.5 text-xs font-bold text-[#0A0A0C] hover:bg-[#F5C563] cursor-pointer"
+                      className="studio-btn-gold min-h-[44px] rounded-lg px-3.5 py-1.5 text-xs font-bold cursor-pointer"
                     >
                       Save Preset
                     </button>
@@ -1541,7 +1636,7 @@ export function AdminUploadModal({
                       type="button"
                       disabled={isUploading}
                       onClick={handleClearCloudSettings}
-                      className="text-[#71717A] hover:text-red-300 cursor-pointer"
+                      className="min-h-[44px] px-2 text-[#71717A] hover:text-red-300 cursor-pointer"
                     >
                       Change preset
                     </button>
@@ -1560,7 +1655,7 @@ export function AdminUploadModal({
                         type="button"
                         disabled={isUploading}
                         onClick={() => setUploadTarget('firebase')}
-                        className="min-h-[48px] rounded-md bg-[#E6A93C] px-3 py-1.5 text-[11px] font-bold text-[#0A0A0C] hover:bg-[#F5C563] whitespace-nowrap cursor-pointer"
+                        className="studio-btn-gold min-h-[48px] rounded-md px-3 py-1.5 text-[11px] font-bold whitespace-nowrap cursor-pointer"
                       >
                         Use Cloud Storage (2 GB)
                       </button>
@@ -1569,9 +1664,7 @@ export function AdminUploadModal({
                 )}
 
               <p className="text-[11px] text-[#71717A] leading-relaxed">
-                Catalog titles sync automatically across all domains via Cloud Firestore.{' '}
-                <strong className="text-[#D4D4D8]">Cloud Storage (2 GB)</strong> supports resumable uploads with live byte progress and stall recovery;{' '}
-                <strong className="text-[#D4D4D8]">Cloudinary</strong> handles fast media up to 100 MB.
+                Automatic multi-backend failover active: if one upload server stalls or rejects, Temple Studio automatically fails over cleanly.
               </p>
             </div>
 
@@ -1588,7 +1681,7 @@ export function AdminUploadModal({
             {/* Poster & Media File Upload Pickers */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {/* Poster Image Upload */}
-              <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-4 space-y-3">
+              <div className="studio-card rounded-xl p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#FAFAFA] flex items-center gap-1.5">
                     <ImageIcon className="h-4 w-4 text-[#E6A93C]" aria-hidden="true" />
@@ -1612,6 +1705,18 @@ export function AdminUploadModal({
                 />
 
                 <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (!isUploading) setIsDraggingPoster(true);
+                  }}
+                  onDragLeave={() => setIsDraggingPoster(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDraggingPoster(false);
+                    if (isUploading) return;
+                    const dropped = e.dataTransfer.files?.[0];
+                    handleSelectPoster(dropped);
+                  }}
                   onClick={() => !isUploading && posterInputRef.current?.click()}
                   role="button"
                   tabIndex={0}
@@ -1621,7 +1726,11 @@ export function AdminUploadModal({
                       posterInputRef.current?.click();
                     }
                   }}
-                  className="relative flex aspect-[16/10] w-full flex-col items-center justify-center overflow-hidden rounded-lg border border-dashed border-[#3F3F46] bg-[#111114] hover:border-[#E6A93C] transition-colors cursor-pointer"
+                  className={`relative flex aspect-[16/10] w-full flex-col items-center justify-center overflow-hidden rounded-lg border border-dashed transition-colors cursor-pointer ${
+                    isDraggingPoster
+                      ? 'border-[#E6A93C] bg-[#E6A93C]/10'
+                      : 'border-white/15 bg-[#050507] hover:border-[#E6A93C]'
+                  }`}
                 >
                   {posterPreviewUrl ? (
                     <img
@@ -1634,8 +1743,8 @@ export function AdminUploadModal({
                       <ImageIcon className="mx-auto h-6 w-6 text-[#E6A93C] mb-1.5" aria-hidden="true" />
                       <p className="text-xs font-medium text-[#FAFAFA]">
                         {uploadMediaKind === 'music' || uploadTarget === 'server'
-                          ? 'Optional cover art'
-                          : 'Tap to select poster'}
+                          ? 'Drop or tap cover art'
+                          : 'Drop or tap poster'}
                       </p>
                       <p className="text-[11px] text-[#71717A] mt-0.5">Up to 10 MB</p>
                     </div>
@@ -1655,7 +1764,7 @@ export function AdminUploadModal({
                       <span>Poster upload</span>
                       <span>{posterProgress}%</span>
                     </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-[#27272A]">
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
                       <div
                         className="h-full bg-[#E6A93C] transition-all duration-150"
                         style={{ width: `${posterProgress}%` }}
@@ -1666,7 +1775,7 @@ export function AdminUploadModal({
               </div>
 
               {/* Media File Upload (Video or Music) */}
-              <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-4 space-y-3">
+              <div className="studio-card rounded-xl p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#FAFAFA] flex items-center gap-1.5">
                     {uploadMediaKind === 'music' ? (
@@ -1702,12 +1811,12 @@ export function AdminUploadModal({
                 {videoPreviewUrl ? (
                   <div className="space-y-2">
                     {isAudioSelected ? (
-                      <div className="flex aspect-[16/10] w-full flex-col items-center justify-center gap-3 rounded-lg border border-[#E6A93C]/40 bg-[#111114] p-4">
+                      <div className="flex aspect-[16/10] w-full flex-col items-center justify-center gap-3 rounded-lg border border-[#E6A93C]/40 bg-[#050507] p-4">
                         <Music2 className="h-8 w-8 text-[#E6A93C]" aria-hidden="true" />
                         <audio src={videoPreviewUrl} controls className="w-full" />
                       </div>
                     ) : (
-                      <div className="aspect-[16/10] w-full overflow-hidden rounded-lg border border-[#27272A] bg-black">
+                      <div className="aspect-[16/10] w-full overflow-hidden rounded-lg border border-white/10 bg-black">
                         <video
                           src={videoPreviewUrl}
                           controls
@@ -1720,13 +1829,25 @@ export function AdminUploadModal({
                       type="button"
                       disabled={isUploading}
                       onClick={() => videoInputRef.current?.click()}
-                      className="text-[11px] font-medium text-[#E6A93C] hover:underline disabled:opacity-40 cursor-pointer"
+                      className="min-h-[44px] inline-flex items-center text-xs font-medium text-[#E6A93C] hover:underline disabled:opacity-40 cursor-pointer"
                     >
                       Choose a different {isAudioSelected ? 'song or media file' : 'video file'}
                     </button>
                   </div>
                 ) : (
                   <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (!isUploading) setIsDraggingVideo(true);
+                    }}
+                    onDragLeave={() => setIsDraggingVideo(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDraggingVideo(false);
+                      if (isUploading) return;
+                      const dropped = e.dataTransfer.files?.[0];
+                      handleSelectVideo(dropped);
+                    }}
                     onClick={() => !isUploading && videoInputRef.current?.click()}
                     role="button"
                     tabIndex={0}
@@ -1736,7 +1857,11 @@ export function AdminUploadModal({
                         videoInputRef.current?.click();
                       }
                     }}
-                    className="flex aspect-[16/10] w-full flex-col items-center justify-center rounded-lg border border-dashed border-[#3F3F46] bg-[#111114] hover:border-[#E6A93C] transition-colors cursor-pointer"
+                    className={`flex aspect-[16/10] w-full flex-col items-center justify-center rounded-lg border border-dashed transition-colors cursor-pointer ${
+                      isDraggingVideo
+                        ? 'border-[#E6A93C] bg-[#E6A93C]/10'
+                        : 'border-white/15 bg-[#050507] hover:border-[#E6A93C]'
+                    }`}
                   >
                     {uploadMediaKind === 'music' ? (
                       <Music2 className="h-6 w-6 text-[#E6A93C] mb-1.5" aria-hidden="true" />
@@ -1744,7 +1869,7 @@ export function AdminUploadModal({
                       <Film className="h-6 w-6 text-[#E6A93C] mb-1.5" aria-hidden="true" />
                     )}
                     <p className="text-xs font-medium text-[#FAFAFA]">
-                      {uploadMediaKind === 'music' ? 'Tap to select song or music video' : 'Tap to select video'}
+                      {uploadMediaKind === 'music' ? 'Drop or tap to select song' : 'Drop or tap to select video'}
                     </p>
                     <p className="text-[11px] text-[#71717A] mt-0.5">
                       {uploadMediaKind === 'music'
@@ -2201,7 +2326,7 @@ export function AdminUploadModal({
                 type={isPaused || isStalled ? 'button' : 'submit'}
                 onClick={isPaused || isStalled ? handleResumeOrRetryUpload : undefined}
                 disabled={isUploading || isQuickCompressing}
-                className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E6A93C] px-5 py-2 text-xs sm:text-sm font-bold text-[#0A0A0C] hover:bg-[#F5C563] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                className="studio-btn-gold min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2 text-xs sm:text-sm font-bold disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
               >
                 {isStalled ? (
                   <RotateCcw className="h-4 w-4" aria-hidden="true" />
@@ -2231,61 +2356,6 @@ export function AdminUploadModal({
         {/* Tab 2: Manage Titles */}
         {activeTab === 'manage' && (
           <div className="p-5 sm:p-6 space-y-4 max-h-[78vh] overflow-y-auto">
-            {/* Android APK Package Hosting */}
-            <div className="rounded-xl border border-[#E6A93C]/35 bg-[#09090B] p-4 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Smartphone className="h-4 w-4 text-[#E6A93C] shrink-0" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-[#FAFAFA]">
-                      Direct App Package ({hasApkFile ? 'temple-cinema.apk active' : 'Native Web App (PWA) active'})
-                    </p>
-                    <p className="text-[11px] text-[#A1A1AA]">
-                      {hasApkFile
-                        ? `Hosted APK size: ${formatFileSize(apkSizeBytes)}. Fans download temple-cinema.apk directly to install.`
-                        : 'Upload a signed .apk file here to switch all Install App buttons to direct Android .apk download.'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <input
-                    ref={apkInputRef}
-                    type="file"
-                    accept=".apk,application/vnd.android.package-archive"
-                    onChange={(e) => void handleUploadApk(e.target.files?.[0])}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    disabled={apkUploading}
-                    onClick={() => apkInputRef.current?.click()}
-                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#E6A93C] px-3 py-1.5 text-xs font-bold text-[#0A0A0C] hover:bg-[#F5C563] disabled:opacity-50 cursor-pointer"
-                  >
-                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{apkUploading ? 'Uploading APK...' : hasApkFile ? 'Replace .apk' : 'Upload .apk'}</span>
-                  </button>
-                  {hasApkFile && (
-                    <button
-                      type="button"
-                      disabled={apkUploading}
-                      onClick={() => void handleDeleteApk()}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-50 cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Remove APK</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-              {apkError && (
-                <p className="text-xs text-red-300 flex items-center gap-1.5">
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{apkError}</span>
-                </p>
-              )}
-            </div>
-
             {sortedManageMovies.length === 0 ? (
               <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-8 text-center">
                 <Film className="mx-auto h-8 w-8 text-[#71717A] mb-2" aria-hidden="true" />
@@ -2350,7 +2420,7 @@ export function AdminUploadModal({
                           type="button"
                           onClick={() => (isEditing ? setEditingId(null) : beginEdit(movie))}
                           aria-label={`Edit ${movie.title}`}
-                          className="min-h-[38px] inline-flex items-center gap-1 rounded-lg border border-[#27272A] bg-[#18181B] px-2.5 py-1.5 text-xs font-medium text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] cursor-pointer"
+                          className="min-h-[44px] inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#050507] px-3 py-1.5 text-xs font-medium text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] cursor-pointer"
                         >
                           <Edit3 className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
                           <span className="hidden sm:inline">{isEditing ? 'Close' : 'Edit'}</span>
@@ -2361,7 +2431,7 @@ export function AdminUploadModal({
                             type="button"
                             onClick={() => setConfirmDeleteId(movie.id)}
                             aria-label={`Delete ${movie.title}`}
-                            className="min-h-[38px] inline-flex items-center gap-1 rounded-lg border border-[#27272A] bg-[#18181B] px-2.5 py-1.5 text-xs font-medium text-red-300 hover:border-red-500/50 hover:bg-red-500/10 cursor-pointer"
+                            className="min-h-[44px] inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#050507] px-3 py-1.5 text-xs font-medium text-red-300 hover:border-red-500/50 hover:bg-red-500/10 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                             <span className="hidden sm:inline">Delete</span>
@@ -2371,14 +2441,14 @@ export function AdminUploadModal({
                             <button
                               type="button"
                               onClick={() => void handleDelete(movie)}
-                              className="min-h-[38px] rounded-lg bg-red-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-red-500 cursor-pointer"
+                              className="min-h-[44px] rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500 cursor-pointer"
                             >
                               Confirm
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteId(null)}
-                              className="min-h-[38px] rounded-lg border border-[#27272A] bg-[#18181B] px-2.5 py-1.5 text-xs text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
+                              className="min-h-[44px] rounded-lg border border-white/10 bg-[#050507] px-3 py-1.5 text-xs text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
                             >
                               Cancel
                             </button>
@@ -2517,7 +2587,7 @@ export function AdminUploadModal({
                           <button
                             type="button"
                             onClick={() => setEditingId(null)}
-                            className="min-h-[38px] rounded-lg border border-[#27272A] bg-[#18181B] px-3 py-1.5 text-xs text-[#D4D4D8] cursor-pointer"
+                            className="min-h-[44px] rounded-lg border border-white/10 bg-[#050507] px-3.5 py-1.5 text-xs text-[#D4D4D8] cursor-pointer"
                           >
                             Cancel
                           </button>
@@ -2525,7 +2595,7 @@ export function AdminUploadModal({
                             type="button"
                             disabled={savingEdit}
                             onClick={() => void handleSaveEdit(movie.id)}
-                            className="min-h-[38px] rounded-lg bg-[#E6A93C] px-4 py-1.5 text-xs font-bold text-[#0A0A0C] hover:bg-[#F5C563] disabled:opacity-50 cursor-pointer"
+                            className="studio-btn-gold min-h-[44px] rounded-lg px-4 py-1.5 text-xs font-bold disabled:opacity-50 cursor-pointer"
                           >
                             {savingEdit ? 'Saving...' : 'Save Changes'}
                           </button>
@@ -2639,7 +2709,7 @@ export function AdminUploadModal({
                     )}
 
                     {sub.status === 'pending' ? (
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-2 border-t border-[#27272A]">
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-2 border-t border-white/10">
                         <input
                           type="text"
                           value={rejectReasons[sub.submissionId] || ''}
@@ -2650,7 +2720,7 @@ export function AdminUploadModal({
                             }))
                           }
                           placeholder="Optional decline note for uploader..."
-                          className="flex-1 min-h-[38px] rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
+                          className="flex-1 min-h-[44px] rounded-lg border border-white/10 bg-[#050507] px-3 py-1.5 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                         />
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
                           {onApproveMusicSubmission && (
@@ -2665,7 +2735,7 @@ export function AdminUploadModal({
                                   setModeratingId(null);
                                 }
                               }}
-                              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#E6A93C] px-3.5 py-2 text-xs font-bold text-[#0A0A0C] hover:bg-[#F5C563] disabled:opacity-50 cursor-pointer"
+                              className="studio-btn-gold min-h-[44px] inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold disabled:opacity-50 cursor-pointer"
                             >
                               <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>{isBusy ? 'Approving...' : 'Approve & Publish'}</span>
@@ -2686,7 +2756,7 @@ export function AdminUploadModal({
                                   setModeratingId(null);
                                 }
                               }}
-                              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-50 cursor-pointer"
+                              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-200 hover:bg-red-500/20 disabled:opacity-50 cursor-pointer"
                             >
                               <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
                               <span>Decline</span>
@@ -2695,7 +2765,7 @@ export function AdminUploadModal({
                         </div>
                       </div>
                     ) : (
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#27272A] text-xs">
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-xs">
                         <span className="text-[#A1A1AA]">
                           {sub.reviewNote || (sub.status === 'approved' ? 'Published to Temple Music.' : 'Declined.')}
                         </span>
@@ -2711,7 +2781,7 @@ export function AdminUploadModal({
                                 setModeratingId(null);
                               }
                             }}
-                            className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-[#27272A] bg-[#18181B] px-2.5 py-1 text-xs text-[#A1A1AA] hover:text-red-300 cursor-pointer"
+                            className="min-h-[44px] inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#050507] px-3 py-1.5 text-xs text-[#A1A1AA] hover:text-red-300 cursor-pointer"
                           >
                             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>Remove</span>

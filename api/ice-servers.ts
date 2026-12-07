@@ -1,4 +1,4 @@
-import { getIceServersFromEnv } from '../server/iceServers';
+import { resolveIceServersFromEnv } from '../server/iceServers';
 import { verifyFirebaseBearerUser } from '../server/callNotifications';
 import { getErrorCode } from '../server/firebaseAdmin';
 
@@ -32,8 +32,9 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       return;
     }
 
+    const iceServers = await resolveIceServersFromEnv();
     res.setHeader('Cache-Control', 'no-store');
-    res.status(200).json({ iceServers: getIceServersFromEnv() });
+    res.status(200).json({ iceServers });
   } catch (err) {
     const code = getErrorCode(err);
     console.error('[Vercel ice-servers] Unexpected error:', code, err);

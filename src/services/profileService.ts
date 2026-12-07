@@ -23,7 +23,12 @@ import posterOrbitalDrift from '../assets/images/poster_orbital_drift_1794734028
 import posterVelvetEcho from '../assets/images/poster_velvet_echo_1794734030259.jpg';
 import upcomingGlassMonsoon from '../assets/images/upcoming_glass_monsoon_1794747751625.jpg';
 import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
-import { uploadToCloudinaryUnsigned } from './cloudinary';
+import {
+  compressPosterIfNeeded,
+  hydrateCloudinaryConfigFromServer,
+  inferUploadMimeType,
+  uploadToCloudinaryUnsigned,
+} from './cloudinary';
 import type {
   MemberProfile,
   Movie,
@@ -247,42 +252,67 @@ export async function uploadProfileImage(params: {
   onProgress?: (pct: number) => void;
 }): Promise<string> {
   const { uid, kind, file, onProgress } = params;
-  if (!file.type.startsWith('image/')) {
+  const mime = (file.type || '').toLowerCase();
+  const isImage =
+    mime.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|avif|bmp|heic|heif)$/i.test(file.name || '');
+  if (!isImage) {
     throw new Error('Please choose a valid image file (JPG, PNG, or WebP).');
   }
-  if (file.size <= 0 || file.size > MAX_PROFILE_IMAGE_BYTES) {
+
+  let preparedFile = file;
+  if (file.size > MAX_PROFILE_IMAGE_BYTES) {
+    preparedFile = await compressPosterIfNeeded(
+      file,
+      4.5 * 1024 * 1024,
+      true,
+      kind === 'cover' ? 1600 : 1080
+    );
+  }
+  if (preparedFile.size <= 0 || preparedFile.size > MAX_PROFILE_IMAGE_BYTES) {
     throw new Error('Image must be 5 MB or smaller.');
   }
 
-  const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+  const ext = (preparedFile.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
   const folder = kind === 'cover' ? 'covers' : 'avatars';
   const storagePath = `${folder}/${uid}/${makeId(kind)}.${ext}`;
+  const inferredMime = inferUploadMimeType(preparedFile);
 
   try {
     const storageRef = ref(storage, storagePath);
-    const task = uploadBytesResumable(storageRef, file, {
-      contentType: file.type || 'image/jpeg',
+    const task = uploadBytesResumable(storageRef, preparedFile, {
+      contentType: inferredMime.startsWith('image/') ? inferredMime : 'image/jpeg',
     });
 
     const url = await new Promise<string>((resolve, reject) => {
-      const timeoutId = window.setTimeout(() => {
-        task.cancel();
-        reject(new Error('Storage upload timed out'));
-      }, 15_000);
+      let stallTimer: number | null = null;
+      let lastBytes = 0;
+      const resetStall = () => {
+        if (stallTimer !== null) window.clearTimeout(stallTimer);
+        stallTimer = window.setTimeout(() => {
+          task.cancel();
+          reject(new Error('Storage upload stalled without progress'));
+        }, 25_000);
+      };
+      resetStall();
 
       task.on(
         'state_changed',
         (snap) => {
+          if (snap.bytesTransferred > lastBytes) {
+            lastBytes = snap.bytesTransferred;
+            resetStall();
+          }
           if (snap.totalBytes > 0) {
             onProgress?.(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
           }
         },
         (err) => {
-          window.clearTimeout(timeoutId);
+          if (stallTimer !== null) window.clearTimeout(stallTimer);
           reject(err);
         },
         async () => {
-          window.clearTimeout(timeoutId);
+          if (stallTimer !== null) window.clearTimeout(stallTimer);
           try {
             const dlUrl = await getDownloadURL(task.snapshot.ref);
             resolve(dlUrl);
@@ -295,7 +325,8 @@ export async function uploadProfileImage(params: {
 
     return url;
   } catch {
-    const cldResult = await uploadToCloudinaryUnsigned(file, {
+    await hydrateCloudinaryConfigFromServer().catch(() => null);
+    const cldResult = await uploadToCloudinaryUnsigned(preparedFile, {
       folder: `temple-cinema/${folder}/${uid}`,
       onProgress,
     });
@@ -310,8 +341,8 @@ export async function uploadPostMedia(params: {
 }): Promise<{ url: string; storagePath: string; mediaType: 'image' | 'video' }> {
   const { uid, file, onProgress } = params;
   const mime = (file.type || '').toLowerCase();
-  const isImage = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
-  const isVideo = mime.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
+  const isImage = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|avif|bmp|heic|heif)$/i.test(file.name || '');
+  const isVideo = mime.startsWith('video/') || /\.(mp4|webm|mov|m4v|3gp|mkv)$/i.test(file.name || '');
 
   if (!isImage && !isVideo) {
     throw new Error('Please choose a valid photo or video file.');
@@ -320,34 +351,45 @@ export async function uploadPostMedia(params: {
     throw new Error('Media file must be 25 MB or smaller.');
   }
 
-  const ext = (file.name.split('.').pop() || (isVideo ? 'mp4' : 'jpg')).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const ext = (file.name.split('.').pop() || (isVideo ? 'mp4' : 'jpg')).toLowerCase().replace(/[^a-z0-9]/g, '') || (isVideo ? 'mp4' : 'jpg');
   const storagePath = `posts/${uid}/${makeId('post')}.${ext}`;
+  const inferredMime = inferUploadMimeType(file);
 
   try {
     const storageRef = ref(storage, storagePath);
     const task = uploadBytesResumable(storageRef, file, {
-      contentType: file.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
+      contentType: inferredMime,
     });
 
     const url = await new Promise<string>((resolve, reject) => {
-      const timeoutId = window.setTimeout(() => {
-        task.cancel();
-        reject(new Error('Storage upload timed out'));
-      }, 15_000);
+      let stallTimer: number | null = null;
+      let lastBytes = 0;
+      const resetStall = () => {
+        if (stallTimer !== null) window.clearTimeout(stallTimer);
+        stallTimer = window.setTimeout(() => {
+          task.cancel();
+          reject(new Error('Storage upload stalled without progress'));
+        }, 25_000);
+      };
+      resetStall();
 
       task.on(
         'state_changed',
         (snap) => {
+          if (snap.bytesTransferred > lastBytes) {
+            lastBytes = snap.bytesTransferred;
+            resetStall();
+          }
           if (snap.totalBytes > 0) {
             onProgress?.(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
           }
         },
         (err) => {
-          window.clearTimeout(timeoutId);
+          if (stallTimer !== null) window.clearTimeout(stallTimer);
           reject(err);
         },
         async () => {
-          window.clearTimeout(timeoutId);
+          if (stallTimer !== null) window.clearTimeout(stallTimer);
           try {
             const dlUrl = await getDownloadURL(task.snapshot.ref);
             resolve(dlUrl);
@@ -360,6 +402,7 @@ export async function uploadPostMedia(params: {
 
     return { url, storagePath, mediaType: isVideo ? 'video' : 'image' };
   } catch {
+    await hydrateCloudinaryConfigFromServer().catch(() => null);
     const cldResult = await uploadToCloudinaryUnsigned(file, {
       folder: `temple-cinema/posts/${uid}`,
       chunkSizeBytes: 5 * 1024 * 1024,

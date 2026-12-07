@@ -6,9 +6,12 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "orientation": "any",
+  "background_color": "#050507",
+  "theme_color": "#050507",
+  "launch_handler": {
+    "client_mode": ["focus-existing", "auto"]
+  },
   "categories": ["entertainment", "movies", "video"],
   "related_applications": [],
   "prefer_related_applications": false,

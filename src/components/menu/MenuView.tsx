@@ -51,7 +51,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { LANGUAGES, useLanguage, type AppLanguage } from '../../contexts/LanguageContext';
 import { updateShowActiveSetting } from '../../services/messengerService';
-import { getPublicShareOrigin } from '../../utils/appUpdater';
+import { CURRENT_APP_VERSION, getPublicShareOrigin } from '../../utils/appUpdater';
 import {
   FLOATING_BUBBLES_EVENT,
   FLOATING_BUBBLES_STORAGE_KEY,
@@ -1460,6 +1460,10 @@ export function MenuView({
               <span>Log In</span>
             </button>
           )}
+
+          <p className={`pt-2 text-center font-mono text-[11px] ${secondaryText}`}>
+            Temple Cinema · {CURRENT_APP_VERSION}
+          </p>
         </div>
       </section>
 

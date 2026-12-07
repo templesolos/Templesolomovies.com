@@ -8,6 +8,7 @@ import {
   type InputHTMLAttributes,
 } from 'react';
 import {
+  Check,
   Film,
   FolderOpen,
   FolderPlus,
@@ -16,6 +17,7 @@ import {
   Music2,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   Search,
   SkipBack,
@@ -70,7 +72,19 @@ export const PhoneMediaSection = memo(function PhoneMediaSection({
   onNotify?: (message: string) => void;
   compactHeader?: boolean;
 }) {
-  const { currentTrack, isPlaying, playTrack, pauseMusic, togglePlayPause } = useMusicPlayer();
+  const {
+    currentTrack,
+    isPlaying,
+    playNextQueue,
+    maxPlayNext,
+    playTrack,
+    pauseMusic,
+    togglePlayPause,
+    addToPlayNext,
+    removeFromPlayNext,
+    addPlaylistBatchToPlayNext,
+    setPlayNextDrawerOpen,
+  } = useMusicPlayer();
 
   const [mediaItems, setMediaItems] = useState<LocalMediaItem[]>([]);
   const [linkedFolders, setLinkedFolders] = useState<LinkedFolderState[]>([]);
@@ -312,6 +326,52 @@ export const PhoneMediaSection = memo(function PhoneMediaSection({
     await handlePlayAudioItem(audioItems[0]);
   }, [audioItems, handlePlayAudioItem]);
 
+  const queuedAudioIdSet = useMemo(
+    () => new Set(playNextQueue.map((item) => item.id)),
+    [playNextQueue]
+  );
+
+  const handleTogglePlayNextAudio = useCallback(
+    async (item: LocalMediaItem) => {
+      const localId = `local-${item.id}`;
+      if (queuedAudioIdSet.has(localId)) {
+        removeFromPlayNext(localId);
+        onNotify?.(`Removed "${item.title}" from Play Next.`);
+        return;
+      }
+      const track = await toMusicTrack(item);
+      if (!track) {
+        onNotify?.('Could not read that audio file from phone storage.');
+        return;
+      }
+      const added = addToPlayNext(track);
+      if (!added) {
+        onNotify?.(`Play Next queue is full (${maxPlayNext}) or track is already queued.`);
+      } else {
+        onNotify?.(`Added "${item.title}" to Play Next (${Math.min(maxPlayNext, playNextQueue.length + 1)}/${maxPlayNext}).`);
+      }
+    },
+    [addToPlayNext, maxPlayNext, onNotify, playNextQueue.length, queuedAudioIdSet, removeFromPlayNext, toMusicTrack]
+  );
+
+  const handleQueueAllAudioNext = useCallback(async () => {
+    if (audioItems.length === 0) return;
+    const resolved = (
+      await Promise.all(audioItems.slice(0, maxPlayNext).map((audioItem) => toMusicTrack(audioItem)))
+    ).filter((t): t is MusicTrack => t !== null);
+    if (resolved.length === 0) {
+      onNotify?.('No readable phone audio files found.');
+      return;
+    }
+    const addedCount = addPlaylistBatchToPlayNext(resolved);
+    onNotify?.(
+      addedCount > 0
+        ? `Queued ${addedCount} phone song${addedCount === 1 ? '' : 's'} into Play Next.`
+        : `Play Next queue already has those songs or is at ${maxPlayNext}/${maxPlayNext}.`
+    );
+    setPlayNextDrawerOpen(true);
+  }, [addPlaylistBatchToPlayNext, audioItems, maxPlayNext, onNotify, setPlayNextDrawerOpen, toMusicTrack]);
+
   const closeVideoPlayer = useCallback(() => {
     if (activeVideoUrlRef.current) {
       URL.revokeObjectURL(activeVideoUrlRef.current);
@@ -535,14 +595,25 @@ export const PhoneMediaSection = memo(function PhoneMediaSection({
                 )}
 
                 {audioItems.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void handlePlayAllMusic()}
-                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-[#E6A93C]/45 bg-[#E6A93C]/10 px-3 py-1.5 text-xs font-semibold text-[#E6A93C] hover:bg-[#E6A93C]/20 cursor-pointer"
-                  >
-                    <ListMusic className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Play All Music</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handlePlayAllMusic()}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-[#E6A93C]/45 bg-[#E6A93C]/10 px-3 py-1.5 text-xs font-semibold text-[#E6A93C] hover:bg-[#E6A93C]/20 cursor-pointer"
+                    >
+                      <ListMusic className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Play All Music</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleQueueAllAudioNext()}
+                      title={`Queue up to ${maxPlayNext} phone songs in Play Next`}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-1.5 text-xs font-semibold text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#E6A93C] cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
+                      <span>Queue Next ({playNextQueue.length}/{maxPlayNext})</span>
+                    </button>
+                  </>
                 )}
 
                 <button
@@ -621,6 +692,34 @@ export const PhoneMediaSection = memo(function PhoneMediaSection({
                       </button>
 
                       <div className="flex items-center gap-1 shrink-0">
+                        {item.kind === 'audio' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleTogglePlayNextAudio(item)}
+                            title={
+                              queuedAudioIdSet.has(`local-${item.id}`)
+                                ? 'In Play Next queue'
+                                : `Add to Play Next (up to ${maxPlayNext})`
+                            }
+                            aria-label={
+                              queuedAudioIdSet.has(`local-${item.id}`)
+                                ? `Remove ${item.title} from Play Next`
+                                : `Add ${item.title} to Play Next`
+                            }
+                            className={`min-h-[38px] inline-flex items-center justify-center gap-0.5 rounded-lg border px-2 text-[11px] font-bold cursor-pointer ${
+                              queuedAudioIdSet.has(`local-${item.id}`)
+                                ? 'border-[#E6A93C] bg-[#E6A93C]/20 text-[#F5C563]'
+                                : 'border-[#27272A] bg-[#18181B] text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#E6A93C]'
+                            }`}
+                          >
+                            {queuedAudioIdSet.has(`local-${item.id}`) ? (
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                            ) : (
+                              <Plus className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            <span>Next</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>

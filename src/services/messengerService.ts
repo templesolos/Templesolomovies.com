@@ -773,8 +773,8 @@ export async function uploadMessengerMedia(params: {
 }): Promise<{ url: string; storagePath: string; mediaType: 'image' | 'video' }> {
   const { folder, ownerUid, conversationId, file, onProgress } = params;
   const mime = (file.type || '').toLowerCase();
-  const isImage = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
-  const isVideo = mime.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
+  const isImage = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|avif|bmp|heic|heif)$/i.test(file.name || '');
+  const isVideo = mime.startsWith('video/') || /\.(mp4|webm|mov|m4v|3gp|mkv)$/i.test(file.name || '');
 
   if (!isImage && !isVideo) {
     throw new Error('Please choose an image or short video file.');
@@ -783,38 +783,63 @@ export async function uploadMessengerMedia(params: {
     throw new Error('Media file must be between 1 byte and 25 MB.');
   }
 
-  const ext = (file.name.split('.').pop() || (isVideo ? 'mp4' : 'jpg')).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const ext = (file.name.split('.').pop() || (isVideo ? 'mp4' : 'jpg')).toLowerCase().replace(/[^a-z0-9]/g, '') || (isVideo ? 'mp4' : 'jpg');
   const objectName = `${makeId(folder === 'statuses' ? 'st' : 'cm')}.${ext}`;
   const storagePath =
     folder === 'statuses'
       ? `statuses/${ownerUid}/${objectName}`
       : `chatMedia/${conversationId || ownerUid}/${ownerUid}/${objectName}`;
 
+  const contentType =
+    mime && mime !== 'application/octet-stream' && (mime.startsWith('image/') || mime.startsWith('video/'))
+      ? mime
+      : isVideo
+        ? ext === 'webm'
+          ? 'video/webm'
+          : ext === 'mov'
+            ? 'video/quicktime'
+            : 'video/mp4'
+        : ext === 'png'
+          ? 'image/png'
+          : ext === 'webp'
+            ? 'image/webp'
+            : ext === 'gif'
+              ? 'image/gif'
+              : 'image/jpeg';
+
   try {
     const storageRef = ref(storage, storagePath);
-    const task = uploadBytesResumable(storageRef, file, {
-      contentType: file.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
-    });
+    const task = uploadBytesResumable(storageRef, file, { contentType });
 
     const url = await new Promise<string>((resolve, reject) => {
-      const timeoutId = window.setTimeout(() => {
-        task.cancel();
-        reject(new Error('Storage upload timed out'));
-      }, 15_000);
+      let stallTimer: number | null = null;
+      let lastBytes = 0;
+      const resetStall = () => {
+        if (stallTimer !== null) window.clearTimeout(stallTimer);
+        stallTimer = window.setTimeout(() => {
+          task.cancel();
+          reject(new Error('Storage upload stalled without progress'));
+        }, 25_000);
+      };
+      resetStall();
 
       task.on(
         'state_changed',
         (snap) => {
+          if (snap.bytesTransferred > lastBytes) {
+            lastBytes = snap.bytesTransferred;
+            resetStall();
+          }
           if (snap.totalBytes > 0) {
             onProgress?.(Math.round((snap.bytesTransferred / snap.totalBytes) * 100));
           }
         },
         (err) => {
-          window.clearTimeout(timeoutId);
+          if (stallTimer !== null) window.clearTimeout(stallTimer);
           reject(err);
         },
         async () => {
-          window.clearTimeout(timeoutId);
+          if (stallTimer !== null) window.clearTimeout(stallTimer);
           try {
             const dlUrl = await getDownloadURL(task.snapshot.ref);
             resolve(dlUrl);

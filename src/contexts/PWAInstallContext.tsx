@@ -8,20 +8,22 @@ import {
   type ReactNode,
 } from 'react';
 import { ArrowDown, ArrowUpRight, Download, ExternalLink, Share, Smartphone, X } from 'lucide-react';
-import { resolveApiUrl } from '../services/cloudinary';
-import { safeReadJson } from '../utils/safeJson';
+import { setAppUpdateBlocker } from '../utils/appUpdater';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+type InstallPromptWindow = Window & {
+  __TEMPLE_DEFERRED_INSTALL_PROMPT__?: BeforeInstallPromptEvent | null;
+  __TEMPLE_APP_INSTALLED__?: boolean;
+};
+
 export type AppBusyActivitySource = 'playback' | 'upload' | 'mic';
 
 const DISMISS_STORAGE_KEY = 'tsm_pwa_dismissed_until_v1';
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-const APK_DOWNLOAD_URL = '/downloads/temple-cinema.apk';
-const APK_MIME_TYPE = 'application/vnd.android.package-archive';
 
 interface PWAInstallContextValue {
   isInstallable: boolean;
@@ -33,16 +35,8 @@ interface PWAInstallContextValue {
   isBusy: boolean;
   isMicBusy: boolean;
   isInIframe: boolean;
-  hasApkFile: boolean;
-  apkSizeBytes: number;
-  apkUrl: string;
-  apkMimeType: string;
-  directDownloadUrl: string;
-  directDownloadFilename: string;
   isSheetOpen: boolean;
   triggerDownloadApp: () => Promise<void>;
-  notifyDownloadStarted: () => void;
-  refreshApkStatus: () => Promise<void>;
   openSheet: () => void;
   closeSheet: () => void;
   dismissForSevenDays: () => void;
@@ -69,22 +63,36 @@ function readDismissedState(): boolean {
 
 function checkIsStandalone(): boolean {
   if (typeof window === 'undefined') return false;
+  const win = window as InstallPromptWindow;
   return (
+    Boolean(win.__TEMPLE_APP_INSTALLED__) ||
     window.matchMedia('(display-mode: standalone)').matches ||
     (window.navigator as unknown as { standalone?: boolean }).standalone === true
   );
 }
 
+function getStandaloneInstallHref(): string {
+  if (typeof window === 'undefined') return '/?install=1';
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('install', '1');
+    return url.toString();
+  } catch {
+    return '/?install=1';
+  }
+}
+
 export function PWAInstallProvider({ children }: { children: ReactNode }) {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return (window as InstallPromptWindow).__TEMPLE_DEFERRED_INSTALL_PROMPT__ ?? null;
+  });
   const [isInstalled, setIsInstalled] = useState<boolean>(() => checkIsStandalone());
   const [isIOS, setIsIOS] = useState(false);
   const [isIOSSafari, setIsIOSSafari] = useState(false);
   const [isAndroid, setIsAndroid] = useState(false);
   const [isInIframe, setIsInIframe] = useState(false);
   const [isDismissed, setIsDismissed] = useState<boolean>(() => readDismissedState());
-  const [hasApkFile, setHasApkFile] = useState(false);
-  const [apkSizeBytes, setApkSizeBytes] = useState(0);
   const [isSheetOpen, setIsSheetOpen] = useState(false);
   const [busyFlags, setBusyFlags] = useState<Record<AppBusyActivitySource, boolean>>({
     playback: false,
@@ -103,6 +111,10 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
       return { ...prev, [source]: active };
     });
   }, []);
+
+  useEffect(() => {
+    setAppUpdateBlocker('upload', busyFlags.upload);
+  }, [busyFlags.upload]);
 
   // Automatically close any open install sheet whenever playback, upload, or mic starts
   useEffect(() => {
@@ -137,7 +149,12 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    const win = window as InstallPromptWindow;
     setIsInstalled(checkIsStandalone());
+
+    if (win.__TEMPLE_DEFERRED_INSTALL_PROMPT__ && !checkIsStandalone()) {
+      setDeferredPrompt(win.__TEMPLE_DEFERRED_INSTALL_PROMPT__);
+    }
 
     const ua = window.navigator.userAgent;
     const appleMobile =
@@ -149,15 +166,34 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
     setIsIOS(appleMobile);
     setIsIOSSafari(appleMobile && safariEngine && !nonSafariIOSBrowser);
     setIsAndroid(/android/i.test(ua));
+
+    let inFrame = false;
     try {
-      setIsInIframe(window.self !== window.top);
+      inFrame = window.self !== window.top;
     } catch {
-      setIsInIframe(true);
+      inFrame = true;
+    }
+    setIsInIframe(inFrame);
+
+    // If opened via /api/download-app or "Open Full Window to Install App" (?install=1), open install sheet cleanly
+    try {
+      const currentUrl = new URL(window.location.href);
+      if (currentUrl.searchParams.get('install') === '1') {
+        currentUrl.searchParams.delete('install');
+        window.history.replaceState({}, '', `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`);
+        if (!checkIsStandalone() && !inFrame) {
+          setIsSheetOpen(true);
+        }
+      }
+    } catch {
+      // Ignore URL parse errors
     }
 
     const mediaQuery = window.matchMedia('(display-mode: standalone)');
     const handleDisplayModeChange = (e: MediaQueryListEvent) => {
       if (e.matches) {
+        win.__TEMPLE_APP_INSTALLED__ = true;
+        win.__TEMPLE_DEFERRED_INSTALL_PROMPT__ = null;
         setIsInstalled(true);
         setDeferredPrompt(null);
         setIsSheetOpen(false);
@@ -166,52 +202,38 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
+      const promptEv = e as BeforeInstallPromptEvent;
+      win.__TEMPLE_DEFERRED_INSTALL_PROMPT__ = promptEv;
       if (!checkIsStandalone()) {
-        setDeferredPrompt(e as BeforeInstallPromptEvent);
+        setDeferredPrompt(promptEv);
+      }
+    };
+
+    const handleEarlyCapturedPrompt = () => {
+      if (win.__TEMPLE_DEFERRED_INSTALL_PROMPT__ && !checkIsStandalone()) {
+        setDeferredPrompt(win.__TEMPLE_DEFERRED_INSTALL_PROMPT__);
       }
     };
 
     const handleAppInstalled = () => {
+      win.__TEMPLE_APP_INSTALLED__ = true;
+      win.__TEMPLE_DEFERRED_INSTALL_PROMPT__ = null;
       setIsInstalled(true);
       setDeferredPrompt(null);
       setIsSheetOpen(false);
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('temple-beforeinstallprompt', handleEarlyCapturedPrompt);
     window.addEventListener('appinstalled', handleAppInstalled);
     mediaQuery.addEventListener?.('change', handleDisplayModeChange);
 
-    // Check APK availability via lightweight JSON API so startup produces zero 404 console errors
-    const controller = new AbortController();
-    fetch(resolveApiUrl('/api/apk-status'), { signal: controller.signal })
-      .then((res) => (res.ok ? safeReadJson<{ available?: boolean; sizeBytes?: number }>(res) : null))
-      .then((data) => {
-        setHasApkFile(Boolean(data?.available));
-        setApkSizeBytes(typeof data?.sizeBytes === 'number' ? data.sizeBytes : 0);
-      })
-      .catch(() => {
-        // Ignore when offline or API unreachable
-      });
-
     return () => {
-      controller.abort();
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('temple-beforeinstallprompt', handleEarlyCapturedPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
       mediaQuery.removeEventListener?.('change', handleDisplayModeChange);
     };
-  }, []);
-
-  const refreshApkStatus = useCallback(async () => {
-    try {
-      const res = await fetch(resolveApiUrl('/api/apk-status'));
-      if (!res.ok) return;
-      const data = await safeReadJson<{ available?: boolean; sizeBytes?: number }>(res);
-      if (!data) return;
-      setHasApkFile(Boolean(data?.available));
-      setApkSizeBytes(typeof data?.sizeBytes === 'number' ? data.sizeBytes : 0);
-    } catch {
-      // Ignore network errors
-    }
   }, []);
 
   const dismissForSevenDays = useCallback(() => {
@@ -228,27 +250,25 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
     setIsSheetOpen(false);
   }, []);
 
-  const directDownloadUrl = resolveApiUrl(APK_DOWNLOAD_URL);
-  const directDownloadFilename = 'temple-cinema.apk';
-
-  const notifyDownloadStarted = useCallback(() => {
-    if (typeof window === 'undefined') return;
-    const message = hasApkFile
-      ? 'Downloading Temple Cinema APK (temple-cinema.apk)...'
-      : 'Installing Temple Cinema App...';
-    window.dispatchEvent(new CustomEvent('temple-app-notice', { detail: message }));
-  }, [hasApkFile]);
-
   const runNativeInstallPrompt = useCallback(async (): Promise<boolean> => {
-    if (!deferredPrompt || isInstalled || isBusy) return false;
-    const promptEvent = deferredPrompt;
+    const win = window as InstallPromptWindow;
+    const promptEvent = deferredPrompt ?? win.__TEMPLE_DEFERRED_INSTALL_PROMPT__ ?? null;
+    if (!promptEvent || isInstalled || isBusy) return false;
+
     setDeferredPrompt(null);
+    win.__TEMPLE_DEFERRED_INSTALL_PROMPT__ = null;
     try {
       await promptEvent.prompt();
       const { outcome } = await promptEvent.userChoice;
       if (outcome === 'accepted') {
+        win.__TEMPLE_APP_INSTALLED__ = true;
         setIsInstalled(true);
         setIsSheetOpen(false);
+        window.dispatchEvent(
+          new CustomEvent('temple-app-notice', {
+            detail: 'Temple Cinema installed! Launch it anytime from your Home screen.',
+          })
+        );
         return true;
       }
       return false;
@@ -259,37 +279,16 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
 
   const triggerDownloadApp = useCallback(async () => {
     if (typeof document === 'undefined' || isInstalled || isBusy) return;
-    if (hasApkFile && !isIOS) {
-      const link = document.createElement('a');
-      link.href = directDownloadUrl;
-      link.type = APK_MIME_TYPE;
-      link.setAttribute('download', directDownloadFilename);
-      link.rel = 'noopener';
-      link.style.display = 'none';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      notifyDownloadStarted();
-      return;
-    }
+    const win = window as InstallPromptWindow;
+    const activePrompt = deferredPrompt ?? win.__TEMPLE_DEFERRED_INSTALL_PROMPT__ ?? null;
 
-    if (deferredPrompt && !isIOS) {
+    if (activePrompt && !isIOS) {
       await runNativeInstallPrompt();
       return;
     }
 
     setIsSheetOpen(true);
-  }, [
-    isInstalled,
-    isBusy,
-    isIOS,
-    hasApkFile,
-    directDownloadUrl,
-    directDownloadFilename,
-    notifyDownloadStarted,
-    deferredPrompt,
-    runNativeInstallPrompt,
-  ]);
+  }, [isInstalled, isBusy, isIOS, deferredPrompt, runNativeInstallPrompt]);
 
   const openSheet = useCallback(() => {
     if (isInstalled || isBusy) return;
@@ -307,9 +306,15 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isSheetOpen]);
 
+  const hasNativePrompt = Boolean(
+    deferredPrompt ||
+      (typeof window !== 'undefined' &&
+        (window as InstallPromptWindow).__TEMPLE_DEFERRED_INSTALL_PROMPT__)
+  );
+
   const value = useMemo<PWAInstallContextValue>(
     () => ({
-      isInstallable: Boolean(deferredPrompt),
+      isInstallable: hasNativePrompt,
       isInstalled,
       isIOS,
       isIOSSafari,
@@ -318,23 +323,15 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
       isBusy,
       isMicBusy,
       isInIframe,
-      hasApkFile,
-      apkSizeBytes,
-      apkUrl: resolveApiUrl(APK_DOWNLOAD_URL),
-      apkMimeType: APK_MIME_TYPE,
-      directDownloadUrl,
-      directDownloadFilename,
       isSheetOpen,
       triggerDownloadApp,
-      notifyDownloadStarted,
-      refreshApkStatus,
       openSheet,
       closeSheet,
       dismissForSevenDays,
       setBusyActivity,
     }),
     [
-      deferredPrompt,
+      hasNativePrompt,
       isInstalled,
       isIOS,
       isIOSSafari,
@@ -343,14 +340,8 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
       isBusy,
       isMicBusy,
       isInIframe,
-      hasApkFile,
-      apkSizeBytes,
-      directDownloadUrl,
-      directDownloadFilename,
       isSheetOpen,
       triggerDownloadApp,
-      notifyDownloadStarted,
-      refreshApkStatus,
       openSheet,
       closeSheet,
       dismissForSevenDays,
@@ -391,7 +382,7 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                     Install Temple Cinema App
                   </h2>
                   <p className="text-xs text-[#A1A1AA] truncate">
-                    Standalone phone app · Home screen icon · Offline ready
+                    Direct standalone app · Home screen icon · Offline ready
                   </p>
                 </div>
               </div>
@@ -407,30 +398,14 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
             </div>
 
             <div className="mt-4 space-y-3">
-              {hasApkFile && !isIOS && (
-                <a
-                  href={directDownloadUrl}
-                  type={APK_MIME_TYPE}
-                  download={directDownloadFilename}
-                  onClick={() => {
-                    notifyDownloadStarted();
-                    closeSheet();
-                  }}
-                  className="min-h-[48px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] px-4 py-3 text-sm font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all touch-manipulation"
-                >
-                  <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Download Android APK</span>
-                </a>
-              )}
-
-              {deferredPrompt && !isIOS && (
+              {hasNativePrompt && !isIOS && (
                 <button
                   type="button"
                   onClick={() => void runNativeInstallPrompt()}
                   className="min-h-[48px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] px-4 py-3 text-sm font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all touch-manipulation cursor-pointer"
                 >
                   <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Install App to Phone</span>
+                  <span>Install App Now</span>
                 </button>
               )}
 
@@ -456,33 +431,33 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                       <span>Share</span>
                     </span>{' '}
                     then <span className="font-semibold text-[#E5A93B]">&apos;Add to Home Screen&apos;</span>{' '}
-                    to install Temple Cinema as a standalone app.
+                    to install Temple Cinema directly as a standalone app.
                   </p>
                   {!isIOSSafari && (
                     <p className="text-xs leading-relaxed text-[#A1A1AA]">
-                      Tip: Apple gives the cleanest fullscreen Home Screen app experience when opened in <span className="font-semibold text-[#FAFAFA]">Safari</span>.
+                      Tip: Apple gives the cleanest fullscreen Home Screen app experience when opened in{' '}
+                      <span className="font-semibold text-[#FAFAFA]">Safari</span>.
                     </p>
                   )}
                 </div>
               ) : (
-                !hasApkFile &&
-                !deferredPrompt && (
+                !hasNativePrompt && (
                   <div className="rounded-xl border border-[#27272A] bg-[#111114] p-4 space-y-2.5">
                     <div className="flex items-center gap-2 text-xs font-semibold text-[#E5A93B]">
                       <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>
                         {isInIframe
                           ? 'Open Full Window to Install App'
-                          : 'Install Temple Cinema on Your Device'}
+                          : 'Install Temple Cinema Directly as an App'}
                       </span>
                     </div>
                     {isInIframe ? (
                       <>
                         <p className="text-xs leading-relaxed text-[#D4D4D8]">
-                          Embedded previews block direct phone app installation. Open Temple Cinema in its standalone tab so your phone installs it directly as an app.
+                          Embedded previews block direct app installation. Open Temple Cinema in its own browser tab to install it directly onto your device as a standalone app.
                         </p>
                         <a
-                          href={typeof window !== 'undefined' ? window.location.href : '/'}
+                          href={getStandaloneInstallHref()}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] px-4 py-2.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] transition-colors"
@@ -493,7 +468,9 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                       </>
                     ) : (
                       <p className="text-xs leading-relaxed text-[#D4D4D8]">
-                        Tap <span className="font-semibold text-[#FAFAFA]">Add to Home screen / Install app</span> in your phone&apos;s address bar or menu to install Temple Cinema as an app (or upload a signed <span className="font-mono text-[#E5A93B]">.apk</span> in Admin Studio for direct APK download).
+                        Tap the <span className="font-semibold text-[#FAFAFA]">Install App</span> icon in your browser&apos;s address bar, or open your browser menu (⋮) and choose{' '}
+                        <span className="font-semibold text-[#E5A93B]">Install app</span> /{' '}
+                        <span className="font-semibold text-[#E5A93B]">Add to Home screen</span> to install Temple Cinema directly as an app.
                       </p>
                     )}
                   </div>

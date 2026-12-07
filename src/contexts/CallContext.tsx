@@ -32,6 +32,7 @@ import {
   getFcmTokenSavedStatus,
   getFirebaseErrorCode,
   refreshFcmTokenSavedStatus,
+  showBrowserIncomingCallNotification,
   subscribeFcmTokenStatus,
   subscribeForegroundFcmCallMessages,
 } from '../services/pushNotificationsService';
@@ -44,7 +45,11 @@ import {
 import { blockUser } from '../services/socialService';
 import { isLowDataModeActive, useLowDataMode } from '../utils/lowDataMode';
 import { voiceNotePlayer } from '../utils/voiceNoteAudio';
-import { getClientConfiguredIceServers, mergeIceServers } from '../utils/iceServers';
+import {
+  getClientConfiguredIceServers,
+  mergeIceServers,
+  resolveClientIceServers,
+} from '../utils/iceServers';
 import type {
   CallHistoryLog,
   CallMode,
@@ -160,6 +165,13 @@ const CallContext = createContext<CallContextValue | null>(null);
 function makeCallId(): string {
   const rand = Math.random().toString(36).slice(2, 9);
   return `call_${Date.now()}_${rand}`;
+}
+
+function getSdpFingerprint(sdp?: string): string {
+  if (!sdp) return '';
+  const ufragMatch = sdp.match(/a=ice-ufrag:([^\r\n]+)/);
+  const ufrag = ufragMatch ? ufragMatch[1].trim() : '';
+  return `${sdp.length}:${ufrag}:${sdp.slice(0, 48)}:${sdp.slice(-32)}`;
 }
 
 const RINGING_FIRESTORE_STATUSES = new Set(['ringing', 'ringing_outgoing']);
@@ -518,7 +530,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
   );
 
   const fetchIceServers = useCallback(async () => {
-    const clientServers = getClientConfiguredIceServers();
+    const clientServers = await resolveClientIceServers().catch(() =>
+      getClientConfiguredIceServers()
+    );
     iceServersRef.current = clientServers;
     try {
       const token = await getIdToken();
@@ -602,7 +616,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         fromUid: user.uid,
         toUid,
         ...extra,
-      }).slice(0, 16000);
+      }).slice(0, 65000);
       try {
         await setDoc(doc(db, 'calls', callId, 'signals', sigId), {
           signalId: sigId,
@@ -933,7 +947,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
       };
 
       pc.ontrack = (ev) => {
-        const incomingStream = ev.streams?.[0] || new MediaStream([ev.track]);
         setRemoteMediaMap((prev) => {
           const cur = prev[remoteUid] || {
             uid: remoteUid,
@@ -943,11 +956,15 @@ export function CallProvider({ children }: { children: ReactNode }) {
             muted: false,
             cameraOff: false,
           };
+          const existingTracks = (cur.stream ? cur.stream.getTracks() : []).filter(
+            (t) => t.id !== ev.track.id && t.readyState !== 'ended'
+          );
+          const mergedStream = new MediaStream([...existingTracks, ev.track]);
           return {
             ...prev,
             [remoteUid]: {
               ...cur,
-              stream: incomingStream,
+              stream: mergedStream,
             },
           };
         });
@@ -1121,7 +1138,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           current.participantAvatars[remoteUid] || '',
           'relay'
         );
-        if (current.callerUid === me.uid || !current.isGroup || me.uid < remoteUid) {
+        if (current.callerUid === me.uid || (!current.callerUid && me.uid < remoteUid)) {
           try {
             const offer = await pc.createOffer({ iceRestart: true });
             await pc.setLocalDescription(offer);
@@ -1447,6 +1464,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
           toUid: fromUid,
         });
         startRingTone('incoming');
+        if (socialRef.current.callAlertsEnabled !== false) {
+          void showBrowserIncomingCallNotification({
+            callId: ev.callId,
+            callerName: ev.fromName || 'Friend',
+            callerAvatar: ev.fromAvatar || '',
+            mode: ev.mode === 'video' ? 'video' : 'audio',
+            isGroup: Boolean(ev.isGroup),
+            groupName: ev.groupName,
+            onFocusCall: () => setIsMinimized(false),
+          });
+        }
         return;
       }
 
@@ -1645,8 +1673,22 @@ export function CallProvider({ children }: { children: ReactNode }) {
             socialRef.current.onNotify(parsed.message || 'Call error.');
             return;
           }
-          const rawCall = parsed as { callId?: string; fromUid?: string; candidate?: unknown };
-          const sigKey = `ws_${parsed.type}_${rawCall.callId || ''}_${rawCall.fromUid || ''}_${rawCall.candidate ? JSON.stringify(rawCall.candidate) : ''}`;
+          const rawCall = parsed as {
+            callId?: string;
+            fromUid?: string;
+            candidate?: unknown;
+            sdp?: { type?: string; sdp?: string };
+            muted?: boolean;
+            cameraOff?: boolean;
+          };
+          const extraKey = rawCall.candidate
+            ? JSON.stringify(rawCall.candidate)
+            : rawCall.sdp?.sdp
+              ? getSdpFingerprint(rawCall.sdp.sdp)
+              : parsed.type === 'call-state'
+                ? `${Boolean(rawCall.muted)}_${Boolean(rawCall.cameraOff)}_${Date.now()}_${Math.random()}`
+                : '';
+          const sigKey = `ws_${parsed.type}_${rawCall.callId || ''}_${rawCall.fromUid || ''}_${extraKey}`;
           void processIncomingSignal(sigKey, parsed as unknown as Parameters<typeof processIncomingSignal>[1]);
         } catch {
           // Ignore malformed WS message
@@ -1697,121 +1739,158 @@ export function CallProvider({ children }: { children: ReactNode }) {
         });
         if (!stillRinging) {
           void closeIncomingCallNotificationInSw(activeCurrent.callId);
-        }
-      }
-
-      for (const docSnap of snap.docs) {
-        const data = docSnap.data() as Record<string, unknown>;
-        const callId = String(data.callId || docSnap.id);
-        const status = String(data.status || '');
-        const callerUid = String(data.initiatorUid || '');
-        const receiverId = String(data.receiverId || '');
-        if (!RINGING_FIRESTORE_STATUSES.has(status) || !callerUid || callerUid === me.uid) {
-          continue;
-        }
-        if (receiverId && receiverId !== me.uid) {
-          continue;
-        }
-
-        // Check block / privacy settings before presenting full-screen incoming UI
-        if (socialRef.current.blockedUids.has(callerUid)) {
-          void updateDoc(doc(db, 'calls', callId), {
-            status: 'declined',
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-          continue;
-        }
-        const privacy = socialRef.current.myWhoCanCallMe;
-        if (
-          privacy === 'nobody' ||
-          (privacy === 'friends' && !socialRef.current.acceptedFriendUids.has(callerUid))
-        ) {
-          void updateDoc(doc(db, 'calls', callId), {
-            status: 'declined',
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-          continue;
-        }
-
-        const rawOffer = data.offer as { type?: unknown; sdp?: unknown } | undefined;
-        if (rawOffer && typeof rawOffer.sdp === 'string' && rawOffer.sdp.trim()) {
-          pendingOfferSdpRef.current.set(callerUid, {
-            type: (rawOffer.type === 'offer' ? 'offer' : 'offer') as RTCSdpType,
-            sdp: rawOffer.sdp,
-          });
-        } else {
-          void getDocs(
-            query(collection(db, 'calls', callId, 'signals'), where('toUid', '==', me.uid))
-          )
-            .then((sigSnap) => {
-              sigSnap.docs.forEach((sigDoc) => {
-                const parsed = parseFirestoreSignalDoc(
-                  callId,
-                  me.uid,
-                  sigDoc.data() as Record<string, unknown>
-                );
-                if (parsed && parsed.type === 'call-offer' && parsed.sdp) {
-                  pendingOfferSdpRef.current.set(callerUid, parsed.sdp as RTCSessionDescriptionInit);
-                }
-              });
+          void getDoc(doc(db, 'calls', activeCurrent.callId))
+            .then((freshSnap) => {
+              const latestStatus = freshSnap.exists() ? String(freshSnap.data()?.status || '') : 'ended';
+              if (!freshSnap.exists() || ENDED_FIRESTORE_STATUSES.has(latestStatus)) {
+                cleanupCallResources();
+              }
             })
-            .catch((err) => {
-              console.warn('[Calls] Incoming signal fallback read failed:', getFirebaseErrorCode(err));
-            });
+            .catch(() => {});
         }
-
-        const cur = callStateRef.current;
-        if (cur && cur.callId === callId) {
-          return;
-        }
-        if (cur && cur.status !== 'ended') {
-          return;
-        }
-
-        const callerName = String(data.initiatorName || 'Friend');
-        const callerAvatar = String(data.initiatorAvatar || '');
-        const mode: CallMode = data.mode === 'video' ? 'video' : 'audio';
-        const participantUids = Array.isArray(data.participantUids) && data.participantUids.length >= 2
-          ? data.participantUids.map(String).filter(Boolean).slice(0, 8)
-          : [callerUid, me.uid];
-
-        pauseAllAppMedia();
-        setIsMinimized(false);
-        setLastCallId(callId);
-        setLastCallStatus(status);
-        const incomingSession: ActiveCallSessionState = {
-          callId,
-          mode,
-          status: 'ringing_incoming',
-          isGroup: false,
-          callerUid,
-          callerName,
-          callerAvatar,
-          participantUids,
-          participantNames: {
-            [callerUid]: callerName,
-            [me.uid]: me.displayName,
-          },
-          participantAvatars: {
-            [callerUid]: callerAvatar,
-            [me.uid]: me.avatarUrl,
-          },
-          ringingRemote: true,
-        };
-        callStateRef.current = incomingSession;
-        setCallState(incomingSession);
-
-        sendSignalToPeer({
-          type: 'call-ringing',
-          callId,
-          fromUid: me.uid,
-          toUid: callerUid,
-        });
-        startRingTone('incoming');
-        return;
       }
+
+      const processIncomingDoc = async () => {
+        for (const docSnap of snap.docs) {
+          const data = docSnap.data() as Record<string, unknown>;
+          const callId = String(data.callId || docSnap.id);
+          const status = String(data.status || '');
+          const callerUid = String(data.initiatorUid || '');
+          const receiverId = String(data.receiverId || '');
+          if (!RINGING_FIRESTORE_STATUSES.has(status) || !callerUid || callerUid === me.uid) {
+            continue;
+          }
+          if (receiverId && receiverId !== me.uid) {
+            continue;
+          }
+
+          if (socialRef.current.blockedUids.has(callerUid)) {
+            void updateDoc(doc(db, 'calls', callId), {
+              status: 'declined',
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+            continue;
+          }
+
+          const privacy = socialRef.current.myWhoCanCallMe;
+          let allowedByPrivacy = privacy === 'everyone';
+          if (privacy === 'friends') {
+            if (socialRef.current.acceptedFriendUids.has(callerUid)) {
+              allowedByPrivacy = true;
+            } else {
+              // Cold-start race guard: verify direct friendship doc from Firestore before declining
+              try {
+                const pairId = [callerUid, me.uid].sort().join('__');
+                const friendSnap = await getDoc(doc(db, 'friendships', pairId));
+                if (friendSnap.exists() && friendSnap.data()?.status === 'accepted') {
+                  allowedByPrivacy = true;
+                }
+              } catch {
+                allowedByPrivacy = false;
+              }
+            }
+          }
+          if (!allowedByPrivacy) {
+            void updateDoc(doc(db, 'calls', callId), {
+              status: 'declined',
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+            continue;
+          }
+
+          const rawOffer = data.offer as { type?: unknown; sdp?: unknown } | undefined;
+          if (rawOffer && typeof rawOffer.sdp === 'string' && rawOffer.sdp.trim()) {
+            pendingOfferSdpRef.current.set(callerUid, {
+              type: 'offer',
+              sdp: rawOffer.sdp,
+            });
+          } else {
+            void getDocs(
+              query(collection(db, 'calls', callId, 'signals'), where('toUid', '==', me.uid))
+            )
+              .then((sigSnap) => {
+                sigSnap.docs.forEach((sigDoc) => {
+                  const parsed = parseFirestoreSignalDoc(
+                    callId,
+                    me.uid,
+                    sigDoc.data() as Record<string, unknown>
+                  );
+                  if (parsed && parsed.type === 'call-offer' && parsed.sdp) {
+                    pendingOfferSdpRef.current.set(callerUid, parsed.sdp as RTCSessionDescriptionInit);
+                  }
+                });
+              })
+              .catch((err) => {
+                console.warn('[Calls] Incoming signal fallback read failed:', getFirebaseErrorCode(err));
+              });
+          }
+
+          const cur = callStateRef.current;
+          if (cur && cur.callId === callId) {
+            return;
+          }
+          if (cur && cur.status !== 'ended') {
+            return;
+          }
+
+          const callerName = String(data.initiatorName || 'Friend');
+          const callerAvatar = String(data.initiatorAvatar || '');
+          const mode: CallMode = data.mode === 'video' ? 'video' : 'audio';
+          const participantUids =
+            Array.isArray(data.participantUids) && data.participantUids.length >= 2
+              ? data.participantUids.map(String).filter(Boolean).slice(0, 8)
+              : [callerUid, me.uid];
+
+          pauseAllAppMedia();
+          setIsMinimized(false);
+          setLastCallId(callId);
+          setLastCallStatus(status);
+          const incomingSession: ActiveCallSessionState = {
+            callId,
+            mode,
+            status: 'ringing_incoming',
+            isGroup: false,
+            callerUid,
+            callerName,
+            callerAvatar,
+            participantUids,
+            participantNames: {
+              [callerUid]: callerName,
+              [me.uid]: me.displayName,
+            },
+            participantAvatars: {
+              [callerUid]: callerAvatar,
+              [me.uid]: me.avatarUrl,
+            },
+            ringingRemote: true,
+          };
+          callStateRef.current = incomingSession;
+          setCallState(incomingSession);
+
+          sendSignalToPeer({
+            type: 'call-ringing',
+            callId,
+            fromUid: me.uid,
+            toUid: callerUid,
+          });
+          startRingTone('incoming');
+          if (socialRef.current.callAlertsEnabled !== false) {
+            void showBrowserIncomingCallNotification({
+              callId,
+              callerName,
+              callerAvatar,
+              mode,
+              isGroup: false,
+              onFocusCall: () => setIsMinimized(false),
+            });
+          }
+          return;
+        }
+      };
+
+      void processIncomingDoc();
     },
-    [pauseAllAppMedia, sendSignalToPeer, startRingTone]
+    [cleanupCallResources, pauseAllAppMedia, sendSignalToPeer, startRingTone]
   );
 
   // Incoming group calls listener (`isGroup == true && participantUids array-contains uid && status == 'ringing'`)
@@ -1895,20 +1974,23 @@ export function CallProvider({ children }: { children: ReactNode }) {
         ) {
           const peerUid = cur.participantUids.find((u) => u !== user.uid);
           if (peerUid) {
-            void processIncomingSignal(`fs_doc_answer_${activeCallId}_${peerUid}`, {
-              type: 'call-answer',
-              callId: activeCallId,
-              fromUid: peerUid,
-              toUid: user.uid,
-              sdp: {
-                type: 'answer',
-                sdp: rawAnswer.sdp,
-              },
-            });
+            void processIncomingSignal(
+              `fs_doc_answer_${activeCallId}_${peerUid}_${getSdpFingerprint(rawAnswer.sdp)}`,
+              {
+                type: 'call-answer',
+                callId: activeCallId,
+                fromUid: peerUid,
+                toUid: user.uid,
+                sdp: {
+                  type: 'answer',
+                  sdp: rawAnswer.sdp,
+                },
+              }
+            );
           }
         }
 
-        // Receiver catches offer if it arrived after initial snapshot
+        // Receiver catches offer if it arrived after initial snapshot or after clicking Accept
         const rawOffer = data.offer as { type?: unknown; sdp?: unknown } | undefined;
         if (
           cur.callerUid !== user.uid &&
@@ -1916,10 +1998,40 @@ export function CallProvider({ children }: { children: ReactNode }) {
           typeof rawOffer.sdp === 'string' &&
           rawOffer.sdp.trim()
         ) {
-          pendingOfferSdpRef.current.set(cur.callerUid, {
+          const offerDesc: RTCSessionDescriptionInit = {
             type: 'offer',
             sdp: rawOffer.sdp,
-          });
+          };
+          pendingOfferSdpRef.current.set(cur.callerUid, offerDesc);
+          const existingPc = peersRef.current.get(cur.callerUid);
+          if (
+            existingPc &&
+            !existingPc.remoteDescription &&
+            (cur.status === 'connecting' || cur.status === 'reconnecting')
+          ) {
+            void processIncomingSignal(
+              `fs_doc_offer_${activeCallId}_${cur.callerUid}_${getSdpFingerprint(rawOffer.sdp)}`,
+              {
+                type: 'call-offer',
+                callId: activeCallId,
+                fromUid: cur.callerUid,
+                toUid: user.uid,
+                sdp: offerDesc,
+              }
+            ).then(async () => {
+              const latestPc = peersRef.current.get(cur.callerUid);
+              if (latestPc?.localDescription?.sdp && latestPc.localDescription.type === 'answer') {
+                await updateDoc(doc(db, 'calls', activeCallId), {
+                  status: 'accepted',
+                  answer: {
+                    type: 'answer',
+                    sdp: latestPc.localDescription.sdp.slice(0, 65000),
+                  },
+                  updatedAt: serverTimestamp(),
+                }).catch(() => {});
+              }
+            });
+          }
         }
 
         if (!RINGING_FIRESTORE_STATUSES.has(status)) {
@@ -2160,16 +2272,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       setLastCallId(callId);
       setLastCallStatus('ringing');
 
-      const pc = createPeerConnection(callId, target.uid, target.displayName, target.avatarUrl || '');
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-
-      const safeOffer = {
-        type: offer.type,
-        sdp: (offer.sdp || '').slice(0, 16000),
-      };
-
-      // Persist call doc with exact receiverId + offer matching firestore.rules isValidCallSession
+      // Create calls/{callId} doc BEFORE createOffer/setLocalDescription so trickle ICE candidates never hit PERMISSION_DENIED
       try {
         await setDoc(doc(db, 'calls', callId), {
           callId,
@@ -2181,7 +2284,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
           ...(me.avatarUrl ? { initiatorAvatar: me.avatarUrl.slice(0, 1000) } : {}),
           participantUids,
           status: 'ringing',
-          offer: safeOffer,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -2193,7 +2295,26 @@ export function CallProvider({ children }: { children: ReactNode }) {
         });
       } catch (err) {
         console.warn('[Calls] Firestore call doc create failed:', getFirebaseErrorCode(err), err);
+        socialRef.current.onNotify('Could not initiate call session. Check your connection and try again.');
+        cleanupCallResources();
+        return;
       }
+
+      const pc = createPeerConnection(callId, target.uid, target.displayName, target.avatarUrl || '');
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      const safeOffer = {
+        type: offer.type,
+        sdp: (offer.sdp || '').slice(0, 65000),
+      };
+
+      void updateDoc(doc(db, 'calls', callId), {
+        offer: safeOffer,
+        updatedAt: serverTimestamp(),
+      }).catch((err) => {
+        console.warn('[Calls] Firestore call offer update failed:', getFirebaseErrorCode(err), err);
+      });
 
       sendSignalToPeer({
         type: 'call-offer',
@@ -2449,21 +2570,26 @@ export function CallProvider({ children }: { children: ReactNode }) {
       let safeAnswer: { type: RTCSdpType; sdp: string } | undefined;
       if (bufferedOffer) {
         pendingOfferSdpRef.current.delete(current.callerUid);
-        await callerPc.setRemoteDescription(new RTCSessionDescription(bufferedOffer)).catch(() => {});
-        await flushBufferedIce(current.callerUid, callerPc);
-        const answer = await callerPc.createAnswer();
-        await callerPc.setLocalDescription(answer);
-        safeAnswer = {
-          type: answer.type,
-          sdp: (answer.sdp || '').slice(0, 16000),
-        };
-        sendSignalToPeer({
-          type: 'call-answer',
-          callId: current.callId,
-          fromUid: me.uid,
-          toUid: current.callerUid,
-          sdp: answer,
-        });
+        try {
+          await callerPc.setRemoteDescription(new RTCSessionDescription(bufferedOffer));
+          await flushBufferedIce(current.callerUid, callerPc);
+          const answer = await callerPc.createAnswer();
+          await callerPc.setLocalDescription(answer);
+          safeAnswer = {
+            type: answer.type,
+            sdp: (answer.sdp || '').slice(0, 65000),
+          };
+          sendSignalToPeer({
+            type: 'call-answer',
+            callId: current.callId,
+            fromUid: me.uid,
+            toUid: current.callerUid,
+            sdp: answer,
+          });
+        } catch (err) {
+          console.error('[WebRTC] acceptIncomingCall SDP answer error:', err);
+          socialRef.current.onNotify('Could not complete audio/video handshake.');
+        }
       }
 
       // Group call mesh: initiate offers cleanly to peers with lexicographically larger UID

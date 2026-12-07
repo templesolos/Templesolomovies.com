@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Clapperboard, Film, Loader2, Upload, Video, X } from 'lucide-react';
+import { Clapperboard, Film, Loader2, Sparkles, Upload, Video, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
   MAX_REEL_BYTES,
@@ -28,12 +28,14 @@ export function ReelUploadModal({
   const { user, profile, getIdToken } = useAuth();
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [thumbnailBlob, setThumbnailBlob] = useState<Blob | null>(null);
+  const [thumbnailPreviewUrl, setThumbnailPreviewUrl] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [durationSec, setDurationSec] = useState<number>(0);
   const [title, setTitle] = useState('');
   const [caption, setCaption] = useState('');
   const [movieSearch, setMovieSearch] = useState('');
   const [selectedMovie, setSelectedMovie] = useState<Movie | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
   const [validating, setValidating] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [progressPct, setProgressPct] = useState(0);
@@ -45,8 +47,9 @@ export function ReelUploadModal({
   useEffect(() => {
     return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
+      if (thumbnailPreviewUrl) URL.revokeObjectURL(thumbnailPreviewUrl);
     };
-  }, [previewUrl]);
+  }, [previewUrl, thumbnailPreviewUrl]);
 
   useEffect(() => {
     return () => {
@@ -77,20 +80,19 @@ export function ReelUploadModal({
 
   if (!isOpen) return null;
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
+  const processSelectedFile = async (file: File) => {
     setError(null);
     setValidating(true);
     try {
       const { durationSec: dur } = await validateMp4ReelFile(file);
       const firstFrame = await extractVideoFirstFrameBlob(file).catch(() => null);
       if (previewUrl) URL.revokeObjectURL(previewUrl);
+      if (thumbnailPreviewUrl) URL.revokeObjectURL(thumbnailPreviewUrl);
       const nextPreview = URL.createObjectURL(file);
+      const nextThumbUrl = firstFrame ? URL.createObjectURL(firstFrame) : null;
       setSelectedFile(file);
       setThumbnailBlob(firstFrame);
+      setThumbnailPreviewUrl(nextThumbUrl);
       setPreviewUrl(nextPreview);
       setDurationSec(dur);
       setTitle((prev) => prev.trim() || formatFilenameAsTitle(file.name));
@@ -100,6 +102,10 @@ export function ReelUploadModal({
       console.error(code, message);
       setSelectedFile(null);
       setThumbnailBlob(null);
+      if (thumbnailPreviewUrl) {
+        URL.revokeObjectURL(thumbnailPreviewUrl);
+        setThumbnailPreviewUrl(null);
+      }
       if (previewUrl) {
         URL.revokeObjectURL(previewUrl);
         setPreviewUrl(null);
@@ -109,6 +115,13 @@ export function ReelUploadModal({
     } finally {
       setValidating(false);
     }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processSelectedFile(file);
   };
 
   const runUpload = async () => {
@@ -153,9 +166,11 @@ export function ReelUploadModal({
         getAuthToken: (force = false) => getIdToken(force),
       });
       onUploaded(created);
-      onNotify('Reel published!');
+      onNotify('Reel published live!');
       setSelectedFile(null);
       setThumbnailBlob(null);
+      if (thumbnailPreviewUrl) URL.revokeObjectURL(thumbnailPreviewUrl);
+      setThumbnailPreviewUrl(null);
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       setPreviewUrl(null);
       setTitle('');
@@ -190,16 +205,20 @@ export function ReelUploadModal({
       role="dialog"
       aria-modal="true"
       aria-label="Upload a Reel"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-3 sm:p-4 backdrop-blur-sm overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#050507]/90 p-3 sm:p-4 backdrop-blur-md overflow-y-auto"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-[#27272A] bg-[#111114] p-5 shadow-2xl my-auto max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between gap-3 border-b border-[#27272A] pb-3 mb-4">
-          <div className="flex items-center gap-2">
-            <Clapperboard className="h-5 w-5 text-[#E5A93B]" />
-            <div>
-              <h2 className="font-display text-base font-bold text-[#FAFAFA]">Upload Reel</h2>
-              <p className="text-[11px] text-[#A1A1AA]">
-                MP4, MOV, or WEBM · Max {MAX_REEL_DURATION_SEC}s · Max {Math.round(MAX_REEL_BYTES / (1024 * 1024))} MB · Publishes live immediately
+      <div className="studio-glass animate-studio-rise w-full max-w-lg rounded-2xl p-5 my-auto max-h-[92vh] overflow-y-auto">
+        <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5 mb-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#E6A93C]/40 bg-[#E6A93C]/12 text-[#F5C563]">
+              <Clapperboard className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display text-base font-bold text-[#FAFAFA] tracking-tight">
+                Publish Studio Reel
+              </h2>
+              <p className="font-mono text-[11px] tabular-nums text-[#A1A1AA]">
+                MP4 · MOV · WEBM · Max {MAX_REEL_DURATION_SEC}s · {Math.round(MAX_REEL_BYTES / (1024 * 1024))} MB
               </p>
             </div>
           </div>
@@ -208,9 +227,9 @@ export function ReelUploadModal({
             disabled={uploading}
             onClick={onClose}
             aria-label="Close upload modal"
-            className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-lg text-[#A1A1AA] hover:bg-[#18181B] hover:text-[#FAFAFA] disabled:opacity-40 cursor-pointer"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-white/[0.08] bg-[#121218] text-[#A1A1AA] hover:border-[#E6A93C]/50 hover:text-[#FAFAFA] disabled:opacity-40 cursor-pointer transition-colors"
           >
-            <X className="h-5 w-5" />
+            <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
 
@@ -224,25 +243,35 @@ export function ReelUploadModal({
           />
 
           {previewUrl && selectedFile ? (
-            <div className="space-y-2">
-              <div className="relative aspect-[9/16] max-h-72 mx-auto overflow-hidden rounded-xl border border-[#27272A] bg-black">
+            <div className="studio-card rounded-2xl p-3 space-y-2.5">
+              <div className="relative aspect-[9/16] max-h-72 mx-auto overflow-hidden rounded-xl border border-white/[0.1] bg-[#050507]">
                 <video
                   src={previewUrl}
+                  poster={thumbnailPreviewUrl || undefined}
                   controls
                   playsInline
                   className="h-full w-full object-contain"
                 />
               </div>
-              <div className="flex items-center justify-between gap-2 text-[11px] text-[#A1A1AA]">
-                <span className="truncate">
-                  {selectedFile.name} · {(selectedFile.size / (1024 * 1024)).toFixed(1)} MB ·{' '}
-                  {durationSec.toFixed(1)}s
-                </span>
+              <div className="flex items-center justify-between gap-2 text-xs text-[#A1A1AA]">
+                <div className="flex items-center gap-2 min-w-0">
+                  {thumbnailPreviewUrl && (
+                    <img
+                      src={thumbnailPreviewUrl}
+                      alt="Cover frame"
+                      className="h-8 w-6 rounded object-cover border border-white/[0.12] shrink-0"
+                    />
+                  )}
+                  <span className="truncate font-mono text-[11px] tabular-nums">
+                    {selectedFile.name} · {(selectedFile.size / (1024 * 1024)).toFixed(1)} MB ·{' '}
+                    {durationSec.toFixed(1)}s
+                  </span>
+                </div>
                 <button
                   type="button"
                   disabled={uploading}
                   onClick={() => fileInputRef.current?.click()}
-                  className="min-h-[48px] px-2 text-[#E5A93B] hover:underline cursor-pointer shrink-0"
+                  className="min-h-[44px] px-3 rounded-lg border border-white/[0.08] bg-[#121218] text-xs font-semibold text-[#F5C563] hover:border-[#E6A93C]/60 cursor-pointer shrink-0 transition-colors"
                 >
                   Change video
                 </button>
@@ -252,20 +281,40 @@ export function ReelUploadModal({
             <button
               type="button"
               disabled={validating || uploading}
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (!uploading && !validating) setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                if (uploading || validating) return;
+                const dropped = e.dataTransfer.files?.[0];
+                if (dropped) void processSelectedFile(dropped);
+              }}
               onClick={() => fileInputRef.current?.click()}
-              className="w-full rounded-2xl border-2 border-dashed border-[#27272A] bg-[#09090B] px-4 py-10 text-center hover:border-[#E5A93B]/60 transition-colors cursor-pointer"
+              className={`w-full rounded-2xl border-2 border-dashed px-4 py-10 text-center transition-colors cursor-pointer ${
+                isDragging
+                  ? 'border-[#E6A93C] bg-[#E6A93C]/12'
+                  : 'border-white/[0.14] bg-[#0B0B10] hover:border-[#E6A93C]/60'
+              }`}
             >
               {validating ? (
-                <div className="flex flex-col items-center gap-2 text-xs text-[#A1A1AA]">
-                  <Loader2 className="h-7 w-7 animate-spin text-[#E5A93B]" />
-                  <span>Checking MP4 duration &amp; size...</span>
+                <div className="flex flex-col items-center gap-2.5 text-xs text-[#D4D4D8]">
+                  <Loader2 className="h-7 w-7 animate-spin text-[#E6A93C]" aria-hidden="true" />
+                  <span>Analyzing video duration &amp; cover frame...</span>
                 </div>
               ) : (
                 <div className="flex flex-col items-center gap-2">
-                  <Video className="h-8 w-8 text-[#E5A93B]" />
-                  <span className="text-sm font-semibold text-[#FAFAFA]">Select Reel Video</span>
-                  <span className="text-xs text-[#71717A]">
-                    MP4, MOV, or WEBM · Up to 30.5 seconds · 25 MB max
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[#E6A93C]/35 bg-[#E6A93C]/10 text-[#F5C563]">
+                    <Video className="h-6 w-6" aria-hidden="true" />
+                  </div>
+                  <span className="text-sm font-semibold text-[#FAFAFA]">
+                    Drop or select Reel video
+                  </span>
+                  <span className="font-mono text-[11px] tabular-nums text-[#A1A1AA]">
+                    MP4, MOV, or WEBM · Up to 30.5s · 25 MB max
                   </span>
                 </div>
               )}
@@ -273,7 +322,7 @@ export function ReelUploadModal({
           )}
 
           <div>
-            <label htmlFor="reel-title" className="block text-xs font-medium text-[#A1A1AA] mb-1.5">
+            <label htmlFor="reel-title" className="block text-xs font-medium text-[#D4D4D8] mb-1.5">
               Title
             </label>
             <input
@@ -283,13 +332,13 @@ export function ReelUploadModal({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Give your reel a title (optional)..."
-              className="w-full min-h-[48px] rounded-xl border border-[#27272A] bg-[#09090B] px-3 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
+              className="w-full min-h-[44px] rounded-xl border border-white/[0.1] bg-[#0B0B10] px-3.5 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
             />
           </div>
 
           <div>
-            <label htmlFor="reel-caption" className="block text-xs font-medium text-[#A1A1AA] mb-1.5">
-              Add a caption ({caption.length}/400)
+            <label htmlFor="reel-caption" className="block text-xs font-medium text-[#D4D4D8] mb-1.5">
+              Caption ({caption.length}/400)
             </label>
             <textarea
               id="reel-caption"
@@ -297,28 +346,28 @@ export function ReelUploadModal({
               maxLength={400}
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
-              placeholder="Add a caption..."
-              className="w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
+              placeholder="Share the story or scene highlight..."
+              className="w-full rounded-xl border border-white/[0.1] bg-[#0B0B10] px-3.5 py-2.5 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none resize-none"
             />
           </div>
 
           <div className="space-y-2">
-            <label className="block text-xs font-medium text-[#A1A1AA]">
+            <label className="block text-xs font-medium text-[#D4D4D8]">
               Tag a Movie (optional)
             </label>
             {selectedMovie ? (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E5A93B]/40 bg-[#E5A93B]/10 px-3 py-2">
-                <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E6A93C]/45 bg-[#E6A93C]/10 px-3 py-2">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <img
                     src={selectedMovie.posterUrl}
                     alt={selectedMovie.title}
-                    className="h-9 w-7 rounded object-cover shrink-0"
+                    className="h-10 w-7 rounded object-cover shrink-0"
                   />
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-[#FAFAFA] truncate">
                       {selectedMovie.title}
                     </p>
-                    <p className="text-[10px] text-[#A1A1AA]">
+                    <p className="font-mono text-[11px] tabular-nums text-[#D4D4D8]">
                       {selectedMovie.genre} · {selectedMovie.year}
                     </p>
                   </div>
@@ -326,30 +375,30 @@ export function ReelUploadModal({
                 <button
                   type="button"
                   onClick={() => setSelectedMovie(null)}
-                  className="text-xs text-[#E5A93B] hover:underline cursor-pointer shrink-0"
+                  className="min-h-[44px] px-3 text-xs font-semibold text-[#F5C563] hover:underline cursor-pointer shrink-0"
                 >
                   Remove
                 </button>
               </div>
             ) : (
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <input
                   type="search"
                   value={movieSearch}
                   onChange={(e) => setMovieSearch(e.target.value)}
                   placeholder="Search a movie to tag..."
-                  className="w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
+                  className="w-full min-h-[44px] rounded-xl border border-white/[0.1] bg-[#0B0B10] px-3.5 py-2 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                 />
-                <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
                   {filteredMovies.map((m) => (
                     <button
                       key={m.id}
                       type="button"
                       onClick={() => setSelectedMovie(m)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#09090B] px-2.5 py-1.5 text-[11px] text-[#D4D4D8] hover:border-[#E5A93B] whitespace-nowrap shrink-0 cursor-pointer"
+                      className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#0B0B10] px-3 py-1.5 text-xs text-[#D4D4D8] hover:border-[#E6A93C] hover:text-[#FAFAFA] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                     >
-                      <Film className="h-3 w-3 text-[#E5A93B]" />
-                      <span className="max-w-[140px] truncate">{m.title}</span>
+                      <Film className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
+                      <span className="max-w-[150px] truncate">{m.title}</span>
                     </button>
                   ))}
                 </div>
@@ -358,14 +407,19 @@ export function ReelUploadModal({
           </div>
 
           {uploading && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-xs text-[#E5A93B]">
-                <span className="truncate">{statusText || 'Uploading Reel video...'}</span>
-                <span className="font-mono shrink-0">{progressPct}%</span>
+            <div className="rounded-xl border border-[#E6A93C]/35 bg-[#0B0B10] p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 text-[#F5C563] truncate">
+                  <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{statusText || 'Uploading Reel video...'}</span>
+                </span>
+                <span className="font-mono font-bold tabular-nums text-[#FAFAFA] shrink-0">
+                  {progressPct}%
+                </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-[#27272A]">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
                 <div
-                  className="h-full bg-[#E5A93B] transition-all"
+                  className="h-full bg-gradient-to-r from-[#E6A93C] to-[#F5C563] transition-all duration-150"
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
@@ -373,7 +427,10 @@ export function ReelUploadModal({
           )}
 
           {error && (
-            <div className="flex items-center justify-between gap-2 text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2">
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 text-xs text-red-200 bg-red-500/10 border border-red-500/35 rounded-xl px-3.5 py-2.5"
+            >
               <p className="break-words">{error}</p>
               <button
                 type="button"
@@ -386,19 +443,19 @@ export function ReelUploadModal({
                     fileInputRef.current?.click();
                   }
                 }}
-                className="shrink-0 rounded-lg border border-red-400/40 bg-red-500/20 px-2.5 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-500/30 disabled:opacity-40 cursor-pointer"
+                className="min-h-[44px] shrink-0 rounded-xl border border-red-400/40 bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-100 hover:bg-red-500/30 disabled:opacity-40 cursor-pointer"
               >
                 Retry
               </button>
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-1">
+          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-white/[0.08]">
             {uploading ? (
               <button
                 type="button"
                 onClick={() => abortControllerRef.current?.abort()}
-                className="min-h-[48px] rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs font-semibold text-red-200 hover:bg-red-500/20 cursor-pointer"
+                className="min-h-[44px] rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs font-semibold text-red-200 hover:bg-red-500/20 cursor-pointer"
               >
                 Cancel Upload
               </button>
@@ -406,7 +463,7 @@ export function ReelUploadModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[48px] rounded-xl border border-[#27272A] bg-[#09090B] px-4 py-2 text-xs font-semibold text-[#D4D4D8] hover:text-[#FAFAFA] cursor-pointer"
+                className="min-h-[44px] rounded-xl border border-white/[0.1] bg-[#121218] px-4 py-2 text-xs font-semibold text-[#D4D4D8] hover:text-[#FAFAFA] cursor-pointer"
               >
                 Cancel
               </button>
@@ -414,9 +471,9 @@ export function ReelUploadModal({
             <button
               type="submit"
               disabled={!selectedFile || uploading || validating}
-              className="min-h-[48px] inline-flex items-center gap-2 rounded-xl bg-[#E5A93B] px-5 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-40 cursor-pointer"
+              className="studio-btn-gold min-h-[44px] inline-flex items-center gap-2 rounded-xl px-5 py-2 text-xs font-bold disabled:opacity-40 cursor-pointer"
             >
-              <Upload className="h-4 w-4" />
+              <Upload className="h-4 w-4" aria-hidden="true" />
               <span>{uploading ? `Uploading ${progressPct}%` : 'Publish Reel'}</span>
             </button>
           </div>

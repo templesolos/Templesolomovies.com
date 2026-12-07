@@ -30,6 +30,7 @@ import { db } from './lib/firebase';
 import { useCall } from './contexts/CallContext';
 import { CallDebugPanel } from './components/calls/CallDebugPanel';
 import { CallOverlay } from './components/calls/CallOverlay';
+import { IncomingCallAlertBar } from './components/calls/IncomingCallAlertBar';
 import { voiceNotePlayer } from './utils/voiceNoteAudio';
 import {
   TELEGRAM_CHANNEL_URL,
@@ -81,6 +82,8 @@ import {
   buildPublicShareUrl,
   checkForAppUpdate,
   CURRENT_APP_BUILD_ID,
+  notifyAppNavigationTransition,
+  setAppUpdateBlocker,
 } from './utils/appUpdater';
 import { Header, type AppMainView } from './components/Header';
 import { HeroSpotlight } from './components/HeroSpotlight';
@@ -891,6 +894,7 @@ export default function App() {
   const { setBusyActivity, isMicBusy } = usePWAInstall();
   const { pauseMusic, currentTrack, isMiniDismissed } = useMusicPlayer();
   const {
+    callState,
     isFullScreenCall,
     syncSocialSnapshot,
     handleRootRingingSnapshot,
@@ -940,6 +944,27 @@ export default function App() {
   useEffect(() => {
     setBusyActivity('upload', Boolean(isUploadOpen || isAdminPanelOpen || isAdminApprovalsOpen));
   }, [isUploadOpen, isAdminPanelOpen, isAdminApprovalsOpen, setBusyActivity]);
+
+  useEffect(() => {
+    setAppUpdateBlocker('call', Boolean(callState));
+  }, [callState]);
+
+  useEffect(() => {
+    setAppUpdateBlocker('game', mainView === 'games' || Boolean(chessRoom));
+  }, [mainView, chessRoom]);
+
+  useEffect(() => {
+    setAppUpdateBlocker('video', Boolean(selectedMovie || isWatchPartyOpen));
+  }, [selectedMovie, isWatchPartyOpen]);
+
+  const initialNavRef = useRef(true);
+  useEffect(() => {
+    if (initialNavRef.current) {
+      initialNavRef.current = false;
+      return;
+    }
+    notifyAppNavigationTransition();
+  }, [mainView, collectionView, mobileNavTab]);
 
   const moviesForSearchIndexRef = useRef<Movie[]>(movies);
   moviesForSearchIndexRef.current = movies;
@@ -2156,7 +2181,7 @@ export default function App() {
               data.version !== 'dev' &&
               data.version !== CURRENT_APP_BUILD_ID
             ) {
-              void checkForAppUpdate({ forceReloadIfChanged: true });
+              void checkForAppUpdate({ triggerSafeReload: true });
             }
           } else if (data.type === 'movie:created') {
             const enrichedMovie = normalizeMovieWithApiBase(enrichMovie(data.movie));
@@ -5405,6 +5430,7 @@ export default function App() {
         </>
       )}
 
+      <IncomingCallAlertBar />
       <CallOverlay />
       {isAdmin && <CallDebugPanel />}
     </div>

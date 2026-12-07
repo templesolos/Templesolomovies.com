@@ -11,11 +11,7 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
     isIOS,
     isDismissed,
     isBusy,
-    hasApkFile,
-    apkUrl,
-    apkMimeType,
     install,
-    notifyDownloadStarted,
     dismissForSevenDays,
   } = usePWAInstall();
 
@@ -49,35 +45,20 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
                 Get the Temple Cinema app
               </p>
               <p className="text-xs text-[#A1A1AA] mt-0.5">
-                {hasApkFile && !isIOS
-                  ? 'Direct Android APK download — installs straight onto your phone.'
-                  : 'Install directly onto your phone as a standalone app with offline playback.'}
+                Install directly onto your device as a standalone app with offline playback.
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {hasApkFile && !isIOS ? (
-              <a
-                href={apkUrl}
-                type={apkMimeType}
-                download="temple-cinema.apk"
-                onClick={notifyDownloadStarted}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] px-4 py-2.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 touch-manipulation"
-              >
-                <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Download App (.apk)</span>
-              </a>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void install()}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] px-4 py-2.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
-              >
-                <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Install App</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => void install()}
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] px-4 py-2.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
+            >
+              <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{isIOS ? 'Install on iPhone / iPad' : 'Install App'}</span>
+            </button>
 
             <button
               type="button"
@@ -116,35 +97,20 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
               Get the Temple Cinema app
             </p>
             <p className="text-[11px] text-[#A1A1AA]">
-              {hasApkFile && !isIOS
-                ? 'Direct Android APK download — installs straight onto your phone.'
-                : 'Install directly as a standalone app on your phone'}
+              Install directly as a standalone app on your phone or computer
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {hasApkFile && !isIOS ? (
-            <a
-              href={apkUrl}
-              type={apkMimeType}
-              download="temple-cinema.apk"
-              onClick={notifyDownloadStarted}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#E5A93B] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 touch-manipulation"
-            >
-              <Smartphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Download App (.apk)</span>
-            </a>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void install()}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#E5A93B] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Install App</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => void install()}
+            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#E5A93B] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 touch-manipulation cursor-pointer"
+          >
+            <Smartphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{isIOS ? 'Install on iPhone / iPad' : 'Install App'}</span>
+          </button>
         </div>
       </section>
     );
@@ -156,21 +122,6 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
   }
 
   if (variant === 'footer') {
-    if (hasApkFile && !isIOS) {
-      return (
-        <a
-          href={apkUrl}
-          type={apkMimeType}
-          download="temple-cinema.apk"
-          onClick={notifyDownloadStarted}
-          className="min-h-[44px] inline-flex items-center gap-1.5 text-[#E5A93B] hover:text-[#F0B84F] font-medium transition-colors whitespace-nowrap shrink-0 touch-manipulation"
-        >
-          <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>Download App (.apk)</span>
-        </a>
-      );
-    }
-
     return (
       <button
         type="button"
@@ -180,21 +131,6 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
         <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span>Install App</span>
       </button>
-    );
-  }
-
-  if (hasApkFile && !isIOS) {
-    return (
-      <a
-        href={apkUrl}
-        type={apkMimeType}
-        download="temple-cinema.apk"
-        onClick={notifyDownloadStarted}
-        className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#F5C563]/60 bg-[#E5A93B] px-3 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 touch-manipulation"
-      >
-        <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span>Download App</span>
-      </a>
     );
   }
 

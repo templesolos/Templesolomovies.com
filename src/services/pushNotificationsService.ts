@@ -719,3 +719,77 @@ export async function showBrowserMessageNotification(params: {
   }
 }
 
+export async function showBrowserIncomingCallNotification(params: {
+  callId: string;
+  callerName: string;
+  callerAvatar?: string;
+  mode: 'audio' | 'video';
+  isGroup?: boolean;
+  groupName?: string;
+  onFocusCall?: () => void;
+}): Promise<void> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (window.Notification.permission !== 'granted') return;
+
+  const kindWord = params.mode === 'video' ? 'video' : 'voice';
+  const title =
+    params.isGroup && params.groupName
+      ? `${params.groupName} — Incoming ${kindWord} call from ${params.callerName}`
+      : `Incoming ${kindWord} call from ${params.callerName}`;
+  const body = 'Tap Accept to answer or open Temple Cinema';
+  const tag = `incoming-call-${params.callId}`;
+  const targetUrl = `/?call=${encodeURIComponent(params.callId)}`;
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg =
+        (await navigator.serviceWorker.getRegistration('/').catch(() => null)) ||
+        (await navigator.serviceWorker.getRegistration().catch(() => null));
+      if (reg && typeof reg.showNotification === 'function') {
+        const swOptions: NotificationOptions & {
+          vibrate?: number[];
+          renotify?: boolean;
+          actions?: Array<{ action: string; title: string }>;
+        } = {
+          body,
+          icon: params.callerAvatar || '/app-icon.jpg',
+          badge: '/app-icon.jpg',
+          tag,
+          requireInteraction: true,
+          renotify: true,
+          vibrate: [300, 200, 300, 200, 300],
+          data: {
+            type: 'incoming_call',
+            kind: 'incoming_call',
+            callId: params.callId,
+            mode: params.mode,
+            isGroup: Boolean(params.isGroup),
+            url: targetUrl,
+          },
+          actions: [
+            { action: 'accept_call', title: 'Accept' },
+            { action: 'decline_call', title: 'Decline' },
+          ],
+        };
+        await reg.showNotification(title, swOptions);
+        return;
+      }
+    }
+
+    const notif = new window.Notification(title, {
+      body,
+      icon: params.callerAvatar || '/app-icon.jpg',
+      tag,
+      requireInteraction: true,
+    });
+    notif.onclick = () => {
+      window.focus();
+      params.onFocusCall?.();
+      notif.close();
+    };
+  } catch {
+    // Ignore browser restriction in headless/private windows
+  }
+}
+
+

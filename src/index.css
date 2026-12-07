@@ -27,7 +27,7 @@
     max-width: 100%;
     overflow-x: clip;
     scroll-behavior: auto;
-    overscroll-behavior-x: none;
+    overscroll-behavior: none;
     -webkit-text-size-adjust: 100%;
     color-scheme: dark;
   }
@@ -37,6 +37,7 @@
     max-width: 100%;
     margin: 0;
     scroll-behavior: auto;
+    overscroll-behavior: none;
     font-family: var(--font-sans);
     background-color: var(--canvas-obsidian);
     color: #FAFAFA;

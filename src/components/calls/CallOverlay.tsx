@@ -257,14 +257,35 @@ export function CallOverlay() {
               >
                 <Maximize2 className="h-3.5 w-3.5" />
               </button>
-              <button
-                type="button"
-                onClick={() => void endCurrentCall('hangup')}
-                aria-label="End call"
-                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full bg-red-600 text-white hover:bg-red-500 cursor-pointer shrink-0"
-              >
-                <PhoneOff className="h-3.5 w-3.5" />
-              </button>
+              {callState.status === 'ringing_incoming' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void acceptIncomingCall()}
+                    aria-label="Accept call"
+                    className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full bg-emerald-500 text-white hover:bg-emerald-400 cursor-pointer shrink-0"
+                  >
+                    <Phone className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void declineIncomingCall('declined')}
+                    aria-label="Decline call"
+                    className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full bg-red-600 text-white hover:bg-red-500 cursor-pointer shrink-0"
+                  >
+                    <PhoneOff className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void endCurrentCall('hangup')}
+                  aria-label="End call"
+                  className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full bg-red-600 text-white hover:bg-red-500 cursor-pointer shrink-0"
+                >
+                  <PhoneOff className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -280,8 +301,8 @@ export function CallOverlay() {
         >
           {/* INCOMING CALL SCREEN */}
           {callState.status === 'ringing_incoming' && (
-            <div className="flex flex-1 flex-col items-center justify-between px-6 py-10 text-center">
-              <div className="space-y-2">
+            <div className="flex flex-1 flex-col items-center justify-between px-6 pt-24 pb-10 text-center">
+              <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-[#27272A] bg-[#18181B] px-3 py-1 text-xs font-semibold text-[#0084FF]">
                   {callState.mode === 'video' ? (
                     <Video className="h-3.5 w-3.5" />
@@ -290,6 +311,15 @@ export function CallOverlay() {
                   )}
                   <span>{callTypeBadge}</span>
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setIsMinimized(true)}
+                  aria-label="Minimize to incoming call bar"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#27272A] bg-[#18181B] px-3 py-1 text-xs font-semibold text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
+                >
+                  <Minimize2 className="h-3.5 w-3.5" />
+                  <span>Minimize to Bar</span>
+                </button>
               </div>
 
               <div className="space-y-4">

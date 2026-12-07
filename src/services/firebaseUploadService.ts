@@ -6,6 +6,7 @@ import {
   type UploadTask,
 } from 'firebase/storage';
 import { storage } from '../lib/firebase';
+import { inferUploadMimeType } from './cloudinary';
 
 export const MAX_MOVIE_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
 export const UPLOAD_STALL_TIMEOUT_MS = 30_000;
@@ -77,9 +78,10 @@ export function startResumableMovieUpload(params: {
   uid: string;
   file: File;
   folderPrefix?: string;
+  signal?: AbortSignal;
   onProgress: (progress: ResumableUploadProgress) => void;
 }): ResumableUploadController {
-  const { uid, file, folderPrefix = 'uploads', onProgress } = params;
+  const { uid, file, folderPrefix = 'uploads', signal, onProgress } = params;
 
   if (!uid) {
     throw new Error('You must be signed in to upload.');
@@ -92,6 +94,7 @@ export function startResumableMovieUpload(params: {
   }
 
   const safeName = sanitizeStorageFileName(file.name);
+  const resolvedContentType = inferUploadMimeType(file);
   const storagePath = `${folderPrefix}/${uid}/${Date.now()}_${safeName}`;
   const storageRef = ref(storage, storagePath);
 
@@ -99,11 +102,11 @@ export function startResumableMovieUpload(params: {
     bucket: storage.app.options.storageBucket || '(default)',
     path: storagePath,
     sizeBytes: file.size,
-    contentType: file.type || 'video/mp4',
+    contentType: resolvedContentType,
   });
 
   const task: UploadTask = uploadBytesResumable(storageRef, file, {
-    contentType: file.type || 'video/mp4',
+    contentType: resolvedContentType,
     customMetadata: {
       uploaderUid: uid,
       originalName: safeName,
@@ -115,7 +118,7 @@ export function startResumableMovieUpload(params: {
   let lastProgressAt = Date.now();
   let pausedByOffline = false;
   let settled = false;
-  let lastEmittedPct = -1;
+  let lastEmittedPct = 0;
 
   onProgress({
     bytesTransferred: 0,
@@ -129,11 +132,29 @@ export function startResumableMovieUpload(params: {
 
   const promise = new Promise<{ downloadUrl: string; storagePath: string; bytes: number }>(
     (resolve, reject) => {
+      const handleAbortSignal = () => {
+        if (!settled) {
+          task.cancel();
+        }
+      };
+
       const cleanup = () => {
         window.clearInterval(stallInterval);
         window.removeEventListener('online', handleOnline);
         window.removeEventListener('offline', handleOffline);
+        signal?.removeEventListener('abort', handleAbortSignal);
       };
+
+      if (signal) {
+        if (signal.aborted) {
+          task.cancel();
+          const abortErr = new Error('Upload canceled.') as Error & { code?: string };
+          abortErr.code = 'storage/canceled';
+          reject(abortErr);
+          return;
+        }
+        signal.addEventListener('abort', handleAbortSignal, { once: true });
+      }
 
       const handleOnline = () => {
         if (settled) return;
@@ -155,7 +176,7 @@ export function startResumableMovieUpload(params: {
           onProgress({
             bytesTransferred: bytes,
             totalBytes: total,
-            pct: total > 0 ? Math.min(99, Math.round((bytes / total) * 100)) : 0,
+            pct: total > 0 ? Math.min(99, Math.round((bytes / total) * 100)) : lastEmittedPct,
             speedBps: 0,
             etaSeconds: null,
             status: 'paused',
@@ -183,7 +204,7 @@ export function startResumableMovieUpload(params: {
           onProgress({
             bytesTransferred: bytes,
             totalBytes: total,
-            pct: total > 0 ? Math.min(99, Math.round((bytes / total) * 100)) : 0,
+            pct: total > 0 ? Math.min(99, Math.round((bytes / total) * 100)) : lastEmittedPct,
             speedBps: 0,
             etaSeconds: null,
             status: 'stalled',
@@ -241,24 +262,30 @@ export function startResumableMovieUpload(params: {
           if (settled) return;
           settled = true;
           cleanup();
+          const code = (error as StorageError)?.code || 'storage/unknown';
           const mapped = mapFirebaseStorageError(error);
-          const isCanceled = (error as StorageError)?.code === 'storage/canceled';
+          const isCanceled = code === 'storage/canceled';
+          const total = task.snapshot.totalBytes || file.size;
+          const bytes = task.snapshot.bytesTransferred || 0;
+          const currentPct = total > 0 ? Math.min(99, Math.round((bytes / total) * 100)) : lastEmittedPct;
           console.error('[FirebaseUpload] Upload failed', {
             storagePath,
-            code: (error as StorageError)?.code || 'unknown',
+            code,
             message: mapped,
           });
           onProgress({
-            bytesTransferred: task.snapshot.bytesTransferred || 0,
-            totalBytes: task.snapshot.totalBytes || file.size,
-            pct: 0,
+            bytesTransferred: bytes,
+            totalBytes: total,
+            pct: currentPct,
             speedBps: 0,
             etaSeconds: null,
             status: isCanceled ? 'canceled' : 'error',
             storagePath,
             errorMessage: mapped,
           });
-          reject(new Error(mapped));
+          const rejected = new Error(mapped) as Error & { code?: string };
+          rejected.code = code;
+          reject(rejected);
         },
         async () => {
           if (settled) return;
@@ -286,7 +313,9 @@ export function startResumableMovieUpload(params: {
             });
           } catch (dlErr) {
             const msg = mapFirebaseStorageError(dlErr);
-            reject(new Error(msg));
+            const rejected = new Error(msg) as Error & { code?: string };
+            rejected.code = (dlErr as StorageError)?.code || 'storage/download-url-failed';
+            reject(rejected);
           }
         }
       );

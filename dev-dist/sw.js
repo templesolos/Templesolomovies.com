@@ -67,10 +67,11 @@ if (!self.define) {
     });
   };
 }
-define(['./workbox-f9afa1f1'], (function (workbox) { 'use strict';
+define(['./workbox-ebce5c08'], (function (workbox) { 'use strict';
 
+  importScripts("/sw-music-notifications.js");
   workbox.setCacheNameDetails({
-    prefix: "temple-cinema-v4"
+    prefix: "temple-cinema-v18-202612071644"
   });
   self.skipWaiting();
   workbox.clientsClaim();
@@ -80,31 +81,68 @@ define(['./workbox-f9afa1f1'], (function (workbox) { 'use strict';
    * See https://goo.gl/S9QRab
    */
   workbox.precacheAndRoute([{
-    "url": "registerSW.js",
-    "revision": "3ca0b8505b4bec776b69afdba2768812"
-  }, {
-    "url": "/index.html",
-    "revision": "0.l648thk7238"
+    "url": "suppress-warnings.js",
+    "revision": "d41d8cd98f00b204e9800998ecf8427e"
   }], {});
   workbox.cleanupOutdatedCaches();
-  workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("/index.html"), {
-    allowlist: [/^\/$/],
-    denylist: [/^\/api\//, /^\/storage\//, /^\/ws/]
-  }));
+  workbox.registerRoute(/\/(?:version\.json|api\/version)(\?.*)?$/i, new workbox.NetworkOnly(), 'GET');
+  workbox.registerRoute(({
+    request,
+    url
+  }) => request.mode === "navigate" && !url.searchParams.has("__aistudio_auth_token") && !url.searchParams.has("__storage_access_granted") && !url.searchParams.has("__auto_close") && !/^\/(?:api|auth|storage|ws|socket\.io|downloads|__|firebase-messaging-sw\.js)/.test(url.pathname), new workbox.NetworkFirst({
+    "cacheName": "temple-cinema-pages-v18-202612071644",
+    "networkTimeoutSeconds": 3,
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 8,
+      maxAgeSeconds: 86400
+    }), new workbox.CacheableResponsePlugin({
+      statuses: [200]
+    }), {
+      handlerDidError: async () => {
+        return (await caches.match("/offline.html")) || Response.error();
+      }
+    }]
+  }), 'GET');
+  workbox.registerRoute(/\/api\/(?:ai\/|gemini)/i, new workbox.NetworkOnly(), 'POST');
   workbox.registerRoute(/\/api\/movies(\/chunked)?/i, new workbox.NetworkOnly(), 'POST');
+  workbox.registerRoute(/\/(?:downloads\/.*\.apk|api\/download-app|api\/app-zip)(\?.*)?$/i, new workbox.NetworkOnly(), 'GET');
   workbox.registerRoute(/\/storage\/movies\/|\.(mp4|webm|mkv|mov|m4v|m3u8|ts)(\?.*)?$/i, new workbox.NetworkOnly(), 'GET');
   workbox.registerRoute(/\/api\/(movies|upcoming)$/i, new workbox.NetworkFirst({
     "cacheName": "cinema-api-catalog-cache",
-    "networkTimeoutSeconds": 3,
+    "networkTimeoutSeconds": 2,
     plugins: [new workbox.ExpirationPlugin({
       maxEntries: 12,
       maxAgeSeconds: 86400
     }), new workbox.CacheableResponsePlugin({
-      statuses: [0, 200]
+      statuses: [200]
     })]
   }), 'GET');
-  workbox.registerRoute(/\/storage\/posters\/.*/i, new workbox.CacheFirst({
+  workbox.registerRoute(/\/api\/music\/tracks/i, new workbox.StaleWhileRevalidate({
+    "cacheName": "cinema-music-tracks-cache",
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 30,
+      maxAgeSeconds: 3600
+    }), new workbox.CacheableResponsePlugin({
+      statuses: [200]
+    })]
+  }), 'GET');
+  workbox.registerRoute(({
+    request,
+    url
+  }) => request.destination === "image" && url.origin === self.location.origin, new workbox.StaleWhileRevalidate({
     "cacheName": "cinema-posters-cache",
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 200,
+      maxAgeSeconds: 2592000
+    }), new workbox.CacheableResponsePlugin({
+      statuses: [200]
+    })]
+  }), 'GET');
+  workbox.registerRoute(({
+    request,
+    url
+  }) => request.destination === "image" && url.origin !== self.location.origin, new workbox.StaleWhileRevalidate({
+    "cacheName": "cinema-external-images-cache",
     plugins: [new workbox.ExpirationPlugin({
       maxEntries: 120,
       maxAgeSeconds: 2592000

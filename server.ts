@@ -12,7 +12,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import * as webPush from 'web-push';
 import { attachFootballServer } from './server/footballSocket.ts';
 import { attachMusicRoutes } from './server/musicRoutes.ts';
-import { getIceServersFromEnv } from './server/iceServers.ts';
+import { resolveIceServersFromEnv } from './server/iceServers.ts';
 import {
   handleDeclineCallRequest,
   handleNotifyCallRequest,
@@ -1509,18 +1509,22 @@ async function compressPosterImage(inputPath: string, maxWidth = 540): Promise<s
   const base = path.basename(inputPath, path.extname(inputPath));
   const outPath = path.join(dir, `${base}-opt.jpg`);
   try {
-    await execFileAsync('ffmpeg', [
-      '-y',
-      '-loglevel',
-      'error',
-      '-i',
-      inputPath,
-      '-vf',
-      `scale='min(${maxWidth},iw)':-2`,
-      '-q:v',
-      '5',
-      outPath,
-    ]);
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-loglevel',
+        'error',
+        '-i',
+        inputPath,
+        '-vf',
+        `scale='min(${maxWidth},iw)':-2`,
+        '-q:v',
+        '5',
+        outPath,
+      ],
+      { timeout: 15_000 }
+    );
     if (fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
       if (outPath !== inputPath && fs.existsSync(inputPath)) {
         fs.unlinkSync(inputPath);
@@ -2676,7 +2680,7 @@ async function startServer() {
             session.ringTimer = setTimeout(() => {
               const current = activeCalls.get(callId);
               if (!current) return;
-              // If nobody outside initiator has answered within 30s, time out cleanly
+              // If nobody outside initiator has answered within 45s, time out cleanly
               const hasOtherAnswered = Array.from(current.acceptedUids).some((u) => u !== current.initiatorUid);
               if (!hasOtherAnswered) {
                 sendDirectToUser(current.initiatorUid, {
@@ -2696,7 +2700,7 @@ async function startServer() {
                 }
                 cleanupCallSession(callId);
               }
-            }, 30_000);
+            }, 45_000);
             activeCalls.set(callId, session);
             activeCallByUser.set(fromUid, callId);
           }
@@ -3196,25 +3200,37 @@ async function startServer() {
       const extractedPosterName = `poster-${Date.now()}.jpg`;
       const extractedPosterPath = path.join(POSTERS_DIR, extractedPosterName);
       try {
-        await execFileAsync('ffmpeg', [
-          '-y',
-          '-ss',
-          '00:00:01',
-          '-i',
-          videoFilePath,
-          '-vframes',
-          '1',
-          '-vf',
-          "scale='min(540,iw)':-2",
-          '-q:v',
-          '5',
-          extractedPosterPath,
-        ]);
+        await execFileAsync(
+          'ffmpeg',
+          [
+            '-y',
+            '-ss',
+            '00:00:01',
+            '-i',
+            videoFilePath,
+            '-vframes',
+            '1',
+            '-vf',
+            "scale='min(540,iw)':-2",
+            '-q:v',
+            '5',
+            extractedPosterPath,
+          ],
+          { timeout: 15_000 }
+        );
         if (fs.existsSync(extractedPosterPath) && fs.statSync(extractedPosterPath).size > 0) {
           posterUrl = `/storage/posters/${extractedPosterName}`;
+        } else if (fs.existsSync(extractedPosterPath)) {
+          fs.unlinkSync(extractedPosterPath);
         }
       } catch {
-        // Fallback silently
+        if (fs.existsSync(extractedPosterPath)) {
+          try {
+            fs.unlinkSync(extractedPosterPath);
+          } catch {
+            // Ignore cleanup failure
+          }
+        }
       }
     }
 
@@ -3805,8 +3821,13 @@ async function startServer() {
         return;
       }
 
-      const ext = path.extname(session.fileName) || '.mp4';
-      const base = sanitizeFilename(path.basename(session.fileName, ext)).slice(0, 60);
+      const rawExt = path.extname(session.fileName || '').replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12);
+      const ext = rawExt && rawExt.startsWith('.') && rawExt.length > 1
+        ? rawExt.toLowerCase()
+        : isAudioMediaUpload(session.fileName, session.mimeType)
+          ? '.mp3'
+          : '.mp4';
+      const base = sanitizeFilename(path.basename(session.fileName, path.extname(session.fileName))).slice(0, 60);
       const finalFileName = `${Date.now()}-${base}${ext}`;
       const finalFilePath = path.join(MOVIES_DIR, finalFileName);
 
@@ -3975,7 +3996,10 @@ async function startServer() {
         cloudinaryPublicId: typeof body.cloudinaryPublicId === 'string' ? body.cloudinaryPublicId.slice(0, 300) : undefined,
         posterPublicId: typeof body.posterPublicId === 'string' ? body.posterPublicId.slice(0, 300) : undefined,
         videoPublicId: typeof body.videoPublicId === 'string' ? body.videoPublicId.slice(0, 300) : undefined,
-        cloudinaryUploaded: true,
+        cloudinaryUploaded:
+          typeof body.cloudinaryUploaded === 'boolean'
+            ? body.cloudinaryUploaded
+            : Boolean(body.cloudinaryPublicId || body.videoPublicId || videoUrl.includes('cloudinary.com')),
         createdAt: new Date().toISOString(),
       };
 
@@ -4762,8 +4786,9 @@ async function startServer() {
       res.status(401).json({ error: 'Authentication required to fetch ICE servers.' });
       return;
     }
+    const iceServers = await resolveIceServersFromEnv();
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ iceServers: getIceServersFromEnv() });
+    res.json({ iceServers });
   };
   app.get('/api/ice-servers', handleGetIceServers);
   app.get('/api/calls/ice-servers', handleGetIceServers);
@@ -4878,7 +4903,8 @@ async function startServer() {
       res.status(400).json({ error: 'Missing voice note audio payload.' });
       return;
     }
-    const cleanMime = String(file.mimetype || 'audio/webm').split(';')[0].trim().toLowerCase();
+    const rawMime = String(file.mimetype || '').split(';')[0].trim().toLowerCase();
+    const cleanMime = rawMime && rawMime !== 'application/octet-stream' ? rawMime : '';
     const extByMime: Record<string, string> = {
       'audio/webm': '.webm',
       'video/webm': '.webm',
@@ -4889,12 +4915,23 @@ async function startServer() {
       'audio/x-m4a': '.m4a',
       'audio/aac': '.aac',
       'audio/wav': '.wav',
+      'audio/x-wav': '.wav',
       'audio/mpeg': '.mp3',
       'audio/mp3': '.mp3',
     };
+    const mimeByExt: Record<string, string> = {
+      '.webm': 'audio/webm',
+      '.ogg': 'audio/ogg',
+      '.opus': 'audio/opus',
+      '.m4a': 'audio/mp4',
+      '.mp4': 'audio/mp4',
+      '.aac': 'audio/aac',
+      '.wav': 'audio/wav',
+      '.mp3': 'audio/mpeg',
+    };
     const origExt = path.extname(file.originalname || '').toLowerCase();
     const allowedExts = new Set(['.webm', '.ogg', '.opus', '.m4a', '.mp4', '.aac', '.wav', '.mp3']);
-    const chosenExt = extByMime[cleanMime] || (allowedExts.has(origExt) ? origExt : '');
+    const chosenExt = (cleanMime ? extByMime[cleanMime] : undefined) || (allowedExts.has(origExt) ? origExt : cleanMime ? '' : '.webm');
     if (!chosenExt) {
       res.status(400).json({ error: 'Unsupported voice note audio format.' });
       return;
@@ -4916,7 +4953,7 @@ async function startServer() {
       res.status(201).json({
         url: `/api/voice-notes/${fileName}`,
         fileName,
-        mimeType: cleanMime.startsWith('audio/') ? cleanMime : 'audio/webm',
+        mimeType: cleanMime.startsWith('audio/') ? cleanMime : mimeByExt[chosenExt] || 'audio/webm',
         sizeBytes: file.buffer.length,
       });
     } catch (err) {
@@ -5180,21 +5217,25 @@ async function startServer() {
     const outPath = path.join('/tmp', `transcribe-out-${id}.mp3`);
     try {
       fs.writeFileSync(inPath, inputBuffer);
-      await execFileAsync('ffmpeg', [
-        '-y',
-        '-loglevel',
-        'error',
-        '-i',
-        inPath,
-        '-vn',
-        '-ar',
-        '16000',
-        '-ac',
-        '1',
-        '-b:a',
-        '64k',
-        outPath,
-      ]);
+      await execFileAsync(
+        'ffmpeg',
+        [
+          '-y',
+          '-loglevel',
+          'error',
+          '-i',
+          inPath,
+          '-vn',
+          '-ar',
+          '16000',
+          '-ac',
+          '1',
+          '-b:a',
+          '64k',
+          outPath,
+        ],
+        { timeout: 30_000 }
+      );
       if (fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
         return fs.readFileSync(outPath);
       }
@@ -6325,273 +6366,9 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
     }
   });
 
-  function safeJsonForHtml(value: unknown): string {
-    return JSON.stringify(value)
-      .replace(/</g, '\\u003c')
-      .replace(/>/g, '\\u003e')
-      .replace(/&/g, '\\u0026')
-      .replace(/\u2028/g, '\\u2028')
-      .replace(/\u2029/g, '\\u2029');
-  }
-
-  function resolveRequestOrigin(req: express.Request): string {
-    const forwardedProto = String(req.get('x-forwarded-proto') || '').split(',')[0].trim();
-    const proto = forwardedProto || req.protocol || 'https';
-    const forwardedHost = String(req.get('x-forwarded-host') || '').split(',')[0].trim();
-    const host = forwardedHost || req.get('host') || 'templesolosmovies.com';
-    return `${proto}://${host}`;
-  }
-
-  app.get('/api/download-app', (req, res) => {
-    const apk = findHostedApkFile();
-    if (apk) {
-      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-      res.setHeader('Content-Disposition', 'attachment; filename="temple-cinema.apk"');
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.sendFile(apk.filePath);
-      return;
-    }
-
-    const origin = resolveRequestOrigin(req);
-    const catalogSnapshot = db.movies.slice(0, 80).map((m) => ({
-      id: m.id,
-      title: m.title,
-      genre: m.genre,
-      category: m.category || 'Movies',
-      year: m.year,
-      duration: m.duration || '',
-      quality: m.quality || '1080p HD',
-      rating: typeof m.imdbRating === 'number' ? m.imdbRating : 0,
-      synopsis: (m.synopsis || '').slice(0, 260),
-      videoUrl:
-        m.videoUrl && /^https?:\/\//i.test(m.videoUrl)
-          ? m.videoUrl
-          : `${origin}${m.videoUrl?.startsWith('/') ? '' : '/'}${m.videoUrl || ''}`,
-      downloadUrl: `${origin}/api/movies/${encodeURIComponent(m.id)}/download`,
-      watchUrl: `${origin}/?movie=${encodeURIComponent(m.id)}`,
-    }));
-
-    const payloadJson = safeJsonForHtml({
-      origin,
-      generatedAt: new Date().toISOString(),
-      movies: catalogSnapshot,
-    });
-
-    const html = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Temple Cinema App — Offline Launcher & Catalog</title>
-  <meta name="theme-color" content="#09090B" />
-  <style>
-    :root { color-scheme: dark; }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #09090B;
-      color: #FAFAFA;
-      line-height: 1.5;
-      padding: 16px;
-    }
-    .wrap { max-width: 960px; margin: 0 auto; }
-    .hero {
-      border: 1px solid rgba(229, 169, 59, 0.45);
-      background: linear-gradient(135deg, #111114 0%, #17130B 100%);
-      border-radius: 18px;
-      padding: 20px;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-    }
-    .brand { display: flex; align-items: center; gap: 14px; }
-    .logo {
-      width: 54px; height: 54px; border-radius: 14px;
-      border: 1px solid rgba(229,169,59,0.55);
-      background: #000; display: grid; place-items: center; flex-shrink: 0;
-    }
-    h1 { margin: 0; font-size: 20px; letter-spacing: 0.04em; color: #E5A93B; }
-    .sub { margin: 4px 0 0; font-size: 13px; color: #A1A1AA; }
-    .actions { display: flex; flex-wrap: wrap; gap: 10px; }
-    .btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-      min-height: 44px; padding: 10px 18px; border-radius: 12px;
-      font-size: 13px; font-weight: 700; text-decoration: none; cursor: pointer; border: none;
-    }
-    .btn-primary { background: #E5A93B; color: #09090B; }
-    .btn-secondary { background: #18181B; color: #FAFAFA; border: 1px solid #3F3F46; }
-    .toolbar { margin: 20px 0 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-    input[type="search"], select {
-      background: #111114; color: #FAFAFA; border: 1px solid #27272A;
-      border-radius: 12px; padding: 11px 14px; font-size: 14px; min-height: 44px;
-    }
-    input[type="search"] { flex: 1 1 240px; }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-      gap: 14px;
-    }
-    .card {
-      border: 1px solid #27272A; background: #111114; border-radius: 14px;
-      padding: 15px; display: flex; flex-direction: column; gap: 8px;
-    }
-    .card h2 { margin: 0; font-size: 15px; color: #FAFAFA; }
-    .meta { font-size: 12px; color: #E5A93B; font-family: ui-monospace, monospace; }
-    .desc { margin: 0; font-size: 12px; color: #A1A1AA; flex: 1; }
-    .card-actions { display: flex; gap: 8px; padding-top: 6px; }
-    .card-actions a {
-      flex: 1; text-align: center; min-height: 38px; line-height: 38px;
-      border-radius: 10px; font-size: 12px; font-weight: 600; text-decoration: none;
-    }
-    .watch { background: #E5A93B; color: #09090B; }
-    .dl { background: #18181B; color: #FAFAFA; border: 1px solid #3F3F46; }
-    .empty { padding: 36px; text-align: center; color: #A1A1AA; border: 1px dashed #27272A; border-radius: 14px; }
-    footer { margin-top: 26px; text-align: center; font-size: 12px; color: #71717A; }
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <header class="hero">
-      <div class="brand">
-        <div class="logo" aria-hidden="true">
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#E5A93B" stroke-width="2">
-            <polygon points="6 3 20 12 6 21 6 3" fill="#E5A93B"></polygon>
-          </svg>
-        </div>
-        <div>
-          <h1>TEMPLE CINEMA</h1>
-          <p class="sub" id="subtitle">Standalone Offline App &amp; Live Launcher</p>
-        </div>
-      </div>
-      <div class="actions">
-        <a id="launch-btn" class="btn btn-primary" href="#" rel="noopener">Open Live Temple Cinema</a>
-        <a id="zip-btn" class="btn btn-secondary" href="#" download="templesolosmovies-app.zip">Source Bundle (.zip)</a>
-      </div>
-    </header>
-
-    <div class="toolbar">
-      <input id="q" type="search" placeholder="Search titles, genres, or years offline..." aria-label="Search titles" />
-      <select id="genre" aria-label="Filter by genre">
-        <option value="">All Genres</option>
-      </select>
-    </div>
-
-    <div id="grid" class="grid"></div>
-    <footer id="foot"></footer>
-  </div>
-
-  <script id="catalog-data" type="application/json">${payloadJson}</script>
-  <script>
-    (function () {
-      var dataEl = document.getElementById('catalog-data');
-      var payload = JSON.parse(dataEl ? dataEl.textContent : '{}');
-      var origin = payload.origin || '';
-      var movies = Array.isArray(payload.movies) ? payload.movies : [];
-
-      var launchBtn = document.getElementById('launch-btn');
-      var zipBtn = document.getElementById('zip-btn');
-      var subtitle = document.getElementById('subtitle');
-      var foot = document.getElementById('foot');
-      var qInput = document.getElementById('q');
-      var genreSelect = document.getElementById('genre');
-      var grid = document.getElementById('grid');
-
-      if (origin) {
-        launchBtn.href = origin + '/';
-        zipBtn.href = origin + '/api/app-zip';
-      }
-      subtitle.textContent = movies.length + ' titles saved offline · Works directly on any phone or PC';
-      foot.textContent = 'Temple Cinema · templesolosmovies.com · Saved ' + (payload.generatedAt || '').slice(0, 10);
-
-      var genres = {};
-      movies.forEach(function (m) {
-        if (m.genre) genres[m.genre] = true;
-      });
-      Object.keys(genres).sort().forEach(function (g) {
-        var opt = document.createElement('option');
-        opt.value = g;
-        opt.textContent = g;
-        genreSelect.appendChild(opt);
-      });
-
-      function render() {
-        var term = (qInput.value || '').trim().toLowerCase();
-        var genre = genreSelect.value;
-        var list = movies.filter(function (m) {
-          if (genre && m.genre !== genre) return false;
-          if (!term) return true;
-          return (
-            String(m.title || '').toLowerCase().includes(term) ||
-            String(m.genre || '').toLowerCase().includes(term) ||
-            String(m.year || '').includes(term) ||
-            String(m.synopsis || '').toLowerCase().includes(term)
-          );
-        });
-
-        grid.textContent = '';
-        if (list.length === 0) {
-          var empty = document.createElement('div');
-          empty.className = 'empty';
-          empty.textContent = 'No matching titles in this offline snapshot.';
-          grid.appendChild(empty);
-          return;
-        }
-
-        list.forEach(function (m) {
-          var card = document.createElement('article');
-          card.className = 'card';
-
-          var h2 = document.createElement('h2');
-          h2.textContent = m.title || 'Untitled';
-          card.appendChild(h2);
-
-          var meta = document.createElement('div');
-          meta.className = 'meta';
-          meta.textContent = [m.genre, m.year, m.quality, m.rating ? 'IMDb ' + m.rating : ''].filter(Boolean).join(' · ');
-          card.appendChild(meta);
-
-          var desc = document.createElement('p');
-          desc.className = 'desc';
-          desc.textContent = m.synopsis || '';
-          card.appendChild(desc);
-
-          var row = document.createElement('div');
-          row.className = 'card-actions';
-
-          var watchLink = document.createElement('a');
-          watchLink.className = 'watch';
-          watchLink.href = m.watchUrl || origin || '#';
-          watchLink.rel = 'noopener';
-          watchLink.textContent = 'Watch';
-          row.appendChild(watchLink);
-
-          var dlLink = document.createElement('a');
-          dlLink.className = 'dl';
-          dlLink.href = m.downloadUrl || '#';
-          dlLink.textContent = 'Download Video';
-          row.appendChild(dlLink);
-
-          card.appendChild(row);
-          grid.appendChild(card);
-        });
-      }
-
-      qInput.addEventListener('input', render);
-      genreSelect.addEventListener('change', render);
-      render();
-    })();
-  </script>
-</body>
-</html>`;
-
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="Temple-Cinema-App.html"');
+  app.get('/api/download-app', (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.setHeader('Content-Length', String(Buffer.byteLength(html, 'utf-8')));
-    res.send(html);
+    res.redirect(302, '/?install=1');
   });
 
   const apkUpload = multer({
@@ -6689,7 +6466,15 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
 
       if (err.code === 'LIMIT_FILE_SIZE') {
         status = 413;
-        message = 'File is too large for this endpoint (max 2 GB for videos).';
+        if (req.originalUrl.includes('/voice-notes/')) {
+          message = 'Voice note file exceeds the 15 MB upload limit.';
+        } else if (req.originalUrl.includes('/admin/apk')) {
+          message = 'APK file exceeds the 250 MB upload limit.';
+        } else if (req.originalUrl.includes('/chunked/')) {
+          message = 'Upload chunk exceeds the 25 MB part limit.';
+        } else {
+          message = 'File is too large for this endpoint (max 2 GB for videos).';
+        }
       } else if (err.code === 'LIMIT_UNEXPECTED_FILE' || err.code === 'LIMIT_PART_COUNT' || err.code === 'LIMIT_FIELD_COUNT') {
         status = 400;
         message = 'Unexpected or malformed multipart upload form fields.';

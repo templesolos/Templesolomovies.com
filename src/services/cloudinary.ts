@@ -175,6 +175,22 @@ export function isAudioUploadFile(file: File): boolean {
   return mime.startsWith('audio/') || ALLOWED_AUDIO_MIME.has(mime) || ALLOWED_AUDIO_EXT.test((file.name || '').trim());
 }
 
+export function inferImageMimeType(file: Pick<File, 'name' | 'type'>): string {
+  const mime = (file.type || '').split(';')[0].trim().toLowerCase();
+  if (mime && mime !== 'application/octet-stream' && mime.startsWith('image/')) {
+    return mime === 'image/jpg' ? 'image/jpeg' : mime;
+  }
+  const cleanName = (file.name || '').trim().toLowerCase();
+  if (/\.png$/i.test(cleanName)) return 'image/png';
+  if (/\.webp$/i.test(cleanName)) return 'image/webp';
+  if (/\.gif$/i.test(cleanName)) return 'image/gif';
+  if (/\.avif$/i.test(cleanName)) return 'image/avif';
+  if (/\.bmp$/i.test(cleanName)) return 'image/bmp';
+  if (/\.heic$/i.test(cleanName)) return 'image/heic';
+  if (/\.heif$/i.test(cleanName)) return 'image/heif';
+  return 'image/jpeg';
+}
+
 export function inferMediaMimeType(file: File): string {
   const mime = (file.type || '').split(';')[0].trim().toLowerCase();
   if (mime && mime !== 'application/octet-stream' && (mime.startsWith('video/') || mime.startsWith('audio/'))) {
@@ -198,7 +214,21 @@ export function inferMediaMimeType(file: File): string {
   if (/\.(3gp|3g2)$/i.test(cleanName)) return 'video/3gpp';
   if (/\.avi$/i.test(cleanName)) return 'video/x-msvideo';
   if (/\.(ts|mts|m2ts)$/i.test(cleanName)) return 'video/mp2t';
+  if (/\.m4v$/i.test(cleanName)) return 'video/mp4';
   return isAudioUploadFile(file) ? 'audio/mpeg' : 'video/mp4';
+}
+
+export function inferUploadMimeType(file: File): string {
+  const mime = (file.type || '').split(';')[0].trim().toLowerCase();
+  if (mime && mime !== 'application/octet-stream') {
+    if (mime.startsWith('image/')) return inferImageMimeType(file);
+    if (mime.startsWith('video/') || mime.startsWith('audio/')) return mime;
+  }
+  const cleanName = (file.name || '').trim();
+  if (ALLOWED_POSTER_EXT.test(cleanName)) {
+    return inferImageMimeType(file);
+  }
+  return inferMediaMimeType(file);
 }
 
 export function setDiscoveredApiBaseUrl(origin: string): void {
@@ -267,7 +297,8 @@ export function resolveWsUrl(wsPath: string): string {
 export async function compressPosterIfNeeded(
   file: File,
   maxBytes = 600 * 1024,
-  forceJpgConversion = false
+  forceJpgConversion = false,
+  maxWidth = 960
 ): Promise<File> {
   const isStandardPoster =
     ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes((file.type || '').toLowerCase()) &&
@@ -292,7 +323,6 @@ export async function compressPosterIfNeeded(
     const img = new Image();
     img.onload = async () => {
       try {
-        const maxWidth = 960;
         const scale = img.width > maxWidth ? maxWidth / img.width : 1;
         const width = Math.max(1, Math.round(img.width * scale));
         const height = Math.max(1, Math.round(img.height * scale));

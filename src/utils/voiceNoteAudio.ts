@@ -1,4 +1,8 @@
-import { resolveApiUrl, uploadToCloudinaryUnsigned } from '../services/cloudinary';
+import {
+  hydrateCloudinaryConfigFromServer,
+  resolveApiUrl,
+  uploadToCloudinaryUnsigned,
+} from '../services/cloudinary';
 import { isLowDataModeActive } from './lowDataMode';
 
 export const MAX_VOICE_NOTE_SECONDS = 300; // 5 minutes
@@ -68,10 +72,15 @@ export async function uploadVoiceNoteBlob(params: {
   onProgress?: (pct: number) => void;
 }): Promise<string> {
   const { blob, ext, idToken, ownerUid, onProgress } = params;
+  if (!blob || blob.size <= 0) {
+    throw new Error('Voice recording is empty.');
+  }
   const safeExt = ext.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'webm';
+  const cleanMime = (blob.type || '').split(';')[0].trim() || `audio/${safeExt === 'm4a' ? 'mp4' : safeExt}`;
   const fileName = `voice-${Date.now()}.${safeExt}`;
-  const file = new File([blob], fileName, { type: blob.type || 'audio/webm' });
+  const file = new File([blob], fileName, { type: cleanMime });
 
+  let serverErrorMsg = '';
   // Try backend /api/voice-notes/upload with real XHR progress first when authenticated
   if (idToken) {
     try {
@@ -108,16 +117,22 @@ export async function uploadVoiceNoteBlob(params: {
         xhr.send(formData);
       });
       return serverUrl;
-    } catch {
-      // Static-host or offline-fallback to Cloudinary below
+    } catch (err) {
+      serverErrorMsg = err instanceof Error ? err.message : 'Server upload unavailable';
     }
   }
 
-  const cld = await uploadToCloudinaryUnsigned(file, {
-    folder: `temple-cinema/voiceNotes/${ownerUid}`,
-    onProgress,
-  });
-  return cld.secure_url;
+  try {
+    await hydrateCloudinaryConfigFromServer().catch(() => null);
+    const cld = await uploadToCloudinaryUnsigned(file, {
+      folder: `temple-cinema/voiceNotes/${ownerUid}`,
+      onProgress,
+    });
+    return cld.secure_url;
+  } catch (cldErr) {
+    const cldMsg = cldErr instanceof Error ? cldErr.message : 'Cloudinary upload failed';
+    throw new Error(serverErrorMsg ? `${cldMsg} (${serverErrorMsg})` : cldMsg);
+  }
 }
 
 // ============================================================================

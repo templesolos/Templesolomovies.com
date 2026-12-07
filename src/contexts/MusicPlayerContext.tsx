@@ -72,9 +72,14 @@ declare global {
 
 export type ActivePlaybackMode = 'preview' | 'spotify-sdk' | 'local-audio' | 'temple-upload';
 export type MusicPlaybackRate = 0.75 | 1 | 1.25 | 1.5 | 2;
+export type MusicRepeatMode = 'off' | 'all' | 'one';
+
+export const MAX_PLAY_NEXT_QUEUE = 20;
 
 interface MusicPlayerContextValue {
   tracks: MusicTrack[];
+  playNextQueue: MusicTrack[];
+  maxPlayNext: number;
   currentTrack: MusicTrack | null;
   isPlaying: boolean;
   isLoadingTracks: boolean;
@@ -84,7 +89,13 @@ interface MusicPlayerContextValue {
   selectedGenre: string;
   playbackMode: ActivePlaybackMode;
   playbackRate: MusicPlaybackRate;
+  isShuffle: boolean;
+  repeatMode: MusicRepeatMode;
+  sleepTimerMin: number | null;
+  sleepRemainingSec: number | null;
+  likedTrackIds: string[];
   isExpanded: boolean;
+  isPlayNextDrawerOpen: boolean;
   isMiniDismissed: boolean;
   spotifyStatus: SpotifySessionStatus;
   sdkReady: boolean;
@@ -96,6 +107,18 @@ interface MusicPlayerContextValue {
   setVolumeBoost: (pct: number) => void;
   setBeatMode: (mode: BeatMode) => void;
   setPlaybackRate: (rate: MusicPlaybackRate) => void;
+  toggleShuffle: () => void;
+  cycleRepeatMode: () => void;
+  setSleepTimerMinutes: (minutes: number | null) => void;
+  toggleLikeTrack: (trackId: string) => void;
+  addToPlayNext: (track: MusicTrack) => boolean;
+  playTrackNextImmediate: (track: MusicTrack) => boolean;
+  addPlaylistBatchToPlayNext: (candidateTracks: MusicTrack[]) => number;
+  removeFromPlayNext: (trackId: string) => void;
+  moveInPlayNext: (fromIndex: number, toIndex: number) => void;
+  clearPlayNext: () => void;
+  playFromPlayNext: (trackId: string) => Promise<void>;
+  setPlayNextDrawerOpen: (open: boolean) => void;
   searchTracks: (query: string, genre?: string) => Promise<void>;
   selectGenre: (genre: string, query?: string) => Promise<void>;
   playTrack: (track: MusicTrack, nextQueue?: MusicTrack[]) => Promise<void>;
@@ -104,6 +127,7 @@ interface MusicPlayerContextValue {
   nextTrack: () => Promise<void>;
   prevTrack: () => Promise<void>;
   seekTo: (seconds: number) => Promise<void>;
+  seekBy: (deltaSeconds: number) => Promise<void>;
   setExpanded: (expanded: boolean) => void;
   dismissMiniPlayer: () => void;
   toggleMusicNotifications: () => Promise<void>;
@@ -126,8 +150,56 @@ const SPOTIFY_SID_STORAGE_KEY = 'tsm_spotify_sid_v1';
 const MUSIC_CACHE_STORAGE_KEY = 'tsm_cached_music_v1';
 const MUSIC_GENRE_CACHE_STORAGE_KEY = 'tsm_cached_music_genres_v1';
 const MUSIC_NOTIF_STORAGE_KEY = 'tsm_music_notifications_v1';
+const MUSIC_PLAY_NEXT_STORAGE_KEY = 'tsm_music_play_next_v1';
+const MUSIC_LIKED_STORAGE_KEY = 'tsm_music_liked_v1';
+const MUSIC_SHUFFLE_STORAGE_KEY = 'tsm_music_shuffle_v1';
 const PREVIEW_MAX_SECONDS = 30;
 const DEFAULT_DOCUMENT_TITLE = 'TEMPLE CINEMA — templesolosmovies.com';
+
+function loadPlayNextQueueFromStorage(): MusicTrack[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(MUSIC_PLAY_NEXT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as MusicTrack[]).slice(0, MAX_PLAY_NEXT_QUEUE) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePlayNextQueueToStorage(queue: MusicTrack[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      MUSIC_PLAY_NEXT_STORAGE_KEY,
+      JSON.stringify(queue.slice(0, MAX_PLAY_NEXT_QUEUE))
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadLikedTrackIdsFromStorage(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(MUSIC_LIKED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadShuffleFromStorage(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(MUSIC_SHUFFLE_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function loadMusicNotifPreference(): boolean {
   if (typeof window === 'undefined') return true;
@@ -235,6 +307,9 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const initialCachedTracks = useMemo(() => loadCachedMusicTracks(), []);
   const seedTracks = initialCachedTracks.length > 0 ? initialCachedTracks : STATIC_CURATED_MUSIC_TRACKS;
   const [tracks, setTracks] = useState<MusicTrack[]>(seedTracks);
+  const [playNextQueue, setPlayNextQueue] = useState<MusicTrack[]>(() =>
+    loadPlayNextQueueFromStorage()
+  );
   const [currentTrack, setCurrentTrack] = useState<MusicTrack | null>(() => seedTracks[0] || null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLoadingTracks, setIsLoadingTracks] = useState(false);
@@ -244,9 +319,17 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const [selectedGenre, setSelectedGenre] = useState('All');
   const [playbackMode, setPlaybackMode] = useState<ActivePlaybackMode>('preview');
   const [playbackRate, setPlaybackRateState] = useState<MusicPlaybackRate>(1);
+  const [isShuffle, setIsShuffle] = useState<boolean>(() => loadShuffleFromStorage());
+  const [repeatMode, setRepeatMode] = useState<MusicRepeatMode>('off');
+  const [sleepTimerMin, setSleepTimerMin] = useState<number | null>(null);
+  const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+  const [likedTrackIds, setLikedTrackIds] = useState<string[]>(() =>
+    loadLikedTrackIdsFromStorage()
+  );
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [durationSec, setDurationSec] = useState(PREVIEW_MAX_SECONDS);
   const [isExpanded, setExpanded] = useState(false);
+  const [isPlayNextDrawerOpen, setPlayNextDrawerOpen] = useState(false);
   const [isMiniDismissed, setIsMiniDismissed] = useState(false);
   const [boostSettings, setBoostSettings] = useState<AudioBoostSettings>(() =>
     loadAudioBoostSettings()
@@ -279,12 +362,15 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const playbackRateRef = useRef<MusicPlaybackRate>(playbackRate);
   const currentTrackRef = useRef(currentTrack);
   const tracksRef = useRef(tracks);
+  const playNextQueueRef = useRef(playNextQueue);
+  const isShuffleRef = useRef(isShuffle);
+  const repeatModeRef = useRef<MusicRepeatMode>(repeatMode);
   const spotifySidRef = useRef(spotifySid);
   const selectedGenreRef = useRef(selectedGenre);
   const boostSettingsRef = useRef(boostSettings);
   const trackQueryCacheRef = useRef<Map<string, MusicTrack[]>>(new Map());
   const searchAbortRef = useRef<AbortController | null>(null);
-  const nextTrackRef = useRef<() => Promise<void>>(async () => {});
+  const nextTrackRef = useRef<(fromAutoEnd?: boolean) => Promise<void>>(async () => {});
   const prevTrackRef = useRef<() => Promise<void>>(async () => {});
   const pauseMusicRef = useRef<() => void>(() => {});
   const togglePlayPauseRef = useRef<() => Promise<void>>(async () => {});
@@ -317,6 +403,16 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     tracksRef.current = tracks;
   }, [tracks]);
+  useEffect(() => {
+    playNextQueueRef.current = playNextQueue;
+    savePlayNextQueueToStorage(playNextQueue);
+  }, [playNextQueue]);
+  useEffect(() => {
+    isShuffleRef.current = isShuffle;
+  }, [isShuffle]);
+  useEffect(() => {
+    repeatModeRef.current = repeatMode;
+  }, [repeatMode]);
   useEffect(() => {
     spotifySidRef.current = spotifySid;
   }, [spotifySid]);
@@ -484,9 +580,14 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
         setDurationSec(maxDur);
         durationSecRef.current = maxDur;
         if (audio.currentTime >= PREVIEW_MAX_SECONDS && !previewAdvancingRef.current) {
-          if (tracksRef.current.length > 1 && !userPausedRef.current) {
+          if (
+            (playNextQueueRef.current.length > 0 ||
+              tracksRef.current.length > 1 ||
+              repeatModeRef.current !== 'off') &&
+            !userPausedRef.current
+          ) {
             previewAdvancingRef.current = true;
-            void nextTrackRef.current().finally(() => {
+            void nextTrackRef.current(true).finally(() => {
               previewAdvancingRef.current = false;
             });
           } else {
@@ -505,14 +606,26 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
         if (playbackModeRef.current === 'local-audio' || playbackModeRef.current === 'temple-upload') {
           setCurrentTimeSec(0);
           setIsPlaying(false);
-          if (tracksRef.current.length > 1) {
-            void nextTrackRef.current();
+          if (
+            playNextQueueRef.current.length > 0 ||
+            tracksRef.current.length > 1 ||
+            repeatModeRef.current !== 'off'
+          ) {
+            void nextTrackRef.current(true);
           }
           return;
         }
         if (playbackModeRef.current !== 'preview') return;
         setCurrentTimeSec(0);
         setIsPlaying(false);
+        if (
+          !userPausedRef.current &&
+          (playNextQueueRef.current.length > 0 ||
+            tracksRef.current.length > 1 ||
+            repeatModeRef.current !== 'off')
+        ) {
+          void nextTrackRef.current(true);
+        }
       };
 
       const handlePause = () => {
@@ -1257,21 +1370,229 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     pauseMusicRef.current = pauseMusic;
   }, [pauseMusic]);
 
-  const nextTrack = useCallback(async () => {
-    const list = tracksRef.current;
-    if (list.length === 0) return;
-    const currIdx = currentTrackRef.current
-      ? list.findIndex((t) => t.id === currentTrackRef.current?.id)
-      : -1;
-    const nextIdx = currIdx >= 0 ? (currIdx + 1) % list.length : 0;
-    await playTrack(list[nextIdx]);
-  }, [playTrack]);
+  const toggleShuffle = useCallback(() => {
+    setIsShuffle((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(MUSIC_SHUFFLE_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore storage error
+      }
+      showNotice(next ? 'Shuffle turned ON' : 'Shuffle turned OFF');
+      return next;
+    });
+  }, [showNotice]);
+
+  const cycleRepeatMode = useCallback(() => {
+    setRepeatMode((prev) => {
+      const next: MusicRepeatMode =
+        prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off';
+      showNotice(
+        next === 'one'
+          ? 'Repeat One song active'
+          : next === 'all'
+            ? 'Repeat All songs active'
+            : 'Repeat turned OFF'
+      );
+      return next;
+    });
+  }, [showNotice]);
+
+  const setSleepTimerMinutes = useCallback(
+    (minutes: number | null) => {
+      if (!minutes || minutes <= 0) {
+        setSleepTimerMin(null);
+        setSleepRemainingSec(null);
+        showNotice('Sleep timer cancelled.');
+        return;
+      }
+      setSleepTimerMin(minutes);
+      setSleepRemainingSec(minutes * 60);
+      showNotice(`Sleep timer set for ${minutes} min.`);
+    },
+    [showNotice]
+  );
+
+  useEffect(() => {
+    if (sleepTimerMin === null) return;
+    const id = window.setInterval(() => {
+      setSleepRemainingSec((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          setSleepTimerMin(null);
+          pauseMusicRef.current();
+          showNotice('Sleep timer ended — music paused.');
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepTimerMin, showNotice]);
+
+  const toggleLikeTrack = useCallback((trackId: string) => {
+    if (!trackId) return;
+    setLikedTrackIds((prev) => {
+      const exists = prev.includes(trackId);
+      const next = exists ? prev.filter((id) => id !== trackId) : [trackId, ...prev].slice(0, 200);
+      try {
+        window.localStorage.setItem(MUSIC_LIKED_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const addToPlayNext = useCallback(
+    (track: MusicTrack): boolean => {
+      const cur = playNextQueueRef.current;
+      if (cur.some((t) => t.id === track.id)) {
+        showNotice(`"${track.title}" is already in Play Next (${cur.length}/${MAX_PLAY_NEXT_QUEUE}).`);
+        return false;
+      }
+      if (cur.length >= MAX_PLAY_NEXT_QUEUE) {
+        showNotice(
+          `Play Next limit reached (${MAX_PLAY_NEXT_QUEUE}/${MAX_PLAY_NEXT_QUEUE}). Remove a track to add more.`
+        );
+        return false;
+      }
+      const next = [...cur, track];
+      playNextQueueRef.current = next;
+      setPlayNextQueue(next);
+      showNotice(`Added "${track.title}" to Play Next (${next.length}/${MAX_PLAY_NEXT_QUEUE}).`);
+      return true;
+    },
+    [showNotice]
+  );
+
+  const playTrackNextImmediate = useCallback(
+    (track: MusicTrack): boolean => {
+      const filtered = playNextQueueRef.current.filter((t) => t.id !== track.id);
+      if (filtered.length >= MAX_PLAY_NEXT_QUEUE && filtered.length === playNextQueueRef.current.length) {
+        const next = [track, ...filtered.slice(0, MAX_PLAY_NEXT_QUEUE - 1)];
+        playNextQueueRef.current = next;
+        setPlayNextQueue(next);
+        showNotice(`"${track.title}" moved to #1 Play Next (20/20).`);
+        return true;
+      }
+      const next = [track, ...filtered].slice(0, MAX_PLAY_NEXT_QUEUE);
+      playNextQueueRef.current = next;
+      setPlayNextQueue(next);
+      showNotice(`"${track.title}" will play next (${next.length}/${MAX_PLAY_NEXT_QUEUE}).`);
+      return true;
+    },
+    [showNotice]
+  );
+
+  const addPlaylistBatchToPlayNext = useCallback(
+    (candidateTracks: MusicTrack[]): number => {
+      const existing = playNextQueueRef.current;
+      const existingIds = new Set(existing.map((t) => t.id));
+      const remainingSlots = MAX_PLAY_NEXT_QUEUE - existing.length;
+      if (remainingSlots <= 0) {
+        showNotice(`Play Next queue is already full (${MAX_PLAY_NEXT_QUEUE}/${MAX_PLAY_NEXT_QUEUE}).`);
+        return 0;
+      }
+      const toAdd: MusicTrack[] = [];
+      for (const t of candidateTracks) {
+        if (toAdd.length >= remainingSlots) break;
+        if (!t || !t.id || existingIds.has(t.id) || currentTrackRef.current?.id === t.id) continue;
+        existingIds.add(t.id);
+        toAdd.push(t);
+      }
+      if (toAdd.length === 0) {
+        showNotice('All visible playlist songs are already queued or playing.');
+        return 0;
+      }
+      const next = [...existing, ...toAdd].slice(0, MAX_PLAY_NEXT_QUEUE);
+      playNextQueueRef.current = next;
+      setPlayNextQueue(next);
+      showNotice(`Queued ${toAdd.length} song${toAdd.length === 1 ? '' : 's'} to Play Next (${next.length}/${MAX_PLAY_NEXT_QUEUE}).`);
+      return toAdd.length;
+    },
+    [showNotice]
+  );
+
+  const removeFromPlayNext = useCallback((trackId: string) => {
+    const next = playNextQueueRef.current.filter((t) => t.id !== trackId);
+    playNextQueueRef.current = next;
+    setPlayNextQueue(next);
+  }, []);
+
+  const moveInPlayNext = useCallback((fromIndex: number, toIndex: number) => {
+    const cur = [...playNextQueueRef.current];
+    if (fromIndex < 0 || fromIndex >= cur.length || toIndex < 0 || toIndex >= cur.length) return;
+    const [item] = cur.splice(fromIndex, 1);
+    cur.splice(toIndex, 0, item);
+    playNextQueueRef.current = cur;
+    setPlayNextQueue(cur);
+  }, []);
+
+  const clearPlayNext = useCallback(() => {
+    playNextQueueRef.current = [];
+    setPlayNextQueue([]);
+    showNotice('Play Next queue cleared.');
+  }, [showNotice]);
+
+  const playFromPlayNext = useCallback(
+    async (trackId: string) => {
+      const idx = playNextQueueRef.current.findIndex((t) => t.id === trackId);
+      if (idx < 0) return;
+      const target = playNextQueueRef.current[idx];
+      const nextQueue = playNextQueueRef.current.filter((t) => t.id !== trackId);
+      playNextQueueRef.current = nextQueue;
+      setPlayNextQueue(nextQueue);
+      await playTrack(target);
+    },
+    [playTrack]
+  );
+
+  const nextTrack = useCallback(
+    async (fromAutoEnd = false) => {
+      if (fromAutoEnd && repeatModeRef.current === 'one' && currentTrackRef.current) {
+        await playTrack(currentTrackRef.current);
+        return;
+      }
+
+      if (playNextQueueRef.current.length > 0) {
+        const [queuedTrack, ...rest] = playNextQueueRef.current;
+        playNextQueueRef.current = rest;
+        setPlayNextQueue(rest);
+        await playTrack(queuedTrack);
+        return;
+      }
+
+      const list = tracksRef.current;
+      if (list.length === 0) return;
+      const currIdx = currentTrackRef.current
+        ? list.findIndex((t) => t.id === currentTrackRef.current?.id)
+        : -1;
+
+      if (isShuffleRef.current && list.length > 1) {
+        let randIdx = Math.floor(Math.random() * list.length);
+        if (randIdx === currIdx) {
+          randIdx = (currIdx + 1) % list.length;
+        }
+        await playTrack(list[randIdx]);
+        return;
+      }
+
+      const nextIdx = currIdx >= 0 ? (currIdx + 1) % list.length : 0;
+      await playTrack(list[nextIdx]);
+    },
+    [playTrack]
+  );
 
   useEffect(() => {
     nextTrackRef.current = nextTrack;
   }, [nextTrack]);
 
   const prevTrack = useCallback(async () => {
+    if (currentTimeSecRef.current > 4 && audioRef.current) {
+      await seekToRef.current(0);
+      return;
+    }
     const list = tracksRef.current;
     if (list.length === 0) return;
     const currIdx = currentTrackRef.current
@@ -1286,7 +1607,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   }, [prevTrack]);
 
   const seekTo = useCallback(async (seconds: number) => {
-    const clamped = Math.max(0, Math.min(seconds, durationSec));
+    const clamped = Math.max(0, Math.min(seconds, durationSecRef.current));
     setCurrentTimeSec(clamped);
     currentTimeSecRef.current = clamped;
     if (playbackModeRef.current === 'spotify-sdk' && spotifyPlayerRef.current) {
@@ -1299,7 +1620,14 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
           ? clamped
           : Math.min(PREVIEW_MAX_SECONDS, clamped);
     }
-  }, [durationSec]);
+  }, []);
+
+  const seekBy = useCallback(
+    async (deltaSeconds: number) => {
+      await seekTo(currentTimeSecRef.current + deltaSeconds);
+    },
+    [seekTo]
+  );
 
   useEffect(() => {
     seekToRef.current = seekTo;
@@ -1612,6 +1940,8 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
   const value = useMemo<MusicPlayerContextValue>(
     () => ({
       tracks,
+      playNextQueue,
+      maxPlayNext: MAX_PLAY_NEXT_QUEUE,
       currentTrack,
       isPlaying,
       isLoadingTracks,
@@ -1621,7 +1951,13 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       selectedGenre,
       playbackMode,
       playbackRate,
+      isShuffle,
+      repeatMode,
+      sleepTimerMin,
+      sleepRemainingSec,
+      likedTrackIds,
       isExpanded,
+      isPlayNextDrawerOpen,
       isMiniDismissed,
       volumePct: boostSettings.volumePct,
       beatMode: boostSettings.beatMode,
@@ -1635,12 +1971,25 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       playTrack,
       togglePlayPause,
       pauseMusic,
-      nextTrack,
+      nextTrack: () => nextTrack(false),
       prevTrack,
       seekTo,
+      seekBy,
       setVolumeBoost,
       setBeatMode,
       setPlaybackRate,
+      toggleShuffle,
+      cycleRepeatMode,
+      setSleepTimerMinutes,
+      toggleLikeTrack,
+      addToPlayNext,
+      playTrackNextImmediate,
+      addPlaylistBatchToPlayNext,
+      removeFromPlayNext,
+      moveInPlayNext,
+      clearPlayNext,
+      playFromPlayNext,
+      setPlayNextDrawerOpen,
       setExpanded,
       dismissMiniPlayer,
       toggleMusicNotifications,
@@ -1650,6 +1999,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     }),
     [
       tracks,
+      playNextQueue,
       currentTrack,
       isPlaying,
       isLoadingTracks,
@@ -1659,7 +2009,13 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       selectedGenre,
       playbackMode,
       playbackRate,
+      isShuffle,
+      repeatMode,
+      sleepTimerMin,
+      sleepRemainingSec,
+      likedTrackIds,
       isExpanded,
+      isPlayNextDrawerOpen,
       isMiniDismissed,
       boostSettings.volumePct,
       boostSettings.beatMode,
@@ -1676,9 +2032,21 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
       nextTrack,
       prevTrack,
       seekTo,
+      seekBy,
       setVolumeBoost,
       setBeatMode,
       setPlaybackRate,
+      toggleShuffle,
+      cycleRepeatMode,
+      setSleepTimerMinutes,
+      toggleLikeTrack,
+      addToPlayNext,
+      playTrackNextImmediate,
+      addPlaylistBatchToPlayNext,
+      removeFromPlayNext,
+      moveInPlayNext,
+      clearPlayNext,
+      playFromPlayNext,
       dismissMiniPlayer,
       toggleMusicNotifications,
       requestMusicNotificationAccess,

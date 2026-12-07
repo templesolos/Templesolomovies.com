@@ -11,22 +11,29 @@ import {
   Film,
   History,
   ListVideo,
+  Lock,
   Maximize2,
   MessageCircle,
   MessageSquare,
   Minimize2,
   Music2,
+  Pause,
   PictureInPicture2,
   Play,
   QrCode,
   RotateCcw,
   RotateCw,
   Share2,
+  SkipBack,
+  SkipForward,
   Smartphone,
   Star,
+  Sun,
   Trash2,
   Tv,
+  Unlock,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
@@ -282,6 +289,18 @@ export function MovieDetailModal({
     loadAudioBoostSettings()
   );
 
+  // Modern Cinema Video Player HUD state
+  const [videoCurrentTime, setVideoCurrentTime] = useState<number>(0);
+  const [videoDuration, setVideoDuration] = useState<number>(0);
+  const [videoBufferedEnd, setVideoBufferedEnd] = useState<number>(0);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const [videoFitMode, setVideoFitMode] = useState<'contain' | 'cover'>('contain');
+  const [brightnessPct, setBrightnessPct] = useState<number>(100);
+  const [isScreenLocked, setIsScreenLocked] = useState<boolean>(false);
+  const [isVideoMuted, setIsVideoMuted] = useState<boolean>(false);
+  const [showHudControls, setShowHudControls] = useState<boolean>(true);
+  const [seekBadge, setSeekBadge] = useState<{ dir: 'back' | 'fwd'; key: number } | null>(null);
+
   const modalScrollRef = useRef<HTMLDivElement | null>(null);
   const stickyHeaderRef = useRef<HTMLDivElement | null>(null);
   const detailsSectionRef = useRef<HTMLDivElement | null>(null);
@@ -295,6 +314,8 @@ export function MovieDetailModal({
   const historyClearedGuardRef = useRef(false);
   const lastSavedWallMsRef = useRef(0);
   const latestPlaybackRef = useRef<{ movieId: string; time: number; duration: number } | null>(null);
+  const hudHideTimerRef = useRef<number | null>(null);
+  const lastTapZoneRef = useRef<{ side: 'left' | 'right'; time: number } | null>(null);
 
   const episodes = movie?.episodes ?? [];
   const seasons = useMemo(
@@ -413,11 +434,14 @@ export function MovieDetailModal({
 
     if (forceFullscreen && !enteredFullscreen) {
       try {
-        if (video && typeof video.requestFullscreen === 'function') {
-          await video.requestFullscreen();
-          enteredFullscreen = true;
-        } else if (container && typeof container.requestFullscreen === 'function') {
+        if (container && typeof container.requestFullscreen === 'function') {
           await container.requestFullscreen();
+          enteredFullscreen = true;
+        } else if (container && typeof container.webkitRequestFullscreen === 'function') {
+          await container.webkitRequestFullscreen();
+          enteredFullscreen = true;
+        } else if (video && typeof video.requestFullscreen === 'function') {
+          await video.requestFullscreen();
           enteredFullscreen = true;
         } else if (video && typeof video.webkitRequestFullscreen === 'function') {
           await video.webkitRequestFullscreen();
@@ -480,6 +504,93 @@ export function MovieDetailModal({
     [attemptLandscapePlayback, pauseMusic]
   );
 
+  const scheduleHudAutoHide = useCallback(() => {
+    if (hudHideTimerRef.current) {
+      window.clearTimeout(hudHideTimerRef.current);
+      hudHideTimerRef.current = null;
+    }
+    setShowHudControls(true);
+    hudHideTimerRef.current = window.setTimeout(() => {
+      const vid = videoRef.current;
+      if (vid && !vid.paused && !vid.ended) {
+        setShowHudControls(false);
+      }
+    }, 3200);
+  }, []);
+
+  const togglePlayPauseVideo = useCallback(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (vid.paused) {
+      pauseMusic();
+      setHasStartedPlaying(true);
+      resumeAudioBoostContext(vid);
+      void vid.play().catch(() => {});
+    } else {
+      vid.pause();
+    }
+    scheduleHudAutoHide();
+  }, [pauseMusic, scheduleHudAutoHide]);
+
+  const seekVideoBy = useCallback(
+    (deltaSec: number) => {
+      const vid = videoRef.current;
+      if (!vid) return;
+      const cap =
+        Number.isFinite(vid.duration) && vid.duration > 0
+          ? vid.duration
+          : videoDuration > 0
+          ? videoDuration
+          : vid.currentTime + 30;
+      const target = Math.min(cap, Math.max(0, vid.currentTime + deltaSec));
+      vid.currentTime = target;
+      setVideoCurrentTime(target);
+      setSeekBadge({ dir: deltaSec < 0 ? 'back' : 'fwd', key: Date.now() });
+      scheduleHudAutoHide();
+    },
+    [scheduleHudAutoHide, videoDuration]
+  );
+
+  const toggleMuteVideo = useCallback(() => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    vid.muted = !vid.muted;
+    setIsVideoMuted(vid.muted);
+    scheduleHudAutoHide();
+  }, [scheduleHudAutoHide]);
+
+  const handleScrubVideo = useCallback(
+    (nextTimeSec: number) => {
+      const vid = videoRef.current;
+      if (!vid || !Number.isFinite(nextTimeSec)) return;
+      vid.currentTime = nextTimeSec;
+      setVideoCurrentTime(nextTimeSec);
+      scheduleHudAutoHide();
+    },
+    [scheduleHudAutoHide]
+  );
+
+  useEffect(() => {
+    if (!seekBadge) return;
+    const tId = window.setTimeout(() => setSeekBadge(null), 650);
+    return () => window.clearTimeout(tId);
+  }, [seekBadge]);
+
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (vid) {
+      vid.playbackRate = playbackRate;
+    }
+  }, [playbackRate, movie?.id, activeEpisodeId, isTrailerMode]);
+
+  useEffect(() => {
+    return () => {
+      if (hudHideTimerRef.current) {
+        window.clearTimeout(hudHideTimerRef.current);
+      }
+    };
+  }, []);
+
   const onCloseRef = useRef(onClose);
   const onSaveProgressRef = useRef(onSaveProgress);
   onCloseRef.current = onClose;
@@ -516,6 +627,13 @@ export function MovieDetailModal({
     setHasStartedPlaying(initialTrailerMode || initialResumeSeconds > 0);
     setShowLandscapeSuggestion(false);
     setLandscapeNoticeDismissed(false);
+    setVideoCurrentTime(initialResumeSeconds > 0 ? initialResumeSeconds : 0);
+    setVideoDuration(0);
+    setVideoBufferedEnd(0);
+    setPlaybackRate(1);
+    setIsScreenLocked(false);
+    setShowHudControls(true);
+    setSeekBadge(null);
     hasRestoredInitialSeekRef.current = false;
     historyClearedGuardRef.current = false;
     lastSavedWallMsRef.current = 0;
@@ -683,26 +801,6 @@ export function MovieDetailModal({
   }, [nextEpisodeCountdown, nextEpisode]);
 
   useEffect(() => {
-    if (!movie) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') handleRequestCloseRef.current();
-    };
-    const handleBeforeUnload = () => {
-      flushPlaybackProgress();
-    };
-    window.addEventListener('keydown', handleKey);
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => {
-      window.removeEventListener('keydown', handleKey);
-      window.removeEventListener('beforeunload', handleBeforeUnload);
-      const latest = latestPlaybackRef.current;
-      if (latest && latest.duration > 0) {
-        onSaveProgressRef.current?.(latest.movieId, latest.time, latest.duration);
-      }
-    };
-  }, [movie?.id, flushPlaybackProgress]);
-
-  useEffect(() => {
     let active = true;
     let createdUrl: string | null = null;
 
@@ -819,6 +917,73 @@ export function MovieDetailModal({
       corsBlockedUrl !== effectiveVideoUrl &&
       isCorsSafeMediaUrl(effectiveVideoUrl)
   );
+
+  useEffect(() => {
+    if (!movie) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        handleRequestCloseRef.current();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (isTrailerMode || isAudioTrack || isScreenLocked || !videoRef.current) return;
+      const lower = e.key.toLowerCase();
+      if (e.key === ' ' || lower === 'k') {
+        e.preventDefault();
+        togglePlayPauseVideo();
+      } else if (e.key === 'ArrowLeft' || lower === 'j') {
+        e.preventDefault();
+        seekVideoBy(-10);
+      } else if (e.key === 'ArrowRight' || lower === 'l') {
+        e.preventDefault();
+        seekVideoBy(10);
+      } else if (lower === 'm') {
+        e.preventDefault();
+        toggleMuteVideo();
+      } else if (lower === 'f') {
+        e.preventDefault();
+        if (document.fullscreenElement) {
+          unlockLandscapeOrientation();
+          void document.exitFullscreen().catch(() => {});
+        } else {
+          void attemptLandscapePlayback(true);
+        }
+      }
+    };
+    const handleBeforeUnload = () => {
+      flushPlaybackProgress();
+    };
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      const latest = latestPlaybackRef.current;
+      if (latest && latest.duration > 0) {
+        onSaveProgressRef.current?.(latest.movieId, latest.time, latest.duration);
+      }
+    };
+  }, [
+    movie?.id,
+    isTrailerMode,
+    isAudioTrack,
+    isScreenLocked,
+    flushPlaybackProgress,
+    togglePlayPauseVideo,
+    seekVideoBy,
+    toggleMuteVideo,
+    unlockLandscapeOrientation,
+    attemptLandscapePlayback,
+  ]);
 
   useEffect(() => {
     if (!movie || (isTrailerMode && Boolean(youtubeEmbedUrl))) return;
@@ -1293,177 +1458,551 @@ export function MovieDetailModal({
                 </div>
               </div>
             ) : (
-            <video
-              ref={videoRef}
-              key={`${effectiveVideoUrl}-${isTrailerMode ? 'trailer' : 'full'}-${corsAnonymousActive ? 'cors' : 'plain'}`}
-              src={effectiveVideoUrl}
-              crossOrigin={corsAnonymousActive ? 'anonymous' : undefined}
-              poster={getOptimizedPosterUrl(movie.backdropUrl || movie.posterUrl, 720, isLowNetwork)}
-              controls
-              playsInline
-              autoPlay={isTrailerMode}
-              loop={isTrailerMode}
-              preload={isLowNetwork || videoQuality === '360p' ? 'none' : 'metadata'}
-              onLoadedMetadata={() => {
-                const video = videoRef.current;
-                if (!video) return;
-                if (allowCorsBoost) {
-                  attachMediaBoostGraph(video, boostSettings);
-                } else {
-                  applyAudioBoostToElement(video, boostSettings);
-                }
-                if (!hasRestoredInitialSeekRef.current) {
-                  const explicitResume = initialResumeSeconds > 0 ? initialResumeSeconds : 0;
-                  const savedResume =
-                    !isTrailerMode &&
-                    !activeEpisode &&
-                    savedProgress &&
-                    savedProgress.progressSeconds > 0
-                      ? savedProgress.progressSeconds
-                      : 0;
-                  const desiredResume = explicitResume > 0 ? explicitResume : savedResume;
-                  if (desiredResume > 0) {
-                    const safeDuration =
-                      Number.isFinite(video.duration) && video.duration > 0
-                        ? video.duration
-                        : (savedProgress?.durationSeconds ?? desiredResume + 1);
-                    const target = Math.min(desiredResume, Math.max(0, safeDuration - 0.5));
-                    if (target > 0) {
-                      video.currentTime = target;
-                      setResumedFromSeconds(target);
-                    }
+            <div
+              onMouseMove={scheduleHudAutoHide}
+              onTouchStart={scheduleHudAutoHide}
+              className="group/cinema relative bg-black select-none"
+            >
+              <video
+                ref={videoRef}
+                key={`${effectiveVideoUrl}-${isTrailerMode ? 'trailer' : 'full'}-${corsAnonymousActive ? 'cors' : 'plain'}`}
+                src={effectiveVideoUrl}
+                crossOrigin={corsAnonymousActive ? 'anonymous' : undefined}
+                poster={getOptimizedPosterUrl(movie.backdropUrl || movie.posterUrl, 720, isLowNetwork)}
+                playsInline
+                autoPlay={isTrailerMode}
+                loop={isTrailerMode}
+                preload={isLowNetwork || videoQuality === '360p' ? 'none' : 'metadata'}
+                style={{ filter: `brightness(${brightnessPct}%)` }}
+                onLoadedMetadata={() => {
+                  const video = videoRef.current;
+                  if (!video) return;
+                  if (Number.isFinite(video.duration) && video.duration > 0) {
+                    setVideoDuration(video.duration);
                   }
-                  if (explicitResume > 0) {
-                    void video.play().catch(() => {});
-                  }
-                }
-                hasRestoredInitialSeekRef.current = true;
-              }}
-              onPlay={() => {
-                pauseMusic();
-                const video = videoRef.current;
-                if (video) {
+                  video.playbackRate = playbackRate;
+                  setIsVideoMuted(video.muted);
                   if (allowCorsBoost) {
                     attachMediaBoostGraph(video, boostSettings);
-                    resumeAudioBoostContext(video);
                   } else {
                     applyAudioBoostToElement(video, boostSettings);
                   }
-                }
-                historyClearedGuardRef.current = false;
-                setHistoryCleared(false);
-                setIsPlaying(true);
-                setHasStartedPlaying(true);
-                onMoviePlayed?.(movie.id);
-                if (isMobileOrTabletViewport() && isPortraitViewport() && !orientationLockedRef.current) {
-                  void attemptLandscapePlayback(false);
-                }
-              }}
-              onTimeUpdate={() => {
-                const video = videoRef.current;
-                if (isTrailerMode || historyClearedGuardRef.current || !video || !Number.isFinite(video.duration) || video.duration <= 0) {
-                  return;
-                }
-                if (!hasRestoredInitialSeekRef.current && savedProgress && savedProgress.progressSeconds > 0) {
-                  return;
-                }
-                latestPlaybackRef.current = {
-                  movieId: movie.id,
-                  time: video.currentTime,
-                  duration: video.duration,
-                };
-                const now = Date.now();
-                if (now - lastSavedWallMsRef.current >= 2000) {
-                  lastSavedWallMsRef.current = now;
-                  onSaveProgress?.(movie.id, video.currentTime, video.duration);
-                }
-              }}
-              onPause={() => {
-                setIsPlaying(false);
-                const video = videoRef.current;
-                if (isTrailerMode || historyClearedGuardRef.current || !video || !Number.isFinite(video.duration) || video.duration <= 0) {
-                  return;
-                }
-                if (!hasRestoredInitialSeekRef.current && savedProgress && savedProgress.progressSeconds > 0) {
-                  return;
-                }
-                latestPlaybackRef.current = {
-                  movieId: movie.id,
-                  time: video.currentTime,
-                  duration: video.duration,
-                };
-                lastSavedWallMsRef.current = Date.now();
-                onSaveProgress?.(movie.id, video.currentTime, video.duration);
-              }}
-              onSeeked={() => {
-                const video = videoRef.current;
-                if (isTrailerMode || historyClearedGuardRef.current || !video || !Number.isFinite(video.duration) || video.duration <= 0) {
-                  return;
-                }
-                if (!hasRestoredInitialSeekRef.current && savedProgress && savedProgress.progressSeconds > 0) {
-                  return;
-                }
-                latestPlaybackRef.current = {
-                  movieId: movie.id,
-                  time: video.currentTime,
-                  duration: video.duration,
-                };
-                lastSavedWallMsRef.current = Date.now();
-                onSaveProgress?.(movie.id, video.currentTime, video.duration);
-              }}
-              onError={() => {
-                if (corsAnonymousActive && effectiveVideoUrl) {
-                  markUrlCorsBlocked(effectiveVideoUrl);
-                  setCorsBlockedUrl(effectiveVideoUrl);
-                }
-              }}
-              onEnded={() => {
-                setIsPlaying(false);
-                if (isTrailerMode) return;
-                latestPlaybackRef.current = null;
-                setResumedFromSeconds(0);
-                onClearProgress?.(movie.id);
-                if (autoPlayNext && nextEpisode) {
-                  setNextEpisodeCountdown(5);
-                }
-              }}
-              className="w-full aspect-video max-h-[420px] object-contain bg-black"
-            >
-              {subtitleLang !== 'Off' && subtitleVttUrl && (
-                <track
-                  kind="subtitles"
-                  label={
-                    subtitleLang === '__custom__' && customSubtitle
-                      ? customSubtitle.label
-                      : subtitleLang
+                  if (!hasRestoredInitialSeekRef.current) {
+                    const explicitResume = initialResumeSeconds > 0 ? initialResumeSeconds : 0;
+                    const savedResume =
+                      !isTrailerMode &&
+                      !activeEpisode &&
+                      savedProgress &&
+                      savedProgress.progressSeconds > 0
+                        ? savedProgress.progressSeconds
+                        : 0;
+                    const desiredResume = explicitResume > 0 ? explicitResume : savedResume;
+                    if (desiredResume > 0) {
+                      const safeDuration =
+                        Number.isFinite(video.duration) && video.duration > 0
+                          ? video.duration
+                          : (savedProgress?.durationSeconds ?? desiredResume + 1);
+                      const target = Math.min(desiredResume, Math.max(0, safeDuration - 0.5));
+                      if (target > 0) {
+                        video.currentTime = target;
+                        setVideoCurrentTime(target);
+                        setResumedFromSeconds(target);
+                      }
+                    }
+                    if (explicitResume > 0) {
+                      void video.play().catch(() => {});
+                    }
                   }
-                  srcLang={subtitleLang === '__custom__' ? 'en' : subtitleLang.slice(0, 2).toLowerCase()}
-                  src={subtitleVttUrl}
-                  default
-                />
-              )}
-            </video>
-            )}
-
-            {/* Primary Cinema Play Overlay (triggers playback + attempts landscape fullscreen on portrait mobile) */}
-            {!hasStartedPlaying && !isPlaying && !isTrailerMode && !isAudioTrack && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-t from-[#0A0A0C]/85 via-[#0A0A0C]/30 to-transparent px-4">
-                <button
-                  type="button"
-                  onClick={() => void handlePrimaryPlayClick()}
-                  aria-label={`Play ${movie.title} in cinema view`}
-                  className="pointer-events-auto min-h-[48px] inline-flex items-center gap-2.5 rounded-xl bg-[#E6A93C] px-6 py-3 text-sm font-bold text-[#0A0A0C] shadow-lg shadow-black/60 hover:bg-[#F5C563] active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-                  <span>{activeEpisode ? `Play S${activeEpisode.season} E${activeEpisode.episode}` : 'Play'}</span>
-                </button>
-                {isPortrait && (
-                  <p className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-[#0A0A0C]/80 border border-[#27272A] px-2.5 py-1 font-mono text-[10px] text-[#E6A93C]">
-                    <RotateCw className="h-3 w-3" aria-hidden="true" />
-                    <span>Best viewed in landscape</span>
-                  </p>
+                  hasRestoredInitialSeekRef.current = true;
+                }}
+                onProgress={() => {
+                  const video = videoRef.current;
+                  if (!video || video.buffered.length === 0) return;
+                  try {
+                    const end = video.buffered.end(video.buffered.length - 1);
+                    if (Number.isFinite(end)) setVideoBufferedEnd(end);
+                  } catch {
+                    // Ignore out-of-range buffer query
+                  }
+                }}
+                onPlay={() => {
+                  pauseMusic();
+                  const video = videoRef.current;
+                  if (video) {
+                    video.playbackRate = playbackRate;
+                    if (allowCorsBoost) {
+                      attachMediaBoostGraph(video, boostSettings);
+                      resumeAudioBoostContext(video);
+                    } else {
+                      applyAudioBoostToElement(video, boostSettings);
+                    }
+                  }
+                  historyClearedGuardRef.current = false;
+                  setHistoryCleared(false);
+                  setIsPlaying(true);
+                  setHasStartedPlaying(true);
+                  scheduleHudAutoHide();
+                  onMoviePlayed?.(movie.id);
+                  if (isMobileOrTabletViewport() && isPortraitViewport() && !orientationLockedRef.current) {
+                    void attemptLandscapePlayback(false);
+                  }
+                }}
+                onTimeUpdate={() => {
+                  const video = videoRef.current;
+                  if (!video) return;
+                  setVideoCurrentTime(video.currentTime);
+                  if (Number.isFinite(video.duration) && video.duration > 0) {
+                    setVideoDuration(video.duration);
+                  }
+                  if (video.buffered.length > 0) {
+                    try {
+                      const end = video.buffered.end(video.buffered.length - 1);
+                      if (Number.isFinite(end)) setVideoBufferedEnd(end);
+                    } catch {
+                      // Ignore
+                    }
+                  }
+                  if (isTrailerMode || historyClearedGuardRef.current || !Number.isFinite(video.duration) || video.duration <= 0) {
+                    return;
+                  }
+                  if (!hasRestoredInitialSeekRef.current && savedProgress && savedProgress.progressSeconds > 0) {
+                    return;
+                  }
+                  latestPlaybackRef.current = {
+                    movieId: movie.id,
+                    time: video.currentTime,
+                    duration: video.duration,
+                  };
+                  const now = Date.now();
+                  if (now - lastSavedWallMsRef.current >= 2000) {
+                    lastSavedWallMsRef.current = now;
+                    onSaveProgress?.(movie.id, video.currentTime, video.duration);
+                  }
+                }}
+                onPause={() => {
+                  setIsPlaying(false);
+                  setShowHudControls(true);
+                  const video = videoRef.current;
+                  if (isTrailerMode || historyClearedGuardRef.current || !video || !Number.isFinite(video.duration) || video.duration <= 0) {
+                    return;
+                  }
+                  if (!hasRestoredInitialSeekRef.current && savedProgress && savedProgress.progressSeconds > 0) {
+                    return;
+                  }
+                  latestPlaybackRef.current = {
+                    movieId: movie.id,
+                    time: video.currentTime,
+                    duration: video.duration,
+                  };
+                  lastSavedWallMsRef.current = Date.now();
+                  onSaveProgress?.(movie.id, video.currentTime, video.duration);
+                }}
+                onSeeked={() => {
+                  const video = videoRef.current;
+                  if (!video) return;
+                  setVideoCurrentTime(video.currentTime);
+                  if (isTrailerMode || historyClearedGuardRef.current || !Number.isFinite(video.duration) || video.duration <= 0) {
+                    return;
+                  }
+                  if (!hasRestoredInitialSeekRef.current && savedProgress && savedProgress.progressSeconds > 0) {
+                    return;
+                  }
+                  latestPlaybackRef.current = {
+                    movieId: movie.id,
+                    time: video.currentTime,
+                    duration: video.duration,
+                  };
+                  lastSavedWallMsRef.current = Date.now();
+                  onSaveProgress?.(movie.id, video.currentTime, video.duration);
+                }}
+                onError={() => {
+                  if (corsAnonymousActive && effectiveVideoUrl) {
+                    markUrlCorsBlocked(effectiveVideoUrl);
+                    setCorsBlockedUrl(effectiveVideoUrl);
+                  }
+                }}
+                onEnded={() => {
+                  setIsPlaying(false);
+                  setShowHudControls(true);
+                  if (isTrailerMode) return;
+                  latestPlaybackRef.current = null;
+                  setResumedFromSeconds(0);
+                  onClearProgress?.(movie.id);
+                  if (autoPlayNext && nextEpisode) {
+                    setNextEpisodeCountdown(5);
+                  }
+                }}
+                className={`w-full bg-black ${
+                  isFullscreenActive
+                    ? 'h-full max-h-screen'
+                    : 'aspect-video max-h-[460px]'
+                } ${videoFitMode === 'cover' ? 'object-cover' : 'object-contain'}`}
+              >
+                {subtitleLang !== 'Off' && subtitleVttUrl && (
+                  <track
+                    kind="subtitles"
+                    label={
+                      subtitleLang === '__custom__' && customSubtitle
+                        ? customSubtitle.label
+                        : subtitleLang
+                    }
+                    srcLang={subtitleLang === '__custom__' ? 'en' : subtitleLang.slice(0, 2).toLowerCase()}
+                    src={subtitleVttUrl}
+                    default
+                  />
                 )}
-              </div>
+              </video>
+
+              {/* Double-tap seek & tap HUD gesture layer */}
+              {(hasStartedPlaying || isPlaying || isTrailerMode) && !isScreenLocked && (
+                <div className="absolute inset-0 grid grid-cols-3 z-10">
+                  <button
+                    type="button"
+                    aria-label="Double tap to rewind 10 seconds"
+                    onClick={() => {
+                      const now = Date.now();
+                      if (
+                        lastTapZoneRef.current &&
+                        lastTapZoneRef.current.side === 'left' &&
+                        now - lastTapZoneRef.current.time < 320
+                      ) {
+                        seekVideoBy(-10);
+                        lastTapZoneRef.current = null;
+                      } else {
+                        lastTapZoneRef.current = { side: 'left', time: now };
+                        scheduleHudAutoHide();
+                      }
+                    }}
+                    className="h-full w-full cursor-pointer focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    aria-label={isPlaying ? 'Pause video' : 'Play video'}
+                    onClick={togglePlayPauseVideo}
+                    className="h-full w-full cursor-pointer focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Double tap to forward 10 seconds"
+                    onClick={() => {
+                      const now = Date.now();
+                      if (
+                        lastTapZoneRef.current &&
+                        lastTapZoneRef.current.side === 'right' &&
+                        now - lastTapZoneRef.current.time < 320
+                      ) {
+                        seekVideoBy(10);
+                        lastTapZoneRef.current = null;
+                      } else {
+                        lastTapZoneRef.current = { side: 'right', time: now };
+                        scheduleHudAutoHide();
+                      }
+                    }}
+                    className="h-full w-full cursor-pointer focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {/* Seek Flash Feedback (-10s / +10s) */}
+              {seekBadge && (
+                <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
+                  <div className="inline-flex items-center gap-2 rounded-full border border-[#E6A93C]/60 bg-black/80 px-4 py-2 font-mono text-sm font-bold text-[#F5C563] shadow-xl">
+                    {seekBadge.dir === 'back' ? (
+                      <>
+                        <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                        <span>-10s</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>+10s</span>
+                        <RotateCw className="h-4 w-4" aria-hidden="true" />
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Locked Screen Unlock Pill */}
+              {isScreenLocked && (
+                <div
+                  onClick={scheduleHudAutoHide}
+                  className="absolute inset-0 z-25 flex items-start justify-end p-3"
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setIsScreenLocked(false);
+                      scheduleHudAutoHide();
+                    }}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-full border border-[#E6A93C]/60 bg-black/85 px-3.5 py-1.5 text-xs font-bold text-[#F5C563] shadow-lg cursor-pointer"
+                  >
+                    <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Unlock Screen</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Modern Cinema HUD Controls Overlay */}
+              {(hasStartedPlaying || isPlaying || isTrailerMode) && !isScreenLocked && (
+                <div
+                  className={`pointer-events-none absolute inset-0 z-20 flex flex-col justify-between transition-opacity duration-200 ${
+                    showHudControls || !isPlaying ? 'opacity-100' : 'opacity-0'
+                  }`}
+                >
+                  {/* Top HUD Strip */}
+                  <div className="pointer-events-auto flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-3 py-2.5 sm:px-4">
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span className="inline-flex items-center rounded bg-[#E6A93C] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-[#09090B]">
+                        {isTrailerMode ? 'Trailer' : activeEpisode ? `S${activeEpisode.season} E${activeEpisode.episode}` : movie.quality}
+                      </span>
+                      <span className="truncate text-xs font-semibold text-[#FAFAFA] drop-shadow">
+                        {activeEpisode ? `${movie.title} · ${activeEpisode.title}` : movie.title}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBrightnessPct((prev) =>
+                            prev === 100 ? 80 : prev === 80 ? 60 : prev === 60 ? 115 : 100
+                          )
+                        }
+                        title={`Brightness: ${brightnessPct}%`}
+                        aria-label={`Adjust brightness (currently ${brightnessPct}%)`}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-black/65 px-2 text-[11px] font-mono text-[#E4E4E7] hover:border-[#E6A93C] hover:text-[#F5C563] cursor-pointer"
+                      >
+                        <Sun className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
+                        <span className="hidden sm:inline">{brightnessPct}%</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setVideoFitMode((prev) => (prev === 'contain' ? 'cover' : 'contain'))}
+                        title={videoFitMode === 'contain' ? 'Fill screen (Zoom)' : 'Fit original ratio'}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-black/65 px-2 text-[11px] font-mono text-[#E4E4E7] hover:border-[#E6A93C] hover:text-[#F5C563] cursor-pointer"
+                      >
+                        <span>{videoFitMode === 'cover' ? 'Fill' : 'Fit'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setIsScreenLocked(true)}
+                        title="Lock screen taps"
+                        aria-label="Lock player screen controls"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-black/65 text-[#E4E4E7] hover:border-[#E6A93C] hover:text-[#F5C563] cursor-pointer"
+                      >
+                        <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Center Quick Play/Pause + Skips (desktop hover or paused) */}
+                  <div className="pointer-events-none flex items-center justify-center gap-5 sm:gap-8">
+                    <button
+                      type="button"
+                      onClick={() => seekVideoBy(-10)}
+                      aria-label="Rewind 10 seconds"
+                      className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-black/65 text-[#FAFAFA] hover:border-[#E6A93C] hover:text-[#F5C563] active:scale-95 transition cursor-pointer"
+                    >
+                      <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={togglePlayPauseVideo}
+                      aria-label={isPlaying ? 'Pause video' : 'Play video'}
+                      className="pointer-events-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#E6A93C] text-[#09090B] shadow-xl hover:bg-[#F5C563] active:scale-95 transition cursor-pointer"
+                    >
+                      {isPlaying ? (
+                        <Pause className="h-6 w-6 fill-current" aria-hidden="true" />
+                      ) : (
+                        <Play className="h-6 w-6 fill-current ml-0.5" aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => seekVideoBy(10)}
+                      aria-label="Forward 10 seconds"
+                      className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-black/65 text-[#FAFAFA] hover:border-[#E6A93C] hover:text-[#F5C563] active:scale-95 transition cursor-pointer"
+                    >
+                      <RotateCw className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  {/* Bottom Timeline Scrubber + Control Bar */}
+                  <div className="pointer-events-auto bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pt-4 pb-2.5 sm:px-4 space-y-1.5">
+                    {/* Scrubber */}
+                    <div className="relative flex h-4 items-center">
+                      <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/20">
+                        <div
+                          className="absolute inset-y-0 left-0 bg-white/35"
+                          style={{
+                            width: `${
+                              videoDuration > 0
+                                ? Math.min(100, Math.max(0, (videoBufferedEnd / videoDuration) * 100))
+                                : 0
+                            }%`,
+                          }}
+                        />
+                        <div
+                          className="absolute inset-y-0 left-0 bg-gradient-to-r from-[#E6A93C] to-[#F5C563]"
+                          style={{
+                            width: `${
+                              videoDuration > 0
+                                ? Math.min(100, Math.max(0, (videoCurrentTime / videoDuration) * 100))
+                                : 0
+                            }%`,
+                          }}
+                        />
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(1, videoDuration)}
+                        step={0.5}
+                        value={Math.min(videoCurrentTime, Math.max(1, videoDuration))}
+                        onChange={(e) => handleScrubVideo(Number(e.target.value))}
+                        aria-label="Seek video timeline"
+                        className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
+                      />
+                    </div>
+
+                    {/* Controls Row */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 sm:gap-2">
+                        <button
+                          type="button"
+                          onClick={togglePlayPauseVideo}
+                          aria-label={isPlaying ? 'Pause' : 'Play'}
+                          className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/10 text-[#FAFAFA] hover:bg-[#E6A93C] hover:text-[#09090B] cursor-pointer"
+                        >
+                          {isPlaying ? (
+                            <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+                          ) : (
+                            <Play className="h-4 w-4 fill-current ml-0.5" aria-hidden="true" />
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={toggleMuteVideo}
+                          aria-label={isVideoMuted ? 'Unmute' : 'Mute'}
+                          className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/10 text-[#FAFAFA] hover:text-[#F5C563] cursor-pointer"
+                        >
+                          {isVideoMuted ? (
+                            <VolumeX className="h-4 w-4" aria-hidden="true" />
+                          ) : (
+                            <Volume2 className="h-4 w-4" aria-hidden="true" />
+                          )}
+                        </button>
+
+                        <span className="font-mono text-[11px] tabular-nums text-[#E4E4E7]">
+                          {formatPlaybackTime(videoCurrentTime)}{' '}
+                          <span className="text-[#71717A]">/</span>{' '}
+                          {formatPlaybackTime(videoDuration)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {episodes.length > 1 && activeEpisode && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={episodes.findIndex((ep) => ep.id === activeEpisode.id) <= 0}
+                              onClick={() => {
+                                const idx = episodes.findIndex((ep) => ep.id === activeEpisode.id);
+                                if (idx > 0) handleSelectEpisode(episodes[idx - 1]);
+                              }}
+                              aria-label="Previous episode"
+                              title="Previous episode"
+                              className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-[#FAFAFA] hover:text-[#F5C563] disabled:opacity-35 cursor-pointer"
+                            >
+                              <SkipBack className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                            {nextEpisode && (
+                              <button
+                                type="button"
+                                onClick={() => handleSelectEpisode(nextEpisode)}
+                                aria-label="Next episode"
+                                title={`Next: S${nextEpisode.season}E${nextEpisode.episode}`}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg bg-white/10 px-2 text-[11px] font-semibold text-[#F5C563] hover:bg-[#E6A93C] hover:text-[#09090B] cursor-pointer"
+                              >
+                                <span className="hidden sm:inline">Next Ep</span>
+                                <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </>
+                        )}
+
+                        <select
+                          aria-label="Playback speed"
+                          value={playbackRate}
+                          onChange={(e) => setPlaybackRate(Number(e.target.value))}
+                          className="h-8 rounded-lg border border-white/15 bg-black/75 px-1.5 font-mono text-[11px] font-semibold text-[#F5C563] focus:outline-none cursor-pointer"
+                        >
+                          {[0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => (
+                            <option key={rate} value={rate} className="bg-[#111114] text-[#FAFAFA]">
+                              {rate}x
+                            </option>
+                          ))}
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleTogglePip()}
+                          aria-label="Picture in Picture"
+                          title="Picture-in-Picture"
+                          className={`flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 cursor-pointer ${
+                            isPipActive ? 'text-[#F5C563]' : 'text-[#FAFAFA] hover:text-[#F5C563]'
+                          }`}
+                        >
+                          <PictureInPicture2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isFullscreenActive && document.fullscreenElement) {
+                              unlockLandscapeOrientation();
+                              void document.exitFullscreen().catch(() => {});
+                            } else {
+                              void attemptLandscapePlayback(true);
+                            }
+                          }}
+                          aria-label={isFullscreenActive ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                          title={isFullscreenActive ? 'Exit Fullscreen' : 'Fullscreen'}
+                          className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-[#FAFAFA] hover:text-[#F5C563] cursor-pointer"
+                        >
+                          <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Primary Cinema Play Overlay (triggers playback + attempts landscape fullscreen on portrait mobile) */}
+              {!hasStartedPlaying && !isPlaying && !isTrailerMode && !isAudioTrack && (
+                <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center bg-gradient-to-t from-[#0A0A0C]/85 via-[#0A0A0C]/30 to-transparent px-4">
+                  <button
+                    type="button"
+                    onClick={() => void handlePrimaryPlayClick()}
+                    aria-label={`Play ${movie.title} in cinema view`}
+                    className="pointer-events-auto min-h-[48px] inline-flex items-center gap-2.5 rounded-xl bg-[#E6A93C] px-6 py-3 text-sm font-bold text-[#0A0A0C] shadow-lg shadow-black/60 hover:bg-[#F5C563] active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                    <span>{activeEpisode ? `Play S${activeEpisode.season} E${activeEpisode.episode}` : 'Play'}</span>
+                  </button>
+                  {isPortrait && (
+                    <p className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-[#0A0A0C]/80 border border-[#27272A] px-2.5 py-1 font-mono text-[10px] text-[#E6A93C]">
+                      <RotateCw className="h-3 w-3" aria-hidden="true" />
+                      <span>Best viewed in landscape</span>
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
             )}
           </div>
 

@@ -76,6 +76,112 @@ function ensureVapidConfigured(): boolean {
   }
 }
 
+interface ClientFirebaseMeta {
+  apiKey?: string;
+  projectId?: string;
+  firestoreDatabaseId?: string;
+}
+
+let cachedClientMeta: ClientFirebaseMeta | null = null;
+
+function getClientFirebaseMeta(): ClientFirebaseMeta {
+  if (cachedClientMeta) return cachedClientMeta;
+  let parsed: ClientFirebaseMeta = {};
+  try {
+    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as ClientFirebaseMeta;
+    }
+  } catch {
+    // Ignore file read error
+  }
+  cachedClientMeta = {
+    apiKey: process.env.FIREBASE_API_KEY?.trim() || process.env.VITE_FIREBASE_API_KEY?.trim() || parsed.apiKey,
+    projectId: process.env.FIREBASE_PROJECT_ID?.trim() || parsed.projectId || 'gen-lang-client-0144122586',
+    firestoreDatabaseId:
+      process.env.FIREBASE_DATABASE_ID?.trim() ||
+      parsed.firestoreDatabaseId ||
+      'ai-studio-templesolosmovie-0be6ede1-dda3-4eec-9c1c-ccbe322a4530',
+  };
+  return cachedClientMeta;
+}
+
+function decodeFirestoreRestValue(val: unknown): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  const v = val as Record<string, unknown>;
+  if ('stringValue' in v) return String(v.stringValue ?? '');
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('nullValue' in v) return null;
+  if ('timestampValue' in v) return String(v.timestampValue ?? '');
+  if ('arrayValue' in v) {
+    const arr = (v.arrayValue as { values?: unknown[] })?.values;
+    return Array.isArray(arr) ? arr.map((item) => decodeFirestoreRestValue(item)) : [];
+  }
+  if ('mapValue' in v) {
+    const fields = (v.mapValue as { fields?: Record<string, unknown> })?.fields || {};
+    const out: Record<string, unknown> = {};
+    for (const [k, raw] of Object.entries(fields)) {
+      out[k] = decodeFirestoreRestValue(raw);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function fetchCallDocViaRest(
+  callId: string,
+  bearerToken: string
+): Promise<Record<string, unknown> | null> {
+  const { projectId, firestoreDatabaseId } = getClientFirebaseMeta();
+  if (!projectId || !firestoreDatabaseId || !bearerToken) return null;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/calls/${encodeURIComponent(callId)}`;
+  try {
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${bearerToken}` },
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { fields?: Record<string, unknown> };
+    if (!json.fields) return null;
+    const out: Record<string, unknown> = {};
+    for (const [k, raw] of Object.entries(json.fields)) {
+      out[k] = decodeFirestoreRestValue(raw);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function patchCallStatusViaRest(
+  callId: string,
+  status: string,
+  bearerToken: string
+): Promise<boolean> {
+  const { projectId, firestoreDatabaseId } = getClientFirebaseMeta();
+  if (!projectId || !firestoreDatabaseId || !bearerToken) return false;
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/calls/${encodeURIComponent(callId)}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt`;
+  try {
+    const resp = await fetch(url, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${bearerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        fields: {
+          status: { stringValue: status },
+          updatedAt: { timestampValue: new Date().toISOString() },
+        },
+      }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
 export function extractBearerToken(authHeader: string | undefined): string | null {
   if (!authHeader || typeof authHeader !== 'string') return null;
   if (!authHeader.startsWith('Bearer ')) return null;
@@ -96,7 +202,35 @@ export async function verifyFirebaseBearerUser(
       name: typeof decoded.name === 'string' ? decoded.name : undefined,
     };
   } catch (err) {
-    console.error('[CallsAuth] verifyIdToken failed:', getErrorCode(err), err);
+    const { apiKey } = getClientFirebaseMeta();
+    if (apiKey) {
+      try {
+        const lookupResp = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken: token }),
+          }
+        );
+        if (lookupResp.ok) {
+          const payload = (await lookupResp.json()) as {
+            users?: Array<{ localId?: string; email?: string; displayName?: string }>;
+          };
+          const user = payload.users?.[0];
+          if (user?.localId) {
+            return {
+              uid: user.localId,
+              email: user.email,
+              name: user.displayName,
+            };
+          }
+        }
+      } catch {
+        // Ignore REST lookup error and fall through
+      }
+    }
+    console.error('[CallsAuth] verifyIdToken failed:', getErrorCode(err));
     return null;
   }
 }
@@ -838,18 +972,34 @@ export async function handleDeclineCallRequest(params: {
     };
   }
 
+  const bearerToken = extractBearerToken(params.authHeader) || '';
+
   try {
-    const db = getAdminDb();
-    const callRef = db.collection('calls').doc(callId);
-    const snap = await callRef.get();
-    if (!snap.exists) {
+    let data: Record<string, unknown> | null = null;
+    let usedAdmin = false;
+    try {
+      const db = getAdminDb();
+      const callRef = db.collection('calls').doc(callId);
+      const snap = await callRef.get();
+      if (!snap.exists) {
+        return {
+          status: 404,
+          body: { error: 'Call not found.', code: 'call/not-found' },
+        };
+      }
+      data = snap.data() as Record<string, unknown>;
+      usedAdmin = true;
+    } catch {
+      data = await fetchCallDocViaRest(callId, bearerToken);
+    }
+
+    if (!data) {
       return {
         status: 404,
         body: { error: 'Call not found.', code: 'call/not-found' },
       };
     }
 
-    const data = snap.data() as Record<string, unknown>;
     const participantUids = Array.isArray(data.participantUids)
       ? data.participantUids.map((u) => String(u || '')).filter(Boolean)
       : [];
@@ -861,11 +1011,14 @@ export async function handleDeclineCallRequest(params: {
       };
     }
 
-    // Update calls/{callId} so ONLY status ("declined") and updatedAt (serverTimestamp) change
-    await callRef.update({
-      status: 'declined',
-      updatedAt: FieldValue.serverTimestamp(),
-    });
+    if (usedAdmin) {
+      await getAdminDb().collection('calls').doc(callId).update({
+        status: 'declined',
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    } else {
+      await patchCallStatusViaRest(callId, 'declined', bearerToken);
+    }
 
     const initiatorUid =
       typeof data.initiatorUid === 'string'
@@ -882,7 +1035,7 @@ export async function handleDeclineCallRequest(params: {
     }
 
     const notifyTargets = participantUids.filter(Boolean);
-    await sendCallEndedSilentPush(callId, notifyTargets, params.fallbackSubs || []);
+    await sendCallEndedSilentPush(callId, notifyTargets, params.fallbackSubs || []).catch(() => null);
 
     return {
       status: 200,
@@ -951,7 +1104,9 @@ export async function handleNotifyCallRequest(params: {
     };
   }
 
+  const bearerToken = extractBearerToken(params.authHeader) || '';
   let callData: Record<string, unknown> | undefined;
+  let firestoreAdminAvailable = true;
   try {
     const snap = await db.collection('calls').doc(callId).get();
     if (!snap.exists) {
@@ -962,12 +1117,23 @@ export async function handleNotifyCallRequest(params: {
     }
     callData = snap.data() as Record<string, unknown>;
   } catch (err) {
-    const code = getErrorCode(err);
-    console.error('[NotifyCall] Initial Firestore read failed:', code, err);
-    return {
-      status: 500,
-      body: { error: 'Could not read call session.', code },
-    };
+    firestoreAdminAvailable = false;
+    const restData = await fetchCallDocViaRest(callId, bearerToken);
+    if (restData) {
+      callData = restData;
+    } else {
+      const code = getErrorCode(err);
+      console.warn('[NotifyCall] Firestore read unavailable (Admin + REST):', code);
+      return {
+        status: 200,
+        body: {
+          ok: false,
+          skipped: true,
+          reason: 'admin-firestore-unavailable',
+          code,
+        },
+      };
+    }
   }
 
   const participantUids = Array.isArray(callData?.participantUids)
@@ -1074,15 +1240,20 @@ export async function handleNotifyCallRequest(params: {
     while (true) {
       let currentStatus = lastStatus;
       try {
-        const freshSnap = await db.collection('calls').doc(callId).get();
-        if (!freshSnap.exists) {
-          currentStatus = 'ended';
+        if (firestoreAdminAvailable) {
+          const freshSnap = await db.collection('calls').doc(callId).get();
+          if (!freshSnap.exists) {
+            currentStatus = 'ended';
+          } else {
+            const freshData = freshSnap.data() as Record<string, unknown>;
+            currentStatus = String(freshData.status || '');
+          }
         } else {
-          const freshData = freshSnap.data() as Record<string, unknown>;
-          currentStatus = String(freshData.status || '');
+          const restFresh = await fetchCallDocViaRest(callId, bearerToken);
+          currentStatus = restFresh ? String(restFresh.status || '') : 'ended';
         }
       } catch (err) {
-        console.error('[NotifyCall] Status poll failed:', getErrorCode(err), err);
+        console.warn('[NotifyCall] Status poll failed:', getErrorCode(err));
         break;
       }
 

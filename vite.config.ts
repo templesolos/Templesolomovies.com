@@ -5,6 +5,11 @@ import path from 'path';
 import { defineConfig, type Plugin } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+const pkgJson = JSON.parse(
+  fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf-8')
+) as { version?: string };
+const RAW_PKG_VERSION = (pkgJson.version || '1.0.1').replace(/^v/i, '');
+const APP_DISPLAY_VERSION = `v${RAW_PKG_VERSION}`;
 const BUILD_STAMP = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 12);
 const APP_CACHE_VERSION = `v18-${BUILD_STAMP}`;
 const APP_BUILD_ID = `v18-${BUILD_STAMP}`;
@@ -17,6 +22,7 @@ function templeVersionManifestPlugin(): Plugin {
       const distDir = path.resolve(import.meta.dirname, 'dist');
       if (!fs.existsSync(distDir)) return;
       const manifest = {
+        displayVersion: APP_DISPLAY_VERSION,
         version: APP_BUILD_ID,
         cacheVersion: APP_CACHE_VERSION,
         builtAt: new Date().toISOString(),
@@ -29,6 +35,7 @@ function templeVersionManifestPlugin(): Plugin {
 export default defineConfig(() => {
   return {
     define: {
+      __APP_VERSION__: JSON.stringify(APP_DISPLAY_VERSION),
       __APP_BUILD_ID__: JSON.stringify(APP_BUILD_ID),
       __APP_CACHE_VERSION__: JSON.stringify(APP_CACHE_VERSION),
     },
@@ -202,8 +209,9 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: false,
-          type: 'module',
+          enabled: true,
+          type: 'classic',
+          suppressWarnings: true,
         },
       }),
     ],

@@ -404,7 +404,7 @@ export const MovieGrid = memo(function MovieGrid({
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as CatalogSortOption)}
               aria-label="Sort movies"
-              className="rounded-xl border border-white/[0.1] bg-[#0B0B10]/90 px-3 py-2.5 text-sm text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none cursor-pointer transition-colors"
+              className="min-h-[44px] rounded-xl border border-white/[0.1] bg-[#0B0B10]/90 px-3 py-2.5 text-sm text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none cursor-pointer transition-colors"
             >
               <option value="newest">{t('sortNewest')}</option>
               <option value="imdb">{t('sortImdb')}</option>
@@ -417,7 +417,7 @@ export const MovieGrid = memo(function MovieGrid({
               onClick={() => setFiltersOpen((prev) => !prev)}
               aria-expanded={filtersOpen}
               aria-controls="catalog-advanced-filters"
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 filtersOpen || activeAdvancedCount > 0
                   ? 'border-[#E6A93C]/65 bg-[#E6A93C]/12 text-[#F5C563] shadow-[0_0_18px_rgba(230,169,60,0.14)]'
                   : 'border-white/[0.1] bg-[#0B0B10]/90 text-[#FAFAFA] hover:border-[#E6A93C]/45'
@@ -588,7 +588,7 @@ export const MovieGrid = memo(function MovieGrid({
                   key={tab.id}
                   type="button"
                   onClick={() => onChangeCollectionView(tab.id)}
-                  className={`rounded-lg px-3.5 py-1.5 text-xs transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`min-h-[44px] rounded-lg px-3.5 py-1.5 text-xs transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'studio-btn-gold font-bold'
                       : 'text-[#A1A1AA] hover:text-[#FAFAFA] font-medium'
@@ -641,7 +641,7 @@ export const MovieGrid = memo(function MovieGrid({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setSelectedGenre(genre)}
-                  className={`relative inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`min-h-[44px] relative inline-flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'border-[#E6A93C] text-[#FAFAFA] font-semibold'
                       : 'border-transparent text-[#A1A1AA] hover:text-[#FAFAFA] hover:border-white/20'
@@ -794,7 +794,7 @@ export const MovieGrid = memo(function MovieGrid({
                     }}
                     aria-label={isSaved ? `Remove ${movie.title} from watchlist` : `Save ${movie.title} to watchlist`}
                     title={isSaved ? 'Saved in watchlist' : 'Save to watchlist'}
-                    className={`absolute top-3 right-3 rounded-xl p-2 border transition-colors cursor-pointer ${
+                    className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center absolute top-3 right-3 rounded-xl p-2 border transition-colors cursor-pointer ${
                       isSaved
                         ? 'bg-[#E6A93C] border-[#F5C563] text-[#050507] shadow-md'
                         : 'bg-[#050507]/85 border-white/[0.15] text-[#FAFAFA] hover:border-[#E6A93C]'
@@ -901,7 +901,7 @@ export const MovieGrid = memo(function MovieGrid({
                       <button
                         type="button"
                         onClick={() => onDownload(movie)}
-                        className="studio-btn-gold flex-1 inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold active:scale-[0.98] whitespace-nowrap cursor-pointer"
+                        className="studio-btn-gold min-h-[44px] flex-1 inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold active:scale-[0.98] whitespace-nowrap cursor-pointer"
                       >
                         <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>{t('download')}</span>
@@ -910,7 +910,7 @@ export const MovieGrid = memo(function MovieGrid({
                       <button
                         type="button"
                         onClick={() => onSelectMovie(movie)}
-                        className="inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] px-3 py-2 text-xs font-medium text-[#FAFAFA] hover:border-[#E6A93C]/50 transition-colors whitespace-nowrap cursor-pointer"
+                        className="min-h-[44px] inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] px-3 py-2 text-xs font-medium text-[#FAFAFA] hover:border-[#E6A93C]/50 transition-colors whitespace-nowrap cursor-pointer"
                       >
                         {t('watch')}
                       </button>
@@ -920,7 +920,7 @@ export const MovieGrid = memo(function MovieGrid({
                           type="button"
                           onClick={() => onPlayTrailer(movie)}
                           title="Watch trailer preview"
-                          className="inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] px-2.5 py-2 text-xs font-medium text-[#F5C563] hover:border-[#E6A93C] transition-colors whitespace-nowrap cursor-pointer"
+                          className="min-h-[44px] inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] px-2.5 py-2 text-xs font-medium text-[#F5C563] hover:border-[#E6A93C] transition-colors whitespace-nowrap cursor-pointer"
                         >
                           Trailer
                         </button>
@@ -931,7 +931,7 @@ export const MovieGrid = memo(function MovieGrid({
                         onClick={() => onShareToChat(movie)}
                         aria-label={`Share ${movie.title} in chat`}
                         title="Share to community chat"
-                        className="inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] p-2 text-[#A1A1AA] hover:text-[#FAFAFA] hover:border-[#E6A93C]/50 transition-colors cursor-pointer"
+                        className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#121218] p-2 text-[#A1A1AA] hover:text-[#FAFAFA] hover:border-[#E6A93C]/50 transition-colors cursor-pointer"
                       >
                         <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>

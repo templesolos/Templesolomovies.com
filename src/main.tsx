@@ -8,10 +8,12 @@ import { LanguageProvider } from './contexts/LanguageContext.tsx';
 import { MusicPlayerProvider } from './contexts/MusicPlayerContext.tsx';
 import { PWAInstallProvider } from './contexts/PWAInstallContext.tsx';
 import {
+  APP_UPDATE_CHECK_INTERVAL_MS,
   CURRENT_CACHE_VERSION,
+  attachSafeAutoUpdateDOMListeners,
   checkForAppUpdate,
   clearAppShellCaches,
-  isMusicPlaybackActive,
+  markAppUpdateReady,
 } from './utils/appUpdater.ts';
 import './index.css';
 
@@ -34,17 +36,30 @@ const bootWindow = window as unknown as {
 
 if (typeof window !== 'undefined') {
   if (import.meta.env.DEV) {
-    // Clean up any stale dev Service Worker / caches so Vite dev modules never hang or go stale
+    // Only remove any leftover production /sw.js in dev; keep /dev-sw.js and /firebase-messaging-sw.js intact
     if ('serviceWorker' in navigator) {
       void navigator.serviceWorker.getRegistrations().then((registrations) => {
         for (const reg of registrations) {
-          void reg.unregister();
+          const scriptUrl = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
+          if (scriptUrl.endsWith('/sw.js')) {
+            void reg.unregister();
+          }
         }
       });
     }
     void clearAppShellCaches(false);
+    if ('serviceWorker' in navigator) {
+      registerSW({
+        immediate: true,
+        onRegisterError(error) {
+          console.warn('[PWA] Dev service worker registration skipped:', error);
+        },
+      });
+    }
   } else {
     void clearAppShellCaches(true);
+    attachSafeAutoUpdateDOMListeners();
+
     window.addEventListener('vite:preloadError', (event) => {
       event.preventDefault();
       try {
@@ -59,46 +74,55 @@ if (typeof window !== 'undefined') {
         window.location.reload();
       }
     });
+
     if ('serviceWorker' in navigator) {
       const initialController = navigator.serviceWorker.controller;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (!initialController || isMusicPlaybackActive()) return;
-        try {
-          const reloadKey = `tsm_sw_reload_${CURRENT_CACHE_VERSION}`;
-          if (!window.sessionStorage.getItem(reloadKey)) {
-            window.sessionStorage.setItem(reloadKey, '1');
-            window.location.reload();
-          }
-        } catch {
-          window.location.reload();
-        }
+        const nextCtrlUrl = navigator.serviceWorker.controller?.scriptURL || '';
+        if (!initialController || nextCtrlUrl.includes('firebase-messaging-sw.js')) return;
+        markAppUpdateReady('sw-controllerchange');
       });
+
       registerSW({
         immediate: true,
+        onNeedRefresh() {
+          markAppUpdateReady('sw-need-refresh');
+        },
         onRegisteredSW(_swUrl, registration) {
-          if (registration) {
-            void registration.update().catch(() => {});
-          }
+          const runUpdateCheck = () => {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+            if (registration) {
+              void registration.update().catch(() => {});
+            }
+            void checkForAppUpdate({ triggerSafeReload: true });
+          };
+
+          // 1) Check on app launch
+          window.setTimeout(runUpdateCheck, 1500);
+
+          // 2) Check every 15 minutes while open
+          window.setInterval(runUpdateCheck, APP_UPDATE_CHECK_INTERVAL_MS);
+
+          // 3) Check when returning to foreground or reconnecting
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+              runUpdateCheck();
+            }
+          });
+          window.addEventListener('online', runUpdateCheck);
         },
         onRegisterError(error) {
           console.warn('[PWA] Service worker registration skipped:', error);
         },
       });
+    } else {
+      window.setTimeout(() => {
+        void checkForAppUpdate({ triggerSafeReload: true });
+      }, 1500);
+      window.setInterval(() => {
+        void checkForAppUpdate({ triggerSafeReload: true });
+      }, APP_UPDATE_CHECK_INTERVAL_MS);
     }
-
-    // Automatically upgrade any old installed PWA or cached browser tab without racing cold paint
-    const runUpdateCheck = () => {
-      void checkForAppUpdate({ forceReloadIfChanged: true });
-    };
-    window.setTimeout(runUpdateCheck, 2200);
-    window.addEventListener('online', runUpdateCheck);
-    window.addEventListener('focus', runUpdateCheck);
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        runUpdateCheck();
-      }
-    });
-    window.setInterval(runUpdateCheck, 60 * 1000);
   }
 }
 
@@ -127,4 +151,3 @@ try {
 } catch {
   // Ignore sessionStorage restrictions
 }
-

@@ -2664,7 +2664,7 @@ service cloud.firestore {
         && sdp.keys().hasAll(['type', 'sdp'])
         && sdp.keys().hasOnly(['type', 'sdp'])
         && sdp.type is string && sdp.type in ['offer', 'answer', 'pranswer', 'rollback']
-        && sdp.sdp is string && sdp.sdp.size() <= 16000;
+        && sdp.sdp is string && sdp.sdp.size() <= 65536;
     }
 
     function isValidCallSession(data, callId) {
@@ -2738,7 +2738,7 @@ service cloud.firestore {
         && data.toUid is string && isValidId(data.toUid)
         && data.participantUids is list && data.participantUids.size() >= 2 && data.participantUids.size() <= 8
         && data.kind is string && data.kind in ['offer', 'answer', 'ice', 'ringing', 'decline', 'cancel', 'end', 'busy', 'state']
-        && data.payloadJson is string && data.payloadJson.size() <= 16000
+        && data.payloadJson is string && data.payloadJson.size() <= 65536
         && data.createdAt is timestamp;
     }
 

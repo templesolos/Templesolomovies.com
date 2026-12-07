@@ -34,6 +34,7 @@ import {
 import { SystemReadinessModal, type ReadinessTab } from './SystemReadinessModal';
 import {
   CURRENT_APP_BUILD_ID,
+  CURRENT_APP_VERSION,
   checkForAppUpdate,
   forceRefreshToLatestVersion,
 } from '../utils/appUpdater';
@@ -95,7 +96,7 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const { user, profile, isAdmin, getIdToken } = useAuth();
   const { language, t } = useLanguage();
-  const { apkUrl, apkMimeType, hasApkFile, isIOS, isInstalled, install, notifyDownloadStarted } = usePWAInstall();
+  const { isIOS, isInstalled, install } = usePWAInstall();
   const {
     preference: lowDataPreference,
     isLowDataActive,
@@ -1244,8 +1245,11 @@ export function SettingsModal({
                       <span className="font-mono text-[#A1A1AA]">
                         templesolosmovies.com
                       </span>
-                      <span className="rounded bg-[#18181B] border border-[#27272A] px-1.5 py-0.5 font-mono text-[10px] text-[#E5A93B]">
-                        {CURRENT_APP_BUILD_ID}
+                      <span className="rounded bg-[#18181B] border border-[#27272A] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#E5A93B]">
+                        {CURRENT_APP_VERSION}
+                      </span>
+                      <span className="font-mono text-[10px] text-[#71717A]">
+                        ({CURRENT_APP_BUILD_ID})
                       </span>
                     </div>
                     <p className="text-xs text-[#A1A1AA] leading-relaxed">
@@ -1283,27 +1287,14 @@ export function SettingsModal({
                         <span>{isCheckingUpdate ? 'Updating...' : 'Update to Latest Version'}</span>
                       </button>
                       {!isInstalled && (
-                        hasApkFile && !isIOS ? (
-                          <a
-                            href={apkUrl}
-                            type={apkMimeType}
-                            download="temple-cinema.apk"
-                            onClick={notifyDownloadStarted}
-                            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] transition-colors"
-                          >
-                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Download App (.apk)</span>
-                          </a>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => void install()}
-                            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] transition-colors cursor-pointer"
-                          >
-                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>{isIOS ? 'Install on iPhone / iPad' : 'Install App'}</span>
-                          </button>
-                        )
+                        <button
+                          type="button"
+                          onClick={() => void install()}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#E5A93B] px-3.5 py-1.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] transition-colors cursor-pointer"
+                        >
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{isIOS ? 'Install on iPhone / iPad' : 'Install App'}</span>
+                        </button>
                       )}
                       <a
                         href={WHATSAPP_CHANNEL_URL}

@@ -1,3 +1,4 @@
+import { resolveApiUrl } from '../services/cloudinary';
 import type { Movie, SubmissionRecord } from '../types/cinema';
 
 export function assertValidCloudMediaUrl(url: string, required: boolean): string {
@@ -11,10 +12,20 @@ export function assertValidCloudMediaUrl(url: string, required: boolean): string
   if (/^(blob:|file:|data:)/i.test(trimmed)) {
     throw new Error('Local or blob URLs cannot be saved. Please upload the file to cloud storage first.');
   }
-  if (required && !/^https?:\/\//i.test(trimmed)) {
+  const resolved = trimmed.startsWith('/')
+    ? (() => {
+        const apiResolved = resolveApiUrl(trimmed);
+        if (/^https?:\/\//i.test(apiResolved)) return apiResolved;
+        if (typeof window !== 'undefined' && window.location?.origin) {
+          return `${window.location.origin}${apiResolved}`;
+        }
+        return apiResolved;
+      })()
+    : trimmed;
+  if (required && !/^https?:\/\//i.test(resolved)) {
     throw new Error('File URL must be a valid public cloud URL.');
   }
-  return trimmed.slice(0, 1200);
+  return resolved.slice(0, 1200);
 }
 
 export function buildApprovedMovieFromSubmissionRecord(submission: SubmissionRecord): Movie {
