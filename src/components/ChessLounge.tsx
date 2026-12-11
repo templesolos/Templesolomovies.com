@@ -21,7 +21,10 @@ import { GameCreatorIntroGate } from './GameCreatorIntroGate';
 import { GameSettingsModal } from './GameSettingsModal';
 import chessKeyArt from '../assets/images/arcade_chess_master_1796251493939.jpg';
 import { playChessSound } from '../utils/chessAudio';
-import { getClientConfiguredIceServers, mergeIceServers } from '../utils/iceServers';
+import {
+  attachWebRtcIceDiagnostics,
+  resolveClientIceServers,
+} from '../utils/iceServers';
 import type {
   ChessRoomMovePayload,
   ChessRoomState,
@@ -589,22 +592,10 @@ export function ChessLounge({
   const { getIdToken } = useAuth();
 
   const getChessIceServers = useCallback(async (): Promise<RTCIceServer[]> => {
-    const clientServers = getClientConfiguredIceServers();
-    try {
-      const token = await getIdToken();
-      if (!token) return clientServers;
-      const res = await fetch(resolveApiUrl('/api/ice-servers'), {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return clientServers;
-      const data = (await res.json()) as { iceServers?: RTCIceServer[] };
-      if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
-        return mergeIceServers(clientServers, data.iceServers);
-      }
-    } catch {
-      // Fallback to client-configured STUN + VITE_TURN_* if offline/guest
-    }
-    return clientServers;
+    return resolveClientIceServers({
+      getIdToken,
+      endpointUrl: resolveApiUrl('/api/turn-credentials'),
+    });
   }, [getIdToken]);
 
   const handleHostWifiMatch = async () => {
@@ -616,6 +607,7 @@ export function ChessLounge({
     try {
       const iceServers = await getChessIceServers();
       const pc = new RTCPeerConnection({ iceServers });
+      attachWebRtcIceDiagnostics(pc, 'chess-host');
       rtcPcRef.current = pc;
       const channel = pc.createDataChannel('temple-chess', { ordered: true });
       wireDataChannel(channel, 'w');
@@ -649,6 +641,7 @@ export function ChessLounge({
     try {
       const iceServers = await getChessIceServers();
       const pc = new RTCPeerConnection({ iceServers });
+      attachWebRtcIceDiagnostics(pc, 'chess-guest');
       rtcPcRef.current = pc;
       pc.ondatachannel = (ev) => {
         wireDataChannel(ev.channel, 'b');

@@ -1,10 +1,11 @@
-import { memo } from 'react';
+import { memo, useRef } from 'react';
 import { Bell, User as UserIcon } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage, type AppLanguage } from '../contexts/LanguageContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { Movie } from '../types/cinema';
 import { TempleLogoIcon } from './TempleLogo';
+import { UserAvatar } from './UserAvatar';
 import type { UserWatchStats } from './MyStatsModal';
 
 export type AppMainView =
@@ -60,9 +61,28 @@ export const Header = memo(function Header({
   const { user, profile } = useAuth();
   const { t } = useLanguage();
   const { isMicBusy } = usePWAInstall();
+  const brandTapRef = useRef<{ count: number; lastTs: number }>({ count: 0, lastTs: 0 });
 
   const avatarUrl = profile?.avatarUrl || user?.photoURL || '';
   const displayName = profile?.displayName || user?.displayName || 'Profile';
+
+  const handleBrandClick = () => {
+    const now = Date.now();
+    if (now - brandTapRef.current.lastTs > 2500) {
+      brandTapRef.current = { count: 1, lastTs: now };
+    } else {
+      brandTapRef.current.count += 1;
+      brandTapRef.current.lastTs = now;
+    }
+    if (brandTapRef.current.count >= 5) {
+      brandTapRef.current = { count: 0, lastTs: 0 };
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('temple:open-call-debug'));
+      }
+      return;
+    }
+    onSelectView('home', 'spotlight');
+  };
 
   const desktopLinks: Array<{ id: AppMainView; label: string; anchor?: string }> = [
     { id: 'home', label: t('navHome'), anchor: 'spotlight' },
@@ -90,7 +110,7 @@ export const Header = memo(function Header({
         {/* Zone 1: Brand Wordmark */}
         <button
           type="button"
-          onClick={() => onSelectView('home', 'spotlight')}
+          onClick={handleBrandClick}
           className="min-h-[44px] inline-flex items-center gap-2.5 pr-2 text-xs sm:text-base font-extrabold tracking-[0.1em] sm:tracking-[0.16em] uppercase text-[#F5C563] whitespace-nowrap shrink-0 font-display cursor-pointer transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E6A93C]"
         >
           <TempleLogoIcon className="h-6 w-6 sm:h-7 sm:w-7 shrink-0 rounded-lg ring-1 ring-[#E6A93C]/35" />
@@ -110,17 +130,17 @@ export const Header = memo(function Header({
                 type="button"
                 onClick={() => onSelectView(item.id, item.anchor)}
                 aria-current={active ? 'page' : undefined}
-                className={`relative py-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                className={`group relative py-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   active ? 'text-[#F5C563]' : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
                 }`}
               >
                 <span>{item.label}</span>
                 <span
                   aria-hidden="true"
-                  className={`absolute inset-x-0 -bottom-0.5 h-[2px] rounded-full transition-opacity duration-200 ${
+                  className={`absolute inset-x-0 -bottom-0.5 h-[2px] rounded-full transition-all duration-200 origin-center ${
                     active
-                      ? 'bg-gradient-to-r from-[#E6A93C] via-[#F5C563] to-[#E6A93C] opacity-100 shadow-[0_0_8px_rgba(230,169,60,0.6)]'
-                      : 'opacity-0'
+                      ? 'bg-gradient-to-r from-[#E6A93C] via-[#F5C563] to-[#E6A93C] opacity-100 scale-x-100 shadow-[0_0_8px_rgba(230,169,60,0.6)]'
+                      : 'bg-white/40 opacity-0 scale-x-50 group-hover:opacity-60 group-hover:scale-x-100'
                   }`}
                 />
               </button>
@@ -164,12 +184,12 @@ export const Header = memo(function Header({
             title={user ? displayName : t('logIn')}
             className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-white/[0.08] bg-[#14141A]/90 text-[#FAFAFA] hover:border-[#E5A93B]/60 active:scale-[0.96] transition-all shrink-0 touch-manipulation cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
           >
-            {user && avatarUrl ? (
-              <img
-                src={avatarUrl}
-                alt={displayName}
-                referrerPolicy="no-referrer"
-                className="h-7.5 w-7.5 rounded-full object-cover ring-1 ring-[#E5A93B]/70"
+            {user ? (
+              <UserAvatar
+                name={displayName}
+                avatarUrl={avatarUrl}
+                size="sm"
+                className="ring-1 ring-[#E5A93B]/70 border-0"
               />
             ) : (
               <UserIcon className="h-4.5 w-4.5 text-[#E5A93B] shrink-0" aria-hidden="true" />

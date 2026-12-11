@@ -83,11 +83,15 @@ function normalizePushPayload(raw) {
     type: String(nestedData.type || raw.type || nestedData.kind || raw.kind || ''),
     kind: String(nestedData.kind || raw.kind || nestedData.type || raw.type || ''),
     callId: String(nestedData.callId || raw.callId || ''),
+    channel: String(nestedData.channel || raw.channel || nestedData.callId || raw.callId || ''),
+    mode: String(nestedData.mode || raw.mode || nestedData.callType || raw.callType || 'voice'),
+    callType: String(nestedData.callType || raw.callType || nestedData.mode || raw.mode || 'voice'),
     title: String(nestedData.title || notif.title || raw.title || 'Temple Cinema'),
     body: String(nestedData.body || notif.body || raw.body || ''),
     tag: String(nestedData.tag || raw.tag || ''),
     url: String(nestedData.url || raw.url || '/'),
     submissionId: String(nestedData.submissionId || raw.submissionId || ''),
+    callerName: String(nestedData.callerName || raw.callerName || ''),
     callerAvatar: String(nestedData.callerAvatar || raw.callerAvatar || ''),
     senderUid: String(nestedData.senderUid || raw.senderUid || ''),
     senderAvatar: String(nestedData.senderAvatar || raw.senderAvatar || ''),
@@ -159,6 +163,11 @@ self.addEventListener('push', (event) => {
           type: 'incoming_call',
           kind: 'incoming_call',
           callId: payload.callId,
+          channel: payload.channel || payload.callId,
+          mode: payload.mode || 'voice',
+          callType: payload.callType || 'voice',
+          callerName: payload.callerName || '',
+          callerAvatar: payload.callerAvatar || '',
           url: '/?call=' + encodeURIComponent(payload.callId),
         },
       })
@@ -226,16 +235,17 @@ self.addEventListener('notificationclick', (event) => {
   const callId = typeof data.callId === 'string' ? data.callId : '';
 
   if ((data.type === 'incoming_call' || data.kind === 'incoming_call') && callId) {
+    const isDecline = action === 'decline' || action === 'decline_call';
+    const isAccept = action === 'accept' || action === 'accept_call';
+
     event.waitUntil(
       (async () => {
-        if (action === 'decline') {
+        if (isDecline) {
+          let serverDeclined = false;
           try {
             const authRecord = await readSwAuthRecord();
             const idToken = authRecord && typeof authRecord.idToken === 'string' ? authRecord.idToken : '';
-            const apiBase = authRecord && typeof authRecord.apiBaseUrl === 'string'
-              ? authRecord.apiBaseUrl.replace(/\/+$/, '')
-              : '';
-            const endpoint = (apiBase || '') + '/api/decline-call';
+            const endpoint = '/api/decline-call';
 
             if (!idToken) {
               console.error('[FCM SW] Decline failed: missing auth token (code: auth/missing-token)');
@@ -248,6 +258,7 @@ self.addEventListener('notificationclick', (event) => {
                 },
                 body: JSON.stringify({ callId }),
               });
+              serverDeclined = resp.ok;
               if (!resp.ok) {
                 const errPayload = await resp.json().catch(() => ({}));
                 console.error(
@@ -269,6 +280,9 @@ self.addEventListener('notificationclick', (event) => {
                 action: 'decline',
               });
             }
+            if (!serverDeclined && clientList.length === 0 && self.clients.openWindow) {
+              await self.clients.openWindow('/?call=' + encodeURIComponent(callId) + '&action=decline');
+            }
           } catch (err) {
             console.error(
               '[FCM SW] Decline call error:',
@@ -285,10 +299,9 @@ self.addEventListener('notificationclick', (event) => {
         notification.close();
         await closeIncomingCallNotifications(callId);
 
-        const targetPath =
-          action === 'accept'
-            ? '/?call=' + encodeURIComponent(callId) + '&action=accept'
-            : '/?call=' + encodeURIComponent(callId);
+        const targetPath = isAccept
+          ? '/?call=' + encodeURIComponent(callId) + '&action=accept'
+          : '/?call=' + encodeURIComponent(callId);
 
         const clientList = await self.clients.matchAll({
           type: 'window',
@@ -300,7 +313,7 @@ self.addEventListener('notificationclick', (event) => {
             client.postMessage({
               type: 'TEMPLE_CALL_ACTION',
               callId,
-              action: action === 'accept' ? 'accept' : 'open',
+              action: isAccept ? 'accept' : 'open',
             });
             return;
           }

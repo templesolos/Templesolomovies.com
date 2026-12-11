@@ -1,5 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Bell, Eye, Loader2, Phone, Shield, UserPlus, X } from 'lucide-react';
+import { useAuth } from '../../contexts/AuthContext';
+import {
+  enableCallNotifications,
+  getPushDiagnosticsSnapshot,
+  subscribePushDiagnostics,
+  type PushDiagnosticsSnapshot,
+} from '../../services/pushNotificationsService';
 import {
   updateShowActiveSetting,
   updateWhoCanCallMe,
@@ -34,9 +41,16 @@ export function MessagesSettingsModal({
   onClose,
   onNotify,
 }: MessagesSettingsModalProps) {
+  const { isAdmin, getIdToken } = useAuth();
   const [updatingActive, setUpdatingActive] = useState(false);
   const [updatingCallPrivacy, setUpdatingCallPrivacy] = useState(false);
+  const [enablingCallNotifs, setEnablingCallNotifs] = useState(false);
+  const [pushDiag, setPushDiag] = useState<PushDiagnosticsSnapshot>(() =>
+    getPushDiagnosticsSnapshot()
+  );
   const [unblockingUid, setUnblockingUid] = useState<string | null>(null);
+
+  useEffect(() => subscribePushDiagnostics(setPushDiag), []);
 
   if (!isOpen) return null;
 
@@ -227,9 +241,36 @@ export function MessagesSettingsModal({
               );
             })}
           </div>
-          <p className="text-[11px] text-[#71717A]">
-            For calls to ring, allow notifications and keep sounds on for Temple Cinema.
-          </p>
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <p className="text-[11px] text-[#71717A]">
+              Status: {pushDiag.permission === 'granted' && pushDiag.fcmTokenSaved ? 'Call alerts active' : 'Tap to allow call alerts'}
+            </p>
+            <button
+              type="button"
+              disabled={enablingCallNotifs}
+              onClick={async () => {
+                setEnablingCallNotifs(true);
+                try {
+                  onToggleNotifications(true);
+                  const res = await enableCallNotifications({
+                    uid,
+                    role: isAdmin ? 'admin' : 'user',
+                    getIdToken,
+                  });
+                  onNotify(
+                    res.ok
+                      ? 'Call notifications & ringtone audio enabled!'
+                      : res.error || 'Could not enable call notifications.'
+                  );
+                } finally {
+                  setEnablingCallNotifs(false);
+                }
+              }}
+              className="rounded-lg bg-[#E5A93B] px-3 py-1.5 text-[11px] font-bold text-[#09090B] hover:bg-[#F5C563] cursor-pointer whitespace-nowrap disabled:opacity-60"
+            >
+              {enablingCallNotifs ? 'Enabling...' : 'Enable call notifications'}
+            </button>
+          </div>
         </div>
 
         {/* Blocked Accounts */}

@@ -155,14 +155,14 @@ export const NewReleasesRow = memo(function NewReleasesRow({
                         ? `Remove ${movie.title} from My List`
                         : `Add ${movie.title} to My List`
                     }
-                    className={`absolute top-2 right-2 min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+                    className={`absolute top-2 right-2 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
                       isSaved
                         ? 'bg-[#E6A93C] border-[#E6A93C] text-[#050507]'
                         : 'bg-[#050507]/85 border-white/[0.14] text-[#FAFAFA] hover:border-[#E6A93C]'
                     }`}
                   >
                     <Bookmark
-                      className={`h-3.5 w-3.5 ${isSaved ? 'fill-current' : ''}`}
+                      className={`h-4 w-4 ${isSaved ? 'fill-current' : ''}`}
                       aria-hidden="true"
                     />
                   </button>
@@ -197,7 +197,7 @@ export const NewReleasesRow = memo(function NewReleasesRow({
                   <button
                     type="button"
                     onClick={() => onDownload(movie)}
-                    className="mt-2.5 min-h-[40px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#14141B] px-2.5 py-2 text-xs font-medium text-[#FAFAFA] hover:border-[#E6A93C]/70 hover:text-[#F5C563] transition-colors cursor-pointer"
+                    className="mt-2.5 min-h-[44px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#14141B] px-2.5 py-2 text-xs font-medium text-[#FAFAFA] hover:border-[#E6A93C]/70 hover:text-[#F5C563] transition-colors cursor-pointer"
                   >
                     <Download className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
                     <span>{t('download')}</span>

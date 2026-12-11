@@ -37,6 +37,46 @@ interface MusicShowcaseRowProps {
   onOpenUpload?: () => void;
 }
 
+function TrackArtwork({ src, title }: { src?: string; title: string }) {
+  const [failed, setFailed] = useState(false);
+
+  if (!src || failed) {
+    return (
+      <div className="flex h-14 w-14 items-center justify-center rounded-xl border border-white/[0.1] bg-[#14141B] shrink-0">
+        <Music2 className="h-5 w-5 text-[#E6A93C]" aria-hidden="true" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={`${title} artwork`}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="h-14 w-14 rounded-xl border border-white/[0.1] object-cover shrink-0 bg-[#14141B]"
+    />
+  );
+}
+
+function PlayingEqualizer() {
+  return (
+    <span aria-hidden="true" className="inline-flex items-end gap-0.5 h-3.5 shrink-0">
+      <span className="studio-eq-bar w-0.5 h-full rounded-full bg-[#F5C563]" />
+      <span
+        className="studio-eq-bar w-0.5 h-full rounded-full bg-[#E6A93C]"
+        style={{ animationDelay: '180ms' }}
+      />
+      <span
+        className="studio-eq-bar w-0.5 h-full rounded-full bg-[#F5C563]"
+        style={{ animationDelay: '340ms' }}
+      />
+    </span>
+  );
+}
+
 export const MusicShowcaseRow = memo(function MusicShowcaseRow({
   movies = [],
   mySubmissions = [],
@@ -108,9 +148,9 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow({
     <section
       id="music-soundtracks"
       aria-labelledby="music-soundtracks-heading"
-      className="perf-section perf-row border-b border-[#27272A] bg-[#09090B]"
+      className="perf-section perf-row border-b border-white/[0.06] bg-[#050507]"
     >
-      <div className="mx-auto max-w-[1440px] px-4 py-8 sm:px-6 lg:px-8 space-y-5">
+      <div className="mx-auto max-w-[1440px] px-4 py-9 sm:px-6 lg:px-8 space-y-5">
         {/* Header & Spotify Login */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div>
@@ -218,12 +258,12 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow({
                       : 'Search songs, artists, soundtracks...'
                 }
                 aria-label="Search music tracks"
-                className="w-full rounded-xl border border-[#27272A] bg-[#111114] py-2.5 pl-10 pr-3 text-base text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
+                className="w-full rounded-xl border border-white/[0.1] bg-[#0B0B10]/90 py-2.5 pl-10 pr-3 text-base text-[#FAFAFA] placeholder:text-[#71717A] shadow-inner focus:border-[#E6A93C] focus:outline-none transition-colors"
               />
             </div>
             <button
               type="submit"
-              className="min-h-[44px] rounded-xl bg-[#E5A93B] px-4 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] whitespace-nowrap shrink-0 cursor-pointer"
+              className="studio-btn-gold min-h-[44px] rounded-xl px-4 py-2 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
             >
               Search
             </button>
@@ -271,10 +311,10 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow({
                 onClick={() => {
                   void selectGenre(genre.id, draftQuery.trim());
                 }}
-                className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
                   active
-                    ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
-                    : 'border-[#27272A] bg-[#111114] text-[#D4D4D8] hover:border-[#E5A93B]/70 hover:text-[#FAFAFA]'
+                    ? 'studio-btn-gold border-[#F5C563]/80 font-bold'
+                    : 'border-white/[0.08] bg-[#101016] text-[#D4D4D8] hover:border-[#E6A93C]/70 hover:text-[#FAFAFA]'
                 }`}
               >
                 <Disc3 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -411,7 +451,7 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow({
               ) : null}
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {filteredTempleTracks.map((track) => {
                 const active = currentTrack?.id === track.id;
                 const playingThis = active && isPlaying;
@@ -419,32 +459,27 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow({
                 return (
                   <article
                     key={track.id}
-                    className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
-                      active
-                        ? 'border-[#E5A93B] bg-[#14120D]'
-                        : 'border-[#27272A] bg-[#111114] hover:border-[#3F3F46]'
+                    className={`studio-card flex flex-col justify-between gap-3 rounded-2xl p-4 transition-all ${
+                      active ? 'border-[#E6A93C]/80 shadow-[0_14px_34px_rgba(230,169,60,0.16)]' : ''
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={track.artworkUrl || '/app-icon.jpg'}
-                        alt={`${track.title} cover`}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-14 w-14 rounded-lg border border-[#27272A] object-cover shrink-0 bg-[#18181B]"
-                      />
+                      <TrackArtwork src={track.artworkUrl || '/app-icon.jpg'} title={track.title} />
                       <div className="min-w-0 flex-1">
-                        <h3 className="font-display text-sm font-semibold text-[#FAFAFA] truncate">
-                          {track.title}
-                        </h3>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <h3 className="font-display text-sm font-semibold text-[#FAFAFA] truncate">
+                            {track.title}
+                          </h3>
+                          {playingThis && <PlayingEqualizer />}
+                        </div>
                         <p className="text-xs text-[#A1A1AA] truncate">{track.artist}</p>
-                        <p className="text-[11px] font-mono text-[#E5A93B] truncate mt-0.5">
+                        <p className="text-[11px] font-mono text-[#E6A93C] truncate mt-0.5">
                           {track.genre || 'Temple Music'} · Full Song
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#27272A]/80">
+                    <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/[0.08]">
                       <button
                         type="button"
                         onClick={() => {
@@ -454,7 +489,7 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow({
                             void playTrack(track, filteredTempleTracks);
                           }
                         }}
-                        className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#E5A93B] px-3 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] whitespace-nowrap cursor-pointer"
+                        className="studio-btn-gold min-h-[44px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold active:scale-[0.98] whitespace-nowrap cursor-pointer"
                       >
                         {playingThis ? (
                           <>
@@ -549,38 +584,27 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow({
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {tracks.slice(0, 8).map((track) => {
               const active = currentTrack?.id === track.id;
               const playingThis = active && isPlaying;
               return (
                 <article
                   key={track.id}
-                  className={`flex flex-col justify-between gap-3 rounded-xl border p-3.5 transition-colors ${
-                    active
-                      ? 'border-[#E5A93B] bg-[#14120D]'
-                      : 'border-[#27272A] bg-[#111114] hover:border-[#3F3F46]'
+                  className={`studio-card flex flex-col justify-between gap-3 rounded-2xl p-4 transition-all ${
+                    active ? 'border-[#E6A93C]/80 shadow-[0_14px_34px_rgba(230,169,60,0.16)]' : ''
                   }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    {track.artworkUrl ? (
-                      <img
-                        src={track.artworkUrl}
-                        alt={`${track.title} artwork`}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-14 w-14 rounded-lg border border-[#27272A] object-cover shrink-0"
-                      />
-                    ) : (
-                      <div className="flex h-14 w-14 items-center justify-center rounded-lg border border-[#27272A] bg-[#18181B] shrink-0">
-                        <Music2 className="h-5 w-5 text-[#E5A93B]" aria-hidden="true" />
-                      </div>
-                    )}
+                    <TrackArtwork src={track.artworkUrl} title={track.title} />
 
                     <div className="min-w-0 flex-1">
-                      <h3 className="font-display text-sm font-semibold text-[#FAFAFA] truncate">
-                        {track.title}
-                      </h3>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h3 className="font-display text-sm font-semibold text-[#FAFAFA] truncate">
+                          {track.title}
+                        </h3>
+                        {playingThis && <PlayingEqualizer />}
+                      </div>
                       <p className="text-xs text-[#A1A1AA] truncate">{track.artist}</p>
                       <p className="text-[11px] font-mono text-[#71717A] truncate mt-0.5">
                         {track.genre ? `${track.genre} · ` : ''}
@@ -593,7 +617,7 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow({
                     </div>
                   </div>
 
-                    <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-[#27272A]/80">
+                    <div className="flex items-center justify-between gap-1.5 pt-3 border-t border-white/[0.08]">
                       <button
                         type="button"
                         onClick={() => {
@@ -603,7 +627,7 @@ export const MusicShowcaseRow = memo(function MusicShowcaseRow({
                             void playTrack(track, tracks);
                           }
                         }}
-                        className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#E5A93B] px-3 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] whitespace-nowrap cursor-pointer"
+                        className="studio-btn-gold min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold active:scale-[0.98] whitespace-nowrap cursor-pointer"
                       >
                         {playingThis ? (
                           <>

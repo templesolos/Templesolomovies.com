@@ -92,9 +92,9 @@ export const CategoryChipsBar = memo(function CategoryChipsBar({
   return (
     <section
       aria-label="Category filter chips"
-      className="w-full max-w-full overflow-x-clip border-b border-white/[0.06] bg-[#060609]"
+      className="w-full max-w-full overflow-x-clip border-b border-white/[0.06] bg-[#060609]/95"
     >
-      <div className="mx-auto max-w-[1440px] px-4 py-3 sm:px-6 lg:px-8 flex items-center justify-between gap-3 min-w-0">
+      <div className="mx-auto max-w-[1440px] px-4 py-3 sm:px-6 lg:px-8 flex items-center justify-between gap-4 min-w-0">
         <div
           role="tablist"
           aria-label="Home categories"
@@ -109,10 +109,10 @@ export const CategoryChipsBar = memo(function CategoryChipsBar({
                 role="tab"
                 aria-selected={active}
                 onClick={() => onSelectCategory(category)}
-                className={`min-h-[42px] inline-flex items-center justify-center rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold transition-all active:scale-[0.97] whitespace-nowrap shrink-0 cursor-pointer border ${
+                className={`min-h-[44px] inline-flex items-center justify-center rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold transition-all active:scale-[0.97] whitespace-nowrap shrink-0 cursor-pointer border ${
                   active
                     ? 'border-[#F5C563]/80 studio-btn-gold font-bold'
-                    : 'border-white/[0.08] bg-[#101016]/80 text-[#D4D4D8] hover:border-[#E6A93C]/55 hover:text-[#FAFAFA]'
+                    : 'border-white/[0.08] bg-[#101016]/85 text-[#D4D4D8] hover:border-[#E6A93C]/55 hover:text-[#FAFAFA]'
                 }`}
               >
                 {labelMap[category]}
@@ -121,7 +121,7 @@ export const CategoryChipsBar = memo(function CategoryChipsBar({
           })}
         </div>
 
-        <span className="hidden sm:inline-block font-mono text-[11px] tabular-nums text-[#8E8E98] shrink-0">
+        <span className="hidden sm:inline-block font-mono text-xs tabular-nums text-[#8E8E98] shrink-0">
           {filteredCount} {filteredCount === 1 ? t('movieSingular') : t('moviePlural')}
         </span>
       </div>

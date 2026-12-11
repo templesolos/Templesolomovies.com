@@ -10,6 +10,7 @@ import {
   Film,
   Loader2,
   Lock,
+  Maximize2,
   MessageCircle,
   Play,
   QrCode,
@@ -43,6 +44,7 @@ import {
 } from '../services/socialService';
 import type { Friendship, MemberProfile, ReelPost, SavedReelItem } from '../types/cinema';
 import { getUsernameChangeStatus, normalizeUsername, validateUsername } from '../utils/username';
+import { ProfilePhotoLightbox } from './ProfilePhotoLightbox';
 import { QrCodeModal } from './social/QrCodeModal';
 import { SafetyReportModal } from './SafetyReportModal';
 import { UserAvatar } from './UserAvatar';
@@ -97,6 +99,7 @@ export function ProfileViewModal({
   const [editError, setEditError] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
+  const [photoViewer, setPhotoViewer] = useState<{ imageUrl?: string; label: string } | null>(null);
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -144,19 +147,26 @@ export function ProfileViewModal({
       if (!active) return;
       setFriendshipDoc(loadedFriendship);
       if (loadedProfile) {
-        setMember(loadedProfile);
-        setEditDisplayName(loadedProfile.displayName);
-        setEditUsername(loadedProfile.username);
-        setEditBio(loadedProfile.bio);
-        setEditAvatarUrl(loadedProfile.avatarUrl);
-        setEditIsPrivate(Boolean(loadedProfile.isPrivate));
+        const resolvedAvatar =
+          loadedProfile.avatarUrl || (isOwnProfile ? myProfile?.avatarUrl || user?.photoURL || '' : '');
+        const normalizedProfile =
+          resolvedAvatar !== loadedProfile.avatarUrl
+            ? { ...loadedProfile, avatarUrl: resolvedAvatar }
+            : loadedProfile;
+        setMember(normalizedProfile);
+        setEditDisplayName(normalizedProfile.displayName);
+        setEditUsername(normalizedProfile.username);
+        setEditBio(normalizedProfile.bio);
+        setEditAvatarUrl(normalizedProfile.avatarUrl);
+        setEditIsPrivate(Boolean(normalizedProfile.isPrivate));
       } else if (isOwnProfile && myProfile) {
+        const fallbackAvatar = myProfile.avatarUrl || user?.photoURL || '';
         const fallback: MemberProfile = {
           uid: myProfile.uid,
           displayName: myProfile.displayName,
           username: myProfile.username || `temple_${myProfile.uid.slice(0, 5).toLowerCase()}`,
           bio: myProfile.bio || '',
-          avatarUrl: myProfile.avatarUrl || '',
+          avatarUrl: fallbackAvatar,
           favoriteGenre: myProfile.favoriteGenre,
           followersCount: myProfile.followersCount || 0,
           followingCount: myProfile.followingCount || 0,
@@ -526,20 +536,59 @@ export function ProfileViewModal({
             </div>
           ) : (
             <div className="p-5 space-y-5">
+              {member.coverPhoto && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPhotoViewer({ imageUrl: member.coverPhoto, label: 'Cover photo' })
+                  }
+                  aria-label={`View ${member.displayName} cover photo`}
+                  className="group relative block h-32 sm:h-40 w-full overflow-hidden rounded-xl border border-[#27272A] bg-[#09090B] cursor-pointer"
+                >
+                  <img
+                    src={member.coverPhoto}
+                    alt={`${member.displayName} cover`}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                  />
+                  <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg border border-white/15 bg-black/70 px-2 py-1 text-[11px] font-medium text-white opacity-85 group-hover:opacity-100">
+                    <Maximize2 className="h-3 w-3 text-[#E5A93B]" />
+                    <span>View cover</span>
+                  </span>
+                </button>
+              )}
+
               {/* Header row */}
               <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-                <UserAvatar
-                  name={member.displayName}
-                  avatarUrl={member.avatarUrl}
-                  size="xl"
-                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPhotoViewer({ imageUrl: member.avatarUrl, label: 'Profile photo' })
+                  }
+                  aria-label={`View ${member.displayName} profile picture`}
+                  title="Tap to view profile picture"
+                  className="group relative self-start sm:self-center min-h-[44px] min-w-[44px] rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93B]"
+                >
+                  <UserAvatar
+                    name={member.displayName}
+                    avatarUrl={member.avatarUrl}
+                    size="xl"
+                    className="ring-2 ring-[#E5A93B]/35 group-hover:ring-[#E5A93B] transition-all"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-0 right-0 flex h-7 w-7 items-center justify-center rounded-full border border-[#27272A] bg-[#111114] text-[#E5A93B] shadow group-hover:border-[#E5A93B] group-hover:bg-[#18181B]"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  </span>
+                </button>
                 <div className="flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="font-display text-xl font-bold text-[#FAFAFA] truncate">
                       {member.displayName}
                     </h2>
                     {isOwnProfile && (
-                      <span className="rounded-full border border-[#E5A93B]/40 bg-[#E5A93B]/10 px-2 py-0.5 font-mono text-[10px] text-[#E5A93B]">
+                      <span className="rounded-md border border-[#E5A93B]/40 bg-[#E5A93B]/10 px-2 py-0.5 font-mono text-[10px] text-[#E5A93B]">
                         You
                       </span>
                     )}
@@ -714,7 +763,16 @@ export function ProfileViewModal({
                   className="rounded-xl border border-[#27272A] bg-[#09090B] p-4 space-y-3"
                 >
                   <div className="flex items-center gap-3">
-                    <UserAvatar name={editDisplayName || member.displayName} avatarUrl={editAvatarUrl} size="lg" />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPhotoViewer({ imageUrl: editAvatarUrl, label: 'Profile photo' })
+                      }
+                      aria-label="Preview profile picture"
+                      className="min-h-[44px] min-w-[44px] rounded-full cursor-pointer"
+                    >
+                      <UserAvatar name={editDisplayName || member.displayName} avatarUrl={editAvatarUrl} size="lg" />
+                    </button>
                     <div className="flex-1 space-y-1">
                       <input
                         ref={avatarInputRef}
@@ -1035,6 +1093,17 @@ export function ProfileViewModal({
           onClose={() => setQrOpen(false)}
           username={member.username}
           displayName={member.displayName}
+        />
+      )}
+
+      {member && (
+        <ProfilePhotoLightbox
+          isOpen={Boolean(photoViewer)}
+          onClose={() => setPhotoViewer(null)}
+          imageUrl={photoViewer?.imageUrl}
+          name={member.displayName}
+          username={member.username}
+          label={photoViewer?.label || 'Profile photo'}
         />
       )}
     </>

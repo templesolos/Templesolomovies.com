@@ -459,7 +459,7 @@ service cloud.firestore {
         && data.actorAvatarUrl is string
         && data.actorAvatarUrl.size() <= 1000
         && data.type is string
-        && data.type in ['follow', 'like', 'comment', 'message', 'mention', 'submission_new', 'submission_approved', 'submission_rejected']
+        && data.type in ['follow', 'like', 'comment', 'message', 'mention', 'submission_new', 'submission_approved', 'submission_rejected', 'missed_call']
         && (!('targetId' in data) || (data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 256))
         && data.previewText is string
         && data.previewText.size() <= 180
@@ -2673,11 +2673,13 @@ service cloud.firestore {
           'participantUids', 'status', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'callId', 'mode', 'isGroup', 'groupId', 'groupName', 'initiatorUid',
+          'callId', 'channel', 'type', 'mode', 'isGroup', 'groupId', 'groupName', 'initiatorUid',
           'receiverId', 'initiatorName', 'initiatorAvatar', 'participantUids',
           'status', 'offer', 'answer', 'createdAt', 'updatedAt'
         ])
         && data.callId is string && data.callId == callId && isValidId(data.callId)
+        && (!('channel' in data) || (data.channel is string && data.channel.size() >= 1 && data.channel.size() <= 128))
+        && (!('type' in data) || (data.type is string && data.type in ['voice', 'video']))
         && data.mode is string && data.mode in ['audio', 'video']
         && data.isGroup is bool
         && (!('groupId' in data) || (data.groupId is string && data.groupId.size() <= 128))

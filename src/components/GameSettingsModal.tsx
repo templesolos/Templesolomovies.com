@@ -1,4 +1,5 @@
-import { Lock, RotateCcw, Settings, ShieldAlert, Volume2, VolumeX, Smartphone, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Lock, Mic, MicOff, RotateCcw, Settings, ShieldAlert, Volume2, VolumeX, Smartphone, X } from 'lucide-react';
 import {
   WHOT_CARD_NUMBERS,
   type WhotCardEffect,
@@ -11,6 +12,12 @@ import {
   type CommonDifficulty,
   type ManagedGameId,
 } from '../services/gameSettingsService';
+import {
+  loadGlobalVoicePreferences,
+  saveGlobalVoicePreferences,
+  subscribeGlobalVoicePreferences,
+  type GlobalVoicePreferences,
+} from '../services/voicePreferencesService';
 
 interface GameSettingsModalProps {
   open: boolean;
@@ -94,6 +101,14 @@ export function GameSettingsModal({
   onResetDefaults,
   onClose,
 }: GameSettingsModalProps) {
+  const [voicePrefs, setVoicePrefs] = useState<GlobalVoicePreferences>(() =>
+    loadGlobalVoicePreferences()
+  );
+
+  useEffect(() => {
+    return subscribeGlobalVoicePreferences(setVoicePrefs);
+  }, []);
+
   if (!open) return null;
 
   const rules = normalizeWhotHouseRules(whotHouseRules);
@@ -230,6 +245,84 @@ export function GameSettingsModal({
                 {vibrationEnabled ? 'ON' : 'OFF'}
               </span>
             </button>
+          </div>
+
+          {/* Multiplayer Voice Chat & Safety Controls */}
+          <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-[#FAFAFA]">Multiplayer Voice Chat</p>
+                <p className="text-[11px] text-[#A1A1AA]">
+                  Low-bandwidth audio with echo &amp; noise suppression across all games
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  saveGlobalVoicePreferences({
+                    voiceDisabledGlobally: !voicePrefs.voiceDisabledGlobally,
+                  })
+                }
+                className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border px-3 text-xs font-bold cursor-pointer ${
+                  !voicePrefs.voiceDisabledGlobally
+                    ? 'border-[#E5A93B] bg-[#E5A93B] text-[#09090B]'
+                    : 'border-[#3F3F46] bg-[#18181B] text-[#D4D4D8]'
+                }`}
+              >
+                {!voicePrefs.voiceDisabledGlobally ? (
+                  <>
+                    <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Enabled</span>
+                  </>
+                ) : (
+                  <>
+                    <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Disabled</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {!voicePrefs.voiceDisabledGlobally && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    saveGlobalVoicePreferences({
+                      preferredMicMode:
+                        voicePrefs.preferredMicMode === 'open' ? 'ptt' : 'open',
+                    })
+                  }
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[#27272A] bg-[#111114] px-3 py-2 text-left text-xs cursor-pointer hover:border-[#E5A93B]/50"
+                >
+                  <span className="font-semibold text-[#FAFAFA]">Talk Mode</span>
+                  <span className="rounded bg-[#E5A93B]/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#E5A93B]">
+                    {voicePrefs.preferredMicMode === 'ptt' ? 'Push-to-Talk' : 'Open Mic'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    saveGlobalVoicePreferences({
+                      autoOffForStrangers: !voicePrefs.autoOffForStrangers,
+                    })
+                  }
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[#27272A] bg-[#111114] px-3 py-2 text-left text-xs cursor-pointer hover:border-[#E5A93B]/50"
+                >
+                  <span className="font-semibold text-[#FAFAFA]">Mute Strangers</span>
+                  <span
+                    className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold ${
+                      voicePrefs.autoOffForStrangers
+                        ? 'bg-[#E5A93B] text-[#09090B]'
+                        : 'bg-[#27272A] text-[#A1A1AA]'
+                    }`}
+                  >
+                    {voicePrefs.autoOffForStrangers ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Difficulty (Games with Computer Opponent) */}

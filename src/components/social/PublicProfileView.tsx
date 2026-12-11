@@ -4,6 +4,7 @@ import {
   Film,
   Loader2,
   Lock,
+  Maximize2,
   Play,
   QrCode,
   Share2,
@@ -18,6 +19,7 @@ import {
   toggleFollowUser,
 } from '../../services/socialService';
 import type { MemberProfile, ReelPost } from '../../types/cinema';
+import { ProfilePhotoLightbox } from '../ProfilePhotoLightbox';
 import { UserAvatar } from '../UserAvatar';
 import { QrCodeModal } from './QrCodeModal';
 
@@ -44,6 +46,7 @@ export function PublicProfileView({
   const [following, setFollowing] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
+  const [photoViewer, setPhotoViewer] = useState<{ imageUrl?: string; label: string } | null>(null);
 
   useEffect(() => {
     if (!authReady) return;
@@ -159,6 +162,7 @@ export function PublicProfileView({
 
   const isMe = user?.uid === target.uid;
   const canViewContent = !target.isPrivate || isMe || following;
+  const resolvedAvatarUrl = target.avatarUrl || (isMe ? myProfile?.avatarUrl || user?.photoURL || '' : '');
 
   return (
     <div className="min-h-screen bg-[#09090B] text-[#FAFAFA] pb-16">
@@ -200,8 +204,50 @@ export function PublicProfileView({
         )}
 
         <div className="mt-6 rounded-2xl border border-[#27272A] bg-[#111114] p-6 space-y-5">
+          {target.coverPhoto && (
+            <button
+              type="button"
+              onClick={() =>
+                setPhotoViewer({ imageUrl: target.coverPhoto, label: 'Cover photo' })
+              }
+              aria-label={`View ${target.displayName} cover photo`}
+              className="group relative block h-36 sm:h-48 w-full overflow-hidden rounded-xl border border-[#27272A] bg-[#09090B] cursor-pointer"
+            >
+              <img
+                src={target.coverPhoto}
+                alt={`${target.displayName} cover`}
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+              />
+              <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-lg border border-white/15 bg-black/70 px-2.5 py-1 text-xs font-medium text-white opacity-85 group-hover:opacity-100">
+                <Maximize2 className="h-3.5 w-3.5 text-[#E5A93B]" />
+                <span>View cover</span>
+              </span>
+            </button>
+          )}
           <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-            <UserAvatar name={target.displayName} avatarUrl={target.avatarUrl} size="xl" />
+            <button
+              type="button"
+              onClick={() =>
+                setPhotoViewer({ imageUrl: resolvedAvatarUrl, label: 'Profile photo' })
+              }
+              aria-label={`View ${target.displayName} profile picture`}
+              title="Tap to view profile picture"
+              className="group relative self-start sm:self-center min-h-[44px] min-w-[44px] rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93B]"
+            >
+              <UserAvatar
+                name={target.displayName}
+                avatarUrl={resolvedAvatarUrl}
+                size="xl"
+                className="ring-2 ring-[#E5A93B]/35 group-hover:ring-[#E5A93B] transition-all"
+              />
+              <span
+                aria-hidden="true"
+                className="absolute bottom-0 right-0 flex h-7 w-7 items-center justify-center rounded-full border border-[#27272A] bg-[#111114] text-[#E5A93B] shadow group-hover:border-[#E5A93B] group-hover:bg-[#18181B]"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </span>
+            </button>
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="font-display text-xl font-bold text-[#FAFAFA] truncate">
@@ -337,6 +383,15 @@ export function PublicProfileView({
         onClose={() => setQrOpen(false)}
         username={target.username}
         displayName={target.displayName}
+      />
+
+      <ProfilePhotoLightbox
+        isOpen={Boolean(photoViewer)}
+        onClose={() => setPhotoViewer(null)}
+        imageUrl={photoViewer?.imageUrl}
+        name={target.displayName}
+        username={target.username}
+        label={photoViewer?.label || 'Profile photo'}
       />
     </div>
   );

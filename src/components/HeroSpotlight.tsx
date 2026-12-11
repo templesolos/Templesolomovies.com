@@ -302,15 +302,15 @@ export const HeroSpotlight = memo(function HeroSpotlight({
             )}
 
             {/* Multi-Stop Optical Cinema Contrast Scrims + Specular 24K Gold Stage Rim */}
-            <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/55 to-black/20" />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#050507]/95 via-[#050507]/45 to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/60 to-black/20" />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#050507]/96 via-[#050507]/52 to-transparent" />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#E6A93C]/55 to-transparent"
+              className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#E6A93C]/65 to-transparent"
             />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 rounded-[22px] ring-1 ring-inset ring-white/[0.06]"
+              className="pointer-events-none absolute inset-0 rounded-[22px] ring-1 ring-inset ring-white/[0.08]"
             />
 
             {/* Top Row: Clean Editorial Kicker + Unboxed Live Telemetry + Carousel Arrows */}
@@ -373,11 +373,14 @@ export const HeroSpotlight = memo(function HeroSpotlight({
             <div className="relative z-10 p-4 sm:p-8 lg:p-10 flex flex-col gap-5">
               <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 min-w-0">
                 <div key={currentMovie.id} className="max-w-2xl min-w-0 w-full animate-studio-rise">
-                  <h1 className="font-display text-3xl sm:text-5xl lg:text-[3.6rem] font-extrabold tracking-tight text-white leading-[1.03] text-balance break-words drop-shadow-[0_6px_24px_rgba(0,0,0,0.75)]">
+                  <p className="mb-2 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-[#E6A93C]">
+                    {currentMovie.director ? `Directed by ${currentMovie.director}` : 'Temple Cinema Premiere'}
+                  </p>
+                  <h1 className="font-display text-3xl sm:text-5xl lg:text-[3.75rem] font-extrabold tracking-tight text-white leading-[1.02] text-balance break-words drop-shadow-[0_6px_28px_rgba(0,0,0,0.8)]">
                     {currentMovie.title}
                   </h1>
 
-                  <div className="mt-3 flex flex-wrap items-center gap-2.5 text-xs sm:text-sm font-medium text-[#E4E4E7]/90 font-mono tabular-nums">
+                  <div className="mt-3.5 flex flex-wrap items-center gap-2.5 text-xs sm:text-sm font-medium text-[#E4E4E7]/95 font-mono tabular-nums">
                     <span className="text-[#F5C563] font-bold">{currentMovie.year}</span>
                     <span aria-hidden="true" className="text-white/35">·</span>
                     <span>{currentMovie.genre}</span>
@@ -392,7 +395,7 @@ export const HeroSpotlight = memo(function HeroSpotlight({
                     </span>
                   </div>
 
-                  <p className="hidden sm:block mt-3 text-sm sm:text-[15px] text-white/80 leading-relaxed line-clamp-2 max-w-xl">
+                  <p className="hidden sm:block mt-3 text-sm sm:text-[15px] text-white/85 leading-relaxed line-clamp-2 max-w-xl">
                     {currentMovie.synopsis}
                   </p>
 
@@ -526,7 +529,7 @@ export const HeroSpotlight = memo(function HeroSpotlight({
                             aria-selected={active}
                             aria-label={`Show slide ${idx + 1}: ${slide.title}`}
                             onClick={() => setActiveIndex(idx)}
-                            className="min-h-[36px] min-w-[26px] inline-flex items-center justify-center cursor-pointer"
+                            className="min-h-[44px] min-w-[30px] inline-flex items-center justify-center cursor-pointer"
                           >
                             <span
                               className={`relative h-1.5 overflow-hidden rounded-full transition-all ${

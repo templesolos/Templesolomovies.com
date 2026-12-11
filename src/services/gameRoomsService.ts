@@ -14,7 +14,10 @@ import {
 } from 'firebase/firestore';
 import { auth, db, getFreshIdToken, waitForAuthReady } from '../lib/firebase';
 import { getGameServerUrl, resolveApiUrl } from './cloudinary';
-import { getClientConfiguredIceServers, mergeIceServers } from '../utils/iceServers';
+import {
+  attachWebRtcIceDiagnostics,
+  resolveClientIceServers,
+} from '../utils/iceServers';
 import type { ArcadeGameId, ArcadeRoomParticipant } from '../types/cinema';
 
 export type GameRoomTransport = 'online' | 'bluetooth';
@@ -686,24 +689,10 @@ export async function findOrCreateQuickMatchRoom(params: {
 }
 
 export async function fetchGameIceServers(): Promise<RTCIceServer[]> {
-  const clientServers = getClientConfiguredIceServers();
-  try {
-    const token = await getFreshIdToken(false).catch(() => null);
-    if (!token) return clientServers;
-    const res = await fetch(resolveApiUrl('/api/ice-servers'), {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) return clientServers;
-    const ct = (res.headers.get('content-type') || '').toLowerCase();
-    if (!ct.includes('application/json')) return clientServers;
-    const data = (await res.json()) as { iceServers?: RTCIceServer[] };
-    if (Array.isArray(data?.iceServers) && data.iceServers.length > 0) {
-      return mergeIceServers(clientServers, data.iceServers);
-    }
-  } catch {
-    // Gracefully fall back to client-configured STUN + VITE_TURN_* servers
-  }
-  return clientServers;
+  return resolveClientIceServers({
+    getIdToken: () => getFreshIdToken(false),
+    endpointUrl: resolveApiUrl('/api/turn-credentials'),
+  });
 }
 
 export class GameWebRtcPeer {
@@ -757,6 +746,14 @@ export class GameWebRtcPeer {
 
     const pc = new RTCPeerConnection({ iceServers });
     this.pc = pc;
+    attachWebRtcIceDiagnostics(
+      pc,
+      `${this.gameId}-${this.roomCode}-${this.isHost ? 'host' : 'guest'}`
+    );
+    attachWebRtcIceDiagnostics(
+      pc,
+      `${this.gameId}-${this.roomCode}-${this.isHost ? 'host' : 'guest'}`
+    );
 
     pc.onicecandidate = (ev) => {
       if (!ev.candidate || this.closed) return;

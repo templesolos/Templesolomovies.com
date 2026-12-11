@@ -3,6 +3,7 @@ import path from 'path';
 import type http from 'http';
 import type express from 'express';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
+import { registerGameRoomMembers, unregisterGameRoom } from './gameRoomRegistry.ts';
 import {
   createRandomFreeKickSpot,
   getKeeperDivePlan,
@@ -285,6 +286,11 @@ export function attachFootballServer(
   }
 
   function broadcastRoom(room: InternalRoom) {
+    registerGameRoomMembers(
+      'football',
+      room.roomCode,
+      room.players.map((p) => p.playerId)
+    );
     nsp.to(room.roomCode).emit('room:state', serializeRoom(room));
   }
 
@@ -565,6 +571,7 @@ export function attachFootballServer(
       if (room.players.length === 0) {
         clearRoomTimers(room);
         rooms.delete(code);
+        unregisterGameRoom('football', code);
       } else {
         broadcastRoom(room);
       }
@@ -584,6 +591,9 @@ export function attachFootballServer(
       if (room.players.length === 0) {
         clearRoomTimers(room);
         rooms.delete(code);
+        unregisterGameRoom('football', code);
+      } else {
+        broadcastRoom(room);
       }
       return;
     }

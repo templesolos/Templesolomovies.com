@@ -45,7 +45,6 @@ import {
 } from '../services/firebaseUploadService';
 import { createSubmission } from '../services/submissionsService';
 import { assertValidCloudMediaUrl } from '../utils/submissionHelpers';
-import { assertValidCloudMediaUrl } from '../utils/submissionHelpers';
 import type {
   Movie,
   MovieGenre,

@@ -836,7 +836,8 @@ export type NotificationType =
   | 'mention'
   | 'submission_new'
   | 'submission_approved'
-  | 'submission_rejected';
+  | 'submission_rejected'
+  | 'missed_call';
 
 export interface UserNotificationItem {
   notificationId: string;
@@ -1052,6 +1053,8 @@ export interface CallParticipantInfo {
 
 export interface CallSession {
   callId: string;
+  channel?: string;
+  type?: 'voice' | 'video';
   mode: CallMode;
   isGroup: boolean;
   groupId?: string;

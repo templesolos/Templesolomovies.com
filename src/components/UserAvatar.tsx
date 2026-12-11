@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+
 interface UserAvatarProps {
   name?: string;
   avatarUrl?: string;
@@ -19,6 +21,12 @@ export function UserAvatar({
   size = 'md',
   className = '',
 }: UserAvatarProps) {
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [avatarUrl]);
+
   const initials = (name || 'M')
     .trim()
     .split(/\s+/)
@@ -28,12 +36,14 @@ export function UserAvatar({
 
   const sizeCls = SIZE_CLASSES[size];
 
-  if (avatarUrl && avatarUrl.trim().length > 0) {
+  if (avatarUrl && avatarUrl.trim().length > 0 && !imgError) {
     return (
       <img
         src={avatarUrl}
         alt={name}
         loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={() => setImgError(true)}
         className={`${sizeCls} rounded-full object-cover border border-[#27272A] bg-[#18181B] shrink-0 ${className}`}
       />
     );

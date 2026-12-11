@@ -13,10 +13,22 @@ import {
   Settings,
   Square,
   Trophy,
+  Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { GameSettingsModal } from '../../components/GameSettingsModal';
+import { VoiceChatBar } from '../../components/voice/VoiceChatBar';
+import { SpeakingAvatarRing } from '../../components/voice/SpeakingAvatarRing';
+import { useGameVoiceChat } from '../../hooks/useGameVoiceChat';
+import {
+  createGameRoom,
+  extractGameErrorDetails,
+  joinGameRoom,
+  leaveOrDeleteGameRoom,
+  normalizeGameRoomCode,
+  type GameRoomDocument,
+} from '../../services/gameRoomsService';
 import { auth } from '../../lib/firebase';
 import {
   fetchGameSettingsFromFirestore,
@@ -27,6 +39,11 @@ import {
   triggerGameVibration,
   type CommonDifficulty,
 } from '../../services/gameSettingsService';
+
+interface TempleBlockDropProps {
+  defaultPlayerId?: string;
+  defaultPlayerName?: string;
+}
 
 type GameStatus = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
 type PieceKind = 'I' | 'O' | 'T' | 'S' | 'Z' | 'J' | 'L';
@@ -199,7 +216,10 @@ function MiniPiecePreview({ kind, label }: { kind: PieceKind | null; label?: str
   );
 }
 
-export function TempleBlockDrop() {
+export function TempleBlockDrop({
+  defaultPlayerId,
+  defaultPlayerName,
+}: TempleBlockDropProps = {}) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const initialLocalSettings = loadLocalGameSettings(auth.currentUser?.uid, 'blocks');
@@ -214,6 +234,34 @@ export function TempleBlockDrop() {
   const [settingsDifficulty, setSettingsDifficulty] = useState<CommonDifficulty>(
     initialLocalSettings.difficulty
   );
+
+  // Optional 2–4 player Voice Squad Lounge for Block Drop (backed by Firestore gameRooms)
+  const [squadPanelOpen, setSquadPanelOpen] = useState(false);
+  const [squadCodeInput, setSquadCodeInput] = useState('');
+  const [activeSquadRoomDoc, setActiveSquadRoomDoc] = useState<GameRoomDocument | null>(null);
+  const [squadBusy, setSquadBusy] = useState(false);
+  const [squadError, setSquadError] = useState<string | null>(null);
+  const activeSquadRoomCode = activeSquadRoomDoc?.roomCode ?? null;
+
+  const voicePlayerUid = signedInUid || defaultPlayerId || 'blocks-player';
+  const voiceRemoteUids = (activeSquadRoomDoc?.participants || [])
+    .map((p) => p.userId)
+    .filter((uid) => Boolean(uid) && uid !== voicePlayerUid);
+
+  const voice = useGameVoiceChat({
+    enabled: Boolean(activeSquadRoomCode),
+    gameType: 'blocks',
+    roomCode: activeSquadRoomCode,
+    playerId: voicePlayerUid,
+    displayName: defaultPlayerName || 'Player',
+    mode: 'group',
+    remoteParticipantUids: voiceRemoteUids,
+    participantDirectory: (activeSquadRoomDoc?.participants || []).map((p) => ({
+      uid: p.userId,
+      displayName: p.username,
+    })),
+    matchActive: Boolean(activeSquadRoomCode),
+  });
 
   const [status, setStatus] = useState<GameStatus>('TITLE_MENU');
   const statusRef = useRef<GameStatus>('TITLE_MENU');
@@ -961,6 +1009,21 @@ export function TempleBlockDrop() {
 
           <button
             type="button"
+            onClick={() => setSquadPanelOpen((v) => !v)}
+            className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold cursor-pointer ${
+              activeSquadRoomCode || squadPanelOpen
+                ? 'border-[#E6A93C] bg-[#E6A93C]/15 text-[#F5C563]'
+                : 'border-white/[0.1] bg-[#121218] text-[#D4D4D8] hover:border-[#E6A93C]'
+            }`}
+          >
+            <Users className="h-4 w-4 text-[#E6A93C]" aria-hidden="true" />
+            <span className="hidden sm:inline">
+              {activeSquadRoomCode ? `Voice: ${activeSquadRoomCode}` : 'Voice Squad'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={startNewGame}
             className="studio-btn-gold min-h-[44px] inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold cursor-pointer"
           >
@@ -969,6 +1032,132 @@ export function TempleBlockDrop() {
           </button>
         </div>
       </div>
+
+      {/* Block Drop Voice Squad Room Panel */}
+      {(squadPanelOpen || activeSquadRoomCode) && (
+        <div className="mb-4 space-y-2.5">
+          {!activeSquadRoomCode ? (
+            <div className="space-y-2 rounded-2xl border border-white/[0.08] bg-[#0B0B12] p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={squadBusy}
+                    onClick={async () => {
+                      setSquadError(null);
+                      setSquadBusy(true);
+                      try {
+                        const created = await createGameRoom({
+                          gameId: 'blocks',
+                          hostName: defaultPlayerName || 'Player',
+                        });
+                        setActiveSquadRoomDoc(created);
+                        setSquadPanelOpen(false);
+                      } catch (err) {
+                        setSquadError(extractGameErrorDetails(err).message);
+                      } finally {
+                        setSquadBusy(false);
+                      }
+                    }}
+                    className="min-h-[40px] rounded-xl bg-[#E6A93C] px-3.5 text-xs font-bold text-[#050507] hover:bg-[#F5C563] disabled:opacity-50 cursor-pointer"
+                  >
+                    {squadBusy ? 'Creating...' : 'Create Voice Room'}
+                  </button>
+                  <span className="text-[11px] text-[#A1A1AA] hidden sm:inline">
+                    Talk with up to 4 logged-in friends while dropping blocks
+                  </span>
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const clean = normalizeGameRoomCode(squadCodeInput);
+                    if (clean.length < 4) return;
+                    setSquadError(null);
+                    setSquadBusy(true);
+                    try {
+                      const joined = await joinGameRoom({
+                        roomCode: clean,
+                        expectedGameId: 'blocks',
+                        playerName: defaultPlayerName || 'Player',
+                        maxPlayers: 4,
+                      });
+                      setActiveSquadRoomDoc(joined);
+                      setSquadPanelOpen(false);
+                    } catch (err) {
+                      setSquadError(extractGameErrorDetails(err).message);
+                    } finally {
+                      setSquadBusy(false);
+                    }
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    maxLength={16}
+                    value={squadCodeInput}
+                    onChange={(e) => setSquadCodeInput(e.target.value.toUpperCase())}
+                    placeholder="Room code..."
+                    className="w-28 min-h-[40px] rounded-xl border border-white/[0.12] bg-[#050507] px-2.5 font-mono text-xs uppercase tracking-wider text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={squadBusy || normalizeGameRoomCode(squadCodeInput).length < 4}
+                    className="min-h-[40px] rounded-xl border border-white/[0.12] bg-[#14141F] px-3 text-xs font-bold text-[#FAFAFA] hover:border-[#E6A93C] disabled:opacity-45 cursor-pointer"
+                  >
+                    Join
+                  </button>
+                </form>
+              </div>
+              {squadError && (
+                <p className="text-[11px] font-medium text-rose-300">{squadError}</p>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {voice.snapshot.participants.map((p) => (
+                    <span
+                      key={p.uid}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#0B0B12] px-2 py-1 text-[11px] font-semibold text-[#FAFAFA]"
+                    >
+                      <SpeakingAvatarRing
+                        speaking={p.isSpeakingNow}
+                        muted={p.muted}
+                        locallyMuted={p.locallyMuted}
+                        size="xs"
+                      >
+                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#181824] font-mono text-[9px] font-bold text-[#F5C563]">
+                          {p.displayName.slice(0, 2).toUpperCase()}
+                        </span>
+                      </SpeakingAvatarRing>
+                      <span>{p.displayName}</span>
+                    </span>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const codeToLeave = activeSquadRoomCode;
+                    setActiveSquadRoomDoc(null);
+                    setSquadCodeInput('');
+                    if (codeToLeave) void leaveOrDeleteGameRoom(codeToLeave).catch(() => {});
+                  }}
+                  className="min-h-[36px] rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/20 cursor-pointer"
+                >
+                  Leave Voice ({activeSquadRoomCode})
+                </button>
+              </div>
+              <VoiceChatBar
+                voice={voice}
+                compact
+                roomLabel={`Block Squad ${activeSquadRoomCode}`}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Active Settings Strip during match */}
       {status !== 'TITLE_MENU' && (

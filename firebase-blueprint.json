@@ -699,7 +699,8 @@
             "mention",
             "submission_new",
             "submission_approved",
-            "submission_rejected"
+            "submission_rejected",
+            "missed_call"
           ]
         },
         "targetId": {
@@ -2456,6 +2457,8 @@
       "type": "object",
       "properties": {
         "callId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channel": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["voice", "video"] },
         "mode": { "type": "string", "enum": ["audio", "video"] },
         "isGroup": { "type": "boolean" },
         "groupId": { "type": "string", "minLength": 0, "maxLength": 128 },

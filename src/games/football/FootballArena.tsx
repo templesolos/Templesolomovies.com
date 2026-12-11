@@ -22,6 +22,9 @@ import {
   Zap,
 } from 'lucide-react';
 import { GameSettingsModal } from '../../components/GameSettingsModal';
+import { VoiceChatBar } from '../../components/voice/VoiceChatBar';
+import { SpeakingAvatarRing } from '../../components/voice/SpeakingAvatarRing';
+import { useGameVoiceChat } from '../../hooks/useGameVoiceChat';
 import { auth } from '../../lib/firebase';
 import { getGameServerUrl, resolveApiUrl } from '../../services/cloudinary';
 import {
@@ -327,6 +330,36 @@ export function FootballArena({
 
   const profileRef = useRef(profile);
   profileRef.current = profile;
+
+  const myFootballTeamId =
+    onlineRoom?.players?.[0]?.playerId === profile.playerId ? 'home' : 'away';
+
+  const footballRemoteUids = (onlineRoom?.players || [])
+    .map((p) => p.playerId)
+    .filter((id) => Boolean(id) && id !== profile.playerId);
+
+  const footballParticipantDirectory = (onlineRoom?.players || []).map((p, idx) => ({
+    uid: p.playerId,
+    displayName: p.name || `Player ${idx + 1}`,
+    teamId: idx === 0 ? 'home' : 'away',
+  }));
+
+  // Football supports isolated Team Voice ('home' / 'away') plus an optional 'All Pitch' channel
+  const voice = useGameVoiceChat({
+    enabled: playMode === 'online' && Boolean(onlineRoom?.roomCode),
+    gameType: 'football',
+    roomCode: onlineRoom?.roomCode,
+    playerId: profile.playerId,
+    displayName: profile.name || 'Striker',
+    mode: 'team',
+    teamId: myFootballTeamId,
+    remoteParticipantUids: footballRemoteUids,
+    participantDirectory: footballParticipantDirectory,
+    matchActive:
+      playMode === 'online' &&
+      Boolean(onlineRoom?.roomCode) &&
+      onlineRoom?.status !== 'finished',
+  });
 
   const buildLocalMergedLeaderboard = useCallback((prof: FootballPlayerProfile): FootballLeaderboardEntry[] => {
     const merged = [...SEED_LEADERBOARD.filter((e) => e.playerId !== prof.playerId), prof];
@@ -2031,6 +2064,7 @@ export function FootballArena({
     }
     const p0 = onlineRoom?.players[0];
     return {
+      playerId: p0?.playerId,
       name: p0?.name || 'Player 1',
       avatarId: p0?.avatarId || 'crown-gold',
       score: onlineRoom?.mode === 'penalty' ? p0?.goals || 0 : p0?.freeKickScore || 0,
@@ -2041,6 +2075,7 @@ export function FootballArena({
   const hudRight = (() => {
     if (playMode === 'bot' && botMatch) {
       return {
+        playerId: undefined as string | undefined,
         name:
           botMatch.mode === 'freekick'
             ? `Target 250`
@@ -2052,6 +2087,7 @@ export function FootballArena({
     }
     const p1 = onlineRoom?.players[1];
     return {
+      playerId: p1?.playerId,
       name: p1?.name || 'Opponent',
       avatarId: p1?.avatarId || 'titan-keeper',
       score: onlineRoom?.mode === 'penalty' ? p1?.goals || 0 : p1?.freeKickScore || 0,
@@ -2138,6 +2174,18 @@ export function FootballArena({
         </div>
       </div>
 
+      {/* Football Team / All Voice Controls Bar */}
+      {playMode === 'online' && onlineRoom?.roomCode && onlineRoom.status !== 'finished' && (
+        <div className="border-b border-white/[0.08] bg-[#08080D] px-3 sm:px-5 py-2.5">
+          <VoiceChatBar
+            voice={voice}
+            supportsTeamChannel
+            compact
+            roomLabel={`Pitch ${onlineRoom.roomCode}`}
+          />
+        </div>
+      )}
+
       {/* 3D Stadium Viewport Container (supports both portrait & landscape smoothly) */}
       <div
         className="relative w-full h-[64dvh] min-h-[430px] max-h-[680px] sm:h-[580px] overflow-hidden bg-[#06080d]"
@@ -2166,7 +2214,18 @@ export function FootballArena({
               <div className="studio-glass pointer-events-auto flex items-center justify-between gap-2 sm:gap-4 w-full max-w-xl rounded-2xl border-white/[0.12] px-3.5 py-2.5">
                 {/* Left Player */}
                 <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <AvatarBadge avatarId={hudLeft.avatarId} size="sm" />
+                  <SpeakingAvatarRing
+                    speaking={Boolean(hudLeft.playerId && voice.speakingMap[hudLeft.playerId])}
+                    muted={Boolean(
+                      hudLeft.playerId && voice.getParticipantByUid(hudLeft.playerId)?.muted
+                    )}
+                    locallyMuted={Boolean(
+                      hudLeft.playerId && voice.getParticipantByUid(hudLeft.playerId)?.locallyMuted
+                    )}
+                    size="xs"
+                  >
+                    <AvatarBadge avatarId={hudLeft.avatarId} size="sm" />
+                  </SpeakingAvatarRing>
                   <div className="min-w-0">
                     <p className="text-[11px] sm:text-xs font-semibold text-[#FAFAFA] truncate">
                       {hudLeft.name}
@@ -2207,7 +2266,18 @@ export function FootballArena({
                       ))}
                     </div>
                   </div>
-                  <AvatarBadge avatarId={hudRight.avatarId} size="sm" />
+                  <SpeakingAvatarRing
+                    speaking={Boolean(hudRight.playerId && voice.speakingMap[hudRight.playerId])}
+                    muted={Boolean(
+                      hudRight.playerId && voice.getParticipantByUid(hudRight.playerId)?.muted
+                    )}
+                    locallyMuted={Boolean(
+                      hudRight.playerId && voice.getParticipantByUid(hudRight.playerId)?.locallyMuted
+                    )}
+                    size="xs"
+                  >
+                    <AvatarBadge avatarId={hudRight.avatarId} size="sm" />
+                  </SpeakingAvatarRing>
                 </div>
               </div>
 

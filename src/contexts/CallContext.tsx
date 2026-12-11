@@ -8,12 +8,22 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import AgoraRTC, {
+  type ConnectionDisconnectedReason,
+  type ConnectionState,
+  type IAgoraRTCClient,
+  type IAgoraRTCRemoteUser,
+  type ICameraVideoTrack,
+  type IMicrophoneAudioTrack,
+  type IRemoteAudioTrack,
+  type IRemoteVideoTrack,
+  type NetworkQuality,
+} from 'agora-rtc-sdk-ng';
 import {
   collection,
   doc,
   getDoc,
   getDocFromServer,
-  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -23,10 +33,10 @@ import {
   type DocumentData,
   type QuerySnapshot,
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, getFreshIdToken } from '../lib/firebase';
 import { useAuth } from './AuthContext';
 import { useMusicPlayer } from './MusicPlayerContext';
-import { resolveApiUrl, resolveWsUrl } from '../services/cloudinary';
+import { resolveWsUrl } from '../services/cloudinary';
 import {
   closeIncomingCallNotificationInSw,
   getFcmTokenSavedStatus,
@@ -45,11 +55,6 @@ import {
 import { blockUser } from '../services/socialService';
 import { isLowDataModeActive, useLowDataMode } from '../utils/lowDataMode';
 import { voiceNotePlayer } from '../utils/voiceNoteAudio';
-import {
-  getClientConfiguredIceServers,
-  mergeIceServers,
-  resolveClientIceServers,
-} from '../utils/iceServers';
 import type {
   CallHistoryLog,
   CallMode,
@@ -57,16 +62,23 @@ import type {
   CallSessionStatus,
   ClientWsEvent,
   GroupConversation,
+  NotificationType,
   ServerWsEvent,
 } from '../types/cinema';
 
-const RING_TIMEOUT_MS = 45_000;
-const CONNECT_TIMEOUT_MS = 15_000;
-const LOW_DATA_VIDEO_MAX_BPS = 150_000;
+if (typeof window !== 'undefined') {
+  AgoraRTC.setLogLevel(3); // ERRORS only
+}
+
+const RING_TIMEOUT_MS = 30_000; // Auto-mark missed after 30 seconds
+const CONNECT_TIMEOUT_MS = 20_000;
+const TOKEN_REFRESH_LEAD_MS = 10 * 60 * 1000;
 const PERMISSION_SEEN_KEY = 'temple_call_permission_prompt_seen_v1';
+const MAX_CALL_LOGS = 80;
 
 export interface ActiveCallSessionState {
   callId: string;
+  channel?: string;
   mode: CallMode;
   status: CallSessionStatus;
   isGroup: boolean;
@@ -111,14 +123,27 @@ export interface SocialContextSnapshot {
   onNotify: (msg: string) => void;
 }
 
+export interface CallLogEntry {
+  id: string;
+  ts: number;
+  step: string;
+  detail: string;
+  level: 'info' | 'warn' | 'error';
+}
+
 export interface CallDebugInfo {
   uid: string | null;
   fcmTokenSaved: boolean;
   listenerActive: boolean;
   lastCallStatus: string;
-  iceConnectionState: RTCIceConnectionState | 'idle';
+  iceConnectionState: string;
   lastListenerError: string | null;
   lastCallId: string | null;
+  agoraChannel: string | null;
+  agoraConnectionState: string;
+  tokenExpiresAt: number | null;
+  lastError: string | null;
+  callLogs: CallLogEntry[];
 }
 
 interface CallContextValue {
@@ -158,6 +183,21 @@ interface CallContextValue {
   syncSocialSnapshot: (snapshot: SocialContextSnapshot) => void;
   handleRootRingingSnapshot: (snap: QuerySnapshot<DocumentData>) => void;
   setRootCallListenerStatus: (active: boolean, errorCode: string | null) => void;
+  clearCallLogs: () => void;
+  unlockCallAudio: () => void;
+  sendTestCallPush: () => Promise<{ ok: boolean; error?: string }>;
+}
+
+interface AgoraTokenResponse {
+  token: string;
+  appId: string;
+  channelName: string;
+  callId?: string;
+  uid: string;
+  expiresInSeconds: number;
+  expiresAt: number;
+  error?: string;
+  code?: string;
 }
 
 const CallContext = createContext<CallContextValue | null>(null);
@@ -165,13 +205,6 @@ const CallContext = createContext<CallContextValue | null>(null);
 function makeCallId(): string {
   const rand = Math.random().toString(36).slice(2, 9);
   return `call_${Date.now()}_${rand}`;
-}
-
-function getSdpFingerprint(sdp?: string): string {
-  if (!sdp) return '';
-  const ufragMatch = sdp.match(/a=ice-ufrag:([^\r\n]+)/);
-  const ufrag = ufragMatch ? ufragMatch[1].trim() : '';
-  return `${sdp.length}:${ufrag}:${sdp.slice(0, 48)}:${sdp.slice(-32)}`;
 }
 
 const RINGING_FIRESTORE_STATUSES = new Set(['ringing', 'ringing_outgoing']);
@@ -183,71 +216,6 @@ const ENDED_FIRESTORE_STATUSES = new Set([
   'busy',
   'failed',
 ]);
-
-function mapSignalTypeToKind(type: string): string {
-  switch (type) {
-    case 'call-offer':
-      return 'offer';
-    case 'call-answer':
-      return 'answer';
-    case 'ice-candidate':
-      return 'ice';
-    case 'call-ringing':
-      return 'ringing';
-    case 'call-decline':
-      return 'decline';
-    case 'call-cancel':
-      return 'cancel';
-    case 'call-end':
-      return 'end';
-    case 'call-busy':
-      return 'busy';
-    case 'call-state':
-      return 'state';
-    default:
-      return type;
-  }
-}
-
-function parseFirestoreSignalDoc(
-  fallbackCallId: string,
-  fallbackToUid: string,
-  raw: Record<string, unknown>
-): Record<string, unknown> | null {
-  let parsedJson: Record<string, unknown> = {};
-  if (typeof raw.payloadJson === 'string' && raw.payloadJson.trim()) {
-    try {
-      const obj = JSON.parse(raw.payloadJson) as unknown;
-      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-        parsedJson = obj as Record<string, unknown>;
-      }
-    } catch {
-      parsedJson = {};
-    }
-  }
-  const kind = String(raw.kind || '');
-  const kindToType: Record<string, string> = {
-    offer: 'call-offer',
-    answer: 'call-answer',
-    ice: 'ice-candidate',
-    ringing: 'call-ringing',
-    decline: 'call-decline',
-    cancel: 'call-cancel',
-    end: 'call-end',
-    busy: 'call-busy',
-    state: 'call-state',
-  };
-  const resolvedType = String(parsedJson.type || raw.type || kindToType[kind] || '');
-  if (!resolvedType) return null;
-  return {
-    ...raw,
-    ...parsedJson,
-    type: resolvedType,
-    callId: String(parsedJson.callId || raw.callId || fallbackCallId),
-    fromUid: typeof (parsedJson.fromUid || raw.fromUid) === 'string' ? String(parsedJson.fromUid || raw.fromUid) : undefined,
-    toUid: typeof (parsedJson.toUid || raw.toUid) === 'string' ? String(parsedJson.toUid || raw.toUid) : fallbackToUid,
-  };
-}
 
 export function CallProvider({ children }: { children: ReactNode }) {
   const { user, profile, authReady, getIdToken } = useAuth();
@@ -267,18 +235,32 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [weakNetworkDismissed, setWeakNetworkDismissed] = useState(false);
   const [permissionModal, setPermissionModal] = useState<PermissionPromptState | null>(null);
   const [reportTarget, setReportTarget] = useState<{ uid: string; name: string; callId: string } | null>(null);
+
   const [fcmTokenSaved, setFcmTokenSaved] = useState<boolean>(() => getFcmTokenSavedStatus());
   const [listenerActive, setListenerActive] = useState<boolean>(false);
   const [lastCallStatus, setLastCallStatus] = useState<string>('none');
-  const [iceConnectionState, setIceConnectionState] = useState<RTCIceConnectionState | 'idle'>('idle');
+  const [agoraConnectionState, setAgoraConnectionState] = useState<string>('idle');
+  const [agoraChannel, setAgoraChannel] = useState<string | null>(null);
+  const [tokenExpiresAt, setTokenExpiresAt] = useState<number | null>(null);
   const [lastListenerError, setLastListenerError] = useState<string | null>(null);
   const [lastCallId, setLastCallId] = useState<string | null>(null);
+  const [lastError, setLastError] = useState<string | null>(null);
+  const [callLogs, setCallLogs] = useState<CallLogEntry[]>([]);
 
   const callStateRef = useRef<ActiveCallSessionState | null>(null);
   callStateRef.current = callState;
 
   const localStreamRef = useRef<MediaStream | null>(null);
   localStreamRef.current = localStream;
+
+  const speakerOnRef = useRef(speakerOn);
+  speakerOnRef.current = speakerOn;
+
+  const facingModeRef = useRef(facingMode);
+  facingModeRef.current = facingMode;
+
+  const weakNetworkDismissedRef = useRef(weakNetworkDismissed);
+  weakNetworkDismissedRef.current = weakNetworkDismissed;
 
   const myIdentity = useMemo(
     () => ({
@@ -300,19 +282,23 @@ export function CallProvider({ children }: { children: ReactNode }) {
     onNotify: () => {},
   });
 
+  // Agora SDK refs
+  const agoraClientRef = useRef<IAgoraRTCClient | null>(null);
+  const localAudioTrackRef = useRef<IMicrophoneAudioTrack | null>(null);
+  const localVideoTrackRef = useRef<ICameraVideoTrack | null>(null);
+  const remoteAudioTracksRef = useRef<Map<string, IRemoteAudioTrack>>(new Map());
+  const remoteVideoTracksRef = useRef<Map<string, IRemoteVideoTrack>>(new Map());
+  const agoraEpochRef = useRef<number>(0);
+  const joinedChannelRef = useRef<string | null>(null);
+  const joinPromiseRef = useRef<Promise<void> | null>(null);
+  const tokenRefreshTimerRef = useRef<number | null>(null);
+  const tokenRefreshInFlightRef = useRef<Promise<void> | null>(null);
+
+  // Signaling + timers
   const wsRef = useRef<WebSocket | null>(null);
   const wsReconnectTimerRef = useRef<number | null>(null);
-  const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
-  const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
-  const pendingOfferSdpRef = useRef<Map<string, RTCSessionDescriptionInit>>(new Map());
-  const iceRestartCountRef = useRef<Map<string, number>>(new Map());
-  const iceServersRef = useRef<RTCIceServer[]>(getClientConfiguredIceServers());
   const ringTimerRef = useRef<number | null>(null);
   const connectWatchdogRef = useRef<number | null>(null);
-  const relayRetryUsedRef = useRef<boolean>(false);
-  const loggedCandidateTypesRef = useRef<Set<string>>(new Set());
-  const triggerRelayRetryOrFailRef = useRef<(callId: string) => Promise<void>>(async () => {});
-  const startConnectWatchdogRef = useRef<(callId: string) => void>(() => {});
   const toneIntervalRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const ringAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -321,8 +307,35 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const loggedCallIdsRef = useRef<Set<string>>(new Set());
   const endedRemotesRef = useRef<Set<string>>(new Set());
   const pushedHistoryGuardRef = useRef<boolean>(false);
-  const pendingUrlCallRef = useRef<{ callId: string; action: 'accept' | 'open' } | null>(null);
+  const pendingUrlCallRef = useRef<{ callId: string; action: 'accept' | 'decline' | 'open' } | null>(null);
   const urlCallCheckedRef = useRef<boolean>(false);
+
+  const appendCallLog = useCallback(
+    (step: string, detail: string, level: 'info' | 'warn' | 'error' = 'info') => {
+      const entry: CallLogEntry = {
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        ts: Date.now(),
+        step,
+        detail,
+        level,
+      };
+      if (level === 'error') {
+        console.error(`[Calls:${step}]`, detail);
+        setLastError(`${step}: ${detail}`);
+      } else if (level === 'warn') {
+        console.warn(`[Calls:${step}]`, detail);
+      } else {
+        console.log(`[Calls:${step}]`, detail);
+      }
+      setCallLogs((prev) => [entry, ...prev].slice(0, MAX_CALL_LOGS));
+    },
+    []
+  );
+
+  const clearCallLogs = useCallback(() => {
+    setCallLogs([]);
+    setLastError(null);
+  }, []);
 
   if (!urlCallCheckedRef.current && typeof window !== 'undefined') {
     urlCallCheckedRef.current = true;
@@ -333,7 +346,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
       if (urlCallId) {
         pendingUrlCallRef.current = {
           callId: urlCallId,
-          action: urlAction === 'accept' ? 'accept' : 'open',
+          action:
+            urlAction === 'accept'
+              ? 'accept'
+              : urlAction === 'decline'
+                ? 'decline'
+                : 'open',
         };
         url.searchParams.delete('call');
         url.searchParams.delete('action');
@@ -354,68 +372,93 @@ export function CallProvider({ children }: { children: ReactNode }) {
     void refreshFcmTokenSavedStatus(user?.uid || null);
   }, [authReady, user?.uid]);
 
-  // Prime/unlock local /ringtone.wav & AudioContext on first user interaction so autoplay is never blocked
-  useEffect(() => {
-    if (typeof window === 'undefined' || audioUnlockedRef.current) return;
-    const audio = new Audio('/ringtone.wav');
-    audio.loop = true;
-    audio.preload = 'auto';
-    ringAudioRef.current = audio;
-
-    const unlock = () => {
-      if (audioUnlockedRef.current) return;
-      audioUnlockedRef.current = true;
-      try {
-        const el = ringAudioRef.current;
-        if (el) {
-          el.muted = true;
-          void el
-            .play()
-            .then(() => {
-              el.pause();
-              el.currentTime = 0;
-              el.muted = false;
-            })
-            .catch(() => {
-              el.muted = false;
-            });
-        }
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (AudioCtx && (!audioCtxRef.current || audioCtxRef.current.state === 'closed')) {
-          const ctx = new AudioCtx();
-          audioCtxRef.current = ctx;
-          if (ctx.state === 'suspended') {
-            void ctx.resume().catch(() => {});
-          }
-        }
-      } catch {
-        // Ignore browser autoplay unlock restriction
+  const unlockCallAudio = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    audioUnlockedRef.current = true;
+    try {
+      if (!ringAudioRef.current) {
+        const audio = new Audio('/ringtone.wav');
+        audio.loop = true;
+        audio.preload = 'auto';
+        ringAudioRef.current = audio;
       }
-      window.removeEventListener('pointerdown', unlock, true);
-      window.removeEventListener('keydown', unlock, true);
-      window.removeEventListener('touchstart', unlock, true);
+      const el = ringAudioRef.current;
+      if (el) {
+        el.muted = true;
+        void el
+          .play()
+          .then(() => {
+            el.pause();
+            el.currentTime = 0;
+            el.muted = false;
+          })
+          .catch(() => {
+            el.muted = false;
+          });
+      }
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx && (!audioCtxRef.current || audioCtxRef.current.state === 'closed')) {
+        const ctx = new AudioCtx();
+        audioCtxRef.current = ctx;
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore autoplay unlock restriction
+    }
+  }, []);
+
+  // Prime/unlock local /ringtone.wav & AudioContext on first user interaction or custom unlock event
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!ringAudioRef.current) {
+      const audio = new Audio('/ringtone.wav');
+      audio.loop = true;
+      audio.preload = 'auto';
+      ringAudioRef.current = audio;
+    }
+
+    const handleGestureUnlock = () => {
+      if (audioUnlockedRef.current) return;
+      unlockCallAudio();
+      window.removeEventListener('pointerdown', handleGestureUnlock, true);
+      window.removeEventListener('keydown', handleGestureUnlock, true);
+      window.removeEventListener('touchstart', handleGestureUnlock, true);
     };
 
-    window.addEventListener('pointerdown', unlock, true);
-    window.addEventListener('keydown', unlock, true);
-    window.addEventListener('touchstart', unlock, true);
-    return () => {
-      window.removeEventListener('pointerdown', unlock, true);
-      window.removeEventListener('keydown', unlock, true);
-      window.removeEventListener('touchstart', unlock, true);
+    const handleExplicitUnlock = () => {
+      unlockCallAudio();
     };
-  }, []);
+
+    window.addEventListener('pointerdown', handleGestureUnlock, true);
+    window.addEventListener('keydown', handleGestureUnlock, true);
+    window.addEventListener('touchstart', handleGestureUnlock, true);
+    window.addEventListener('temple:unlock-call-audio', handleExplicitUnlock);
+    return () => {
+      window.removeEventListener('pointerdown', handleGestureUnlock, true);
+      window.removeEventListener('keydown', handleGestureUnlock, true);
+      window.removeEventListener('touchstart', handleGestureUnlock, true);
+      window.removeEventListener('temple:unlock-call-audio', handleExplicitUnlock);
+    };
+  }, [unlockCallAudio]);
 
   const syncSocialSnapshot = useCallback((snapshot: SocialContextSnapshot) => {
     socialRef.current = snapshot;
   }, []);
 
-  const setRootCallListenerStatus = useCallback((active: boolean, errorCode: string | null) => {
-    setListenerActive(active);
-    setLastListenerError(errorCode);
-  }, []);
+  const setRootCallListenerStatus = useCallback(
+    (active: boolean, errorCode: string | null) => {
+      setListenerActive(active);
+      setLastListenerError(errorCode);
+      if (errorCode) {
+        appendCallLog('listener-error', `Firestore call listener error (${errorCode})`, 'error');
+      }
+    },
+    [appendCallLog]
+  );
 
   const pauseAllAppMedia = useCallback(() => {
     try {
@@ -441,7 +484,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       window.clearInterval(toneIntervalRef.current);
       toneIntervalRef.current = null;
     }
-    if (audioCtxRef.current) {
+    if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
       void audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
     }
@@ -529,37 +572,25 @@ export function CallProvider({ children }: { children: ReactNode }) {
     [stopRingToneAndVibrate]
   );
 
-  const fetchIceServers = useCallback(async () => {
-    const clientServers = await resolveClientIceServers().catch(() =>
-      getClientConfiguredIceServers()
-    );
-    iceServersRef.current = clientServers;
-    try {
-      const token = await getIdToken();
-      if (!token) return clientServers;
-      const res = await fetch(resolveApiUrl('/api/ice-servers'), {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return clientServers;
-      const data = (await res.json()) as { iceServers?: RTCIceServer[] };
-      if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
-        const combined = mergeIceServers(clientServers, data.iceServers);
-        iceServersRef.current = combined;
-        console.info(`[WebRTC] ICE servers loaded (count=${combined.length})`);
-        return combined;
-      }
-    } catch {
-      // Fallback to client-configured STUN + TURN env servers
-    }
-    return clientServers;
-  }, [getIdToken]);
-
-  const notifyCallPushEndpoint = useCallback(
-    async (payload: Record<string, unknown>) => {
+  const callPushApi = useCallback(
+    async (
+      payload: Record<string, unknown>
+    ): Promise<{
+      ok: boolean;
+      skipped?: boolean;
+      reason?: string;
+      fcmSent?: number;
+      webPushSent?: number;
+      tokenCount?: number;
+      error?: string;
+      errors?: string[];
+    }> => {
       try {
         const token = await getIdToken();
-        if (!token) return;
-        const res = await fetch(resolveApiUrl('/api/notify-call'), {
+        if (!token) {
+          return { ok: false, error: 'Not signed in for call push' };
+        }
+        let res = await fetch('/api/send-call-push', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -568,20 +599,87 @@ export function CallProvider({ children }: { children: ReactNode }) {
           body: JSON.stringify(payload),
           keepalive: true,
         });
+        if (res.status === 404) {
+          res = await fetch('/api/notify-call', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify(payload),
+            keepalive: true,
+          });
+        }
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          skipped?: boolean;
+          reason?: string;
+          fcmSent?: number;
+          webPushSent?: number;
+          tokenCount?: number;
+          error?: string;
+          errors?: string[];
+          code?: string;
+        };
         if (!res.ok) {
-          const errBody = (await res.json().catch(() => ({}))) as { code?: string };
-          console.warn(
-            '[Calls] /api/notify-call returned error:',
-            errBody.code || `http-${res.status}`,
-            errBody
+          const errMsg = data.error || data.code || `HTTP ${res.status}`;
+          appendCallLog('push-http-error', errMsg, 'warn');
+          return { ok: false, error: errMsg };
+        }
+        if (data.skipped || data.ok === false) {
+          const errMsg =
+            data.error ||
+            (Array.isArray(data.errors) && data.errors.length > 0 ? data.errors.join('; ') : '') ||
+            data.reason ||
+            'Push delivery skipped';
+          appendCallLog('push-skipped', errMsg, 'warn');
+        } else {
+          appendCallLog(
+            'push-sent',
+            `FCM=${data.fcmSent || 0}, WebPush=${data.webPushSent || 0}, tokens=${data.tokenCount || 0}`
           );
         }
+        return {
+          ok: Boolean(data.ok),
+          skipped: data.skipped,
+          reason: data.reason,
+          fcmSent: data.fcmSent,
+          webPushSent: data.webPushSent,
+          tokenCount: data.tokenCount,
+          error: data.error,
+          errors: data.errors,
+        };
       } catch (err) {
-        console.warn('[Calls] /api/notify-call request failed:', getFirebaseErrorCode(err), err);
+        const msg = err instanceof Error ? err.message : getFirebaseErrorCode(err);
+        appendCallLog('push-request-failed', msg, 'warn');
+        return { ok: false, error: msg };
       }
     },
-    [getIdToken]
+    [appendCallLog, getIdToken]
   );
+
+  const sendTestCallPush = useCallback(async () => {
+    const me = myIdentityRef.current;
+    if (!me.uid) {
+      return { ok: false, error: 'Sign in first before sending a test call push.' };
+    }
+    appendCallLog('test-push', `Sending test incoming call push for ${me.uid}`);
+    const res = await callPushApi({
+      event: 'test_call',
+      callerName: me.displayName || 'Temple Cinema Test',
+      callerAvatar: me.avatarUrl || '',
+    });
+    if (res.ok && ((res.fcmSent || 0) > 0 || (res.webPushSent || 0) > 0)) {
+      return { ok: true };
+    }
+    const errText =
+      res.error ||
+      (res.tokenCount === 0
+        ? 'No saved FCM/WebPush token for your account. Tap Enable Call Notifications first.'
+        : 'Push delivery returned 0 sent notifications.');
+    setLastError(errText);
+    return { ok: false, error: errText };
+  }, [appendCallLog, callPushApi]);
 
   const sendWsSignal = useCallback((payload: ClientWsEvent) => {
     const ws = wsRef.current;
@@ -590,106 +688,62 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const writeFirestoreSignal = useCallback(
-    async (
-      callId: string,
-      toUid: string,
-      type: string,
-      extra: Record<string, unknown> = {}
-    ) => {
-      if (!user) return;
-      const sigId = `sig_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const currentParticipants = callStateRef.current?.participantUids;
-      const extraParticipants = Array.isArray(extra.participantUids)
-        ? extra.participantUids.map(String).filter(Boolean)
-        : [];
-      const participantUids =
-        currentParticipants && currentParticipants.length >= 2
-          ? currentParticipants.slice(0, 8)
-          : extraParticipants.length >= 2
-            ? extraParticipants.slice(0, 8)
-            : [user.uid, toUid].filter(Boolean);
-      const kind = mapSignalTypeToKind(type);
-      const payloadJson = JSON.stringify({
-        type,
-        callId,
-        fromUid: user.uid,
-        toUid,
-        ...extra,
-      }).slice(0, 65000);
-      try {
-        await setDoc(doc(db, 'calls', callId, 'signals', sigId), {
-          signalId: sigId,
-          callId,
-          fromUid: user.uid,
-          toUid,
-          participantUids,
-          kind,
-          payloadJson,
-          createdAt: serverTimestamp(),
-        });
-      } catch (err) {
-        console.warn('[Calls] Signal write failed:', getFirebaseErrorCode(err), err);
-      }
-    },
-    [user]
-  );
-
   const sendSignalToPeer = useCallback(
     (
-      event:
-        | Extract<
-            ClientWsEvent,
-            {
-              type:
-                | 'call-offer'
-                | 'call-answer'
-                | 'ice-candidate'
-                | 'call-ringing'
-                | 'call-decline'
-                | 'call-cancel'
-                | 'call-end'
-                | 'call-state';
-            }
-          >
+      event: Extract<
+        ClientWsEvent,
+        {
+          type:
+            | 'call-ringing'
+            | 'call-decline'
+            | 'call-cancel'
+            | 'call-end'
+            | 'call-state';
+        }
+      >
     ) => {
       sendWsSignal(event);
-
-      const extra: Record<string, unknown> = {};
-      if (event.type === 'call-offer') {
-        extra.sdp = event.sdp;
-        extra.mode = event.mode;
-        extra.isGroup = event.isGroup;
-        if (event.groupId) extra.groupId = event.groupId;
-        if (event.groupName) extra.groupName = event.groupName;
-        extra.participantUids = event.participantUids;
-        extra.fromName = event.fromName;
-        extra.fromAvatar = event.fromAvatar;
-      } else if (event.type === 'call-answer') {
-        extra.sdp = event.sdp;
-      } else if (event.type === 'ice-candidate') {
-        extra.candidate = event.candidate;
-      } else if (event.type === 'call-decline' && event.reason) {
-        extra.reason = event.reason;
-      } else if (event.type === 'call-end' && event.reason) {
-        extra.reason = event.reason;
-      } else if (event.type === 'call-state') {
-        extra.muted = event.muted;
-        extra.cameraOff = event.cameraOff;
-      }
-      void writeFirestoreSignal(event.callId, event.toUid, event.type, extra);
     },
-    [sendWsSignal, writeFirestoreSignal]
+    [sendWsSignal]
+  );
+
+  const saveClientFallbackMissedNotification = useCallback(
+    async (session: ActiveCallSessionState) => {
+      const me = myIdentityRef.current;
+      if (!me.uid || session.callerUid !== me.uid) return;
+      const targets = session.participantUids.filter((u) => u !== me.uid);
+      const kindWord = session.mode === 'video' ? 'video' : 'voice';
+      const preview = `Missed ${kindWord} call from ${me.displayName}`.slice(0, 180);
+      const notifId = `notif_missed_${session.callId}`.slice(0, 128);
+
+      await Promise.all(
+        targets.map(async (receiverUid) => {
+          try {
+            await setDoc(doc(db, 'users', receiverUid, 'notifications', notifId), {
+              notificationId: notifId,
+              recipientUid: receiverUid,
+              actorUid: me.uid,
+              actorName: (me.displayName || 'Friend').slice(0, 40),
+              actorAvatarUrl: (me.avatarUrl || '').slice(0, 1000),
+              type: 'missed_call' as NotificationType,
+              targetId: session.isGroup && session.groupId ? session.groupId : me.uid,
+              previewText: preview,
+              read: false,
+              createdAt: serverTimestamp(),
+            });
+          } catch {
+            // Safe ignore (either already written by server Admin SDK or rules protected)
+          }
+        })
+      );
+    },
+    []
   );
 
   const logFinalCallHistory = useCallback(
-    async (
-      session: ActiveCallSessionState,
-      outcome: CallHistoryLog['status']
-    ) => {
+    async (session: ActiveCallSessionState, outcome: CallHistoryLog['status']) => {
       const me = myIdentityRef.current;
       if (!me.uid) return;
-      // Caller records call log in chat so threads don't get duplicated
       if (session.callerUid !== me.uid) return;
       if (loggedCallIdsRef.current.has(session.callId)) return;
       loggedCallIdsRef.current.add(session.callId);
@@ -753,91 +807,103 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const logSelectedCandidateType = useCallback(
-    async (callId: string, remoteUid: string, pc: RTCPeerConnection) => {
-      const logKey = `${callId}:${remoteUid}`;
-      if (loggedCandidateTypesRef.current.has(logKey)) return;
+  const clearTokenTimers = useCallback(() => {
+    if (tokenRefreshTimerRef.current !== null) {
+      window.clearTimeout(tokenRefreshTimerRef.current);
+      tokenRefreshTimerRef.current = null;
+    }
+  }, []);
+
+  const syncLocalMediaStreamState = useCallback(() => {
+    const tracks: MediaStreamTrack[] = [];
+    if (localAudioTrackRef.current) {
+      const t = localAudioTrackRef.current.getMediaStreamTrack();
+      if (t && t.readyState !== 'ended') tracks.push(t);
+    }
+    if (localVideoTrackRef.current) {
+      const t = localVideoTrackRef.current.getMediaStreamTrack();
+      if (t && t.readyState !== 'ended') tracks.push(t);
+    }
+    const nextStream = tracks.length > 0 ? new MediaStream(tracks) : null;
+    localStreamRef.current = nextStream;
+    setLocalStream(nextStream);
+  }, []);
+
+  const leaveAgoraOnly = useCallback(async () => {
+    clearTokenTimers();
+    joinedChannelRef.current = null;
+    joinPromiseRef.current = null;
+    setAgoraChannel(null);
+    setTokenExpiresAt(null);
+    setAgoraConnectionState('idle');
+
+    remoteAudioTracksRef.current.forEach((track) => {
       try {
-        const stats = await pc.getStats();
-        let selectedPairId: string | null = null;
-        let localCandidateId: string | null = null;
-
-        stats.forEach((report) => {
-          if (report.type === 'transport' && typeof (report as { selectedCandidatePairId?: string }).selectedCandidatePairId === 'string') {
-            selectedPairId = (report as { selectedCandidatePairId?: string }).selectedCandidatePairId || null;
-          }
-        });
-
-        stats.forEach((report) => {
-          if (report.type === 'candidate-pair') {
-            const pair = report as { id: string; state?: string; nominated?: boolean; localCandidateId?: string };
-            if (
-              (selectedPairId && pair.id === selectedPairId) ||
-              (!selectedPairId && pair.state === 'succeeded' && pair.nominated)
-            ) {
-              localCandidateId = pair.localCandidateId || null;
-            }
-          }
-        });
-
-        if (localCandidateId) {
-          const localReport = stats.get(localCandidateId) as { candidateType?: string } | undefined;
-          const cType = localReport?.candidateType || 'unknown';
-          const normalized =
-            cType === 'relay'
-              ? 'relay (TURN)'
-              : cType === 'srflx' || cType === 'prflx'
-                ? 'srflx (STUN)'
-                : cType;
-          loggedCandidateTypesRef.current.add(logKey);
-          console.info(`[WebRTC] Call connected using candidate type: ${normalized}`);
-        }
+        track.stop();
       } catch {
-        // Ignore stats errors
+        // Ignore
       }
-    },
-    []
-  );
+    });
+    remoteAudioTracksRef.current.clear();
+    remoteVideoTracksRef.current.clear();
+
+    const client = agoraClientRef.current;
+    agoraClientRef.current = null;
+    if (client) {
+      try {
+        client.removeAllListeners();
+        await client.leave();
+      } catch {
+        // Ignore leave errors
+      }
+    }
+  }, [clearTokenTimers]);
 
   const cleanupCallResources = useCallback(() => {
+    agoraEpochRef.current += 1;
     const closingCallId = callStateRef.current?.callId;
     if (closingCallId) {
       void closeIncomingCallNotificationInSw(closingCallId);
+      appendCallLog('cleanup', `Cleaned up call ${closingCallId}`);
     }
     if (ringTimerRef.current !== null) {
       window.clearTimeout(ringTimerRef.current);
       ringTimerRef.current = null;
     }
     clearConnectWatchdog();
-    relayRetryUsedRef.current = false;
-    loggedCandidateTypesRef.current.clear();
     stopRingToneAndVibrate();
 
-    peersRef.current.forEach((pc) => {
-      try {
-        pc.onicecandidate = null;
-        pc.ontrack = null;
-        pc.oniceconnectionstatechange = null;
-        pc.close();
-      } catch {
-        // Ignore close error
-      }
-    });
-    peersRef.current.clear();
-    pendingIceRef.current.clear();
-    pendingOfferSdpRef.current.clear();
-    iceRestartCountRef.current.clear();
-    endedRemotesRef.current.clear();
+    void leaveAgoraOnly();
 
+    if (localAudioTrackRef.current) {
+      try {
+        localAudioTrackRef.current.stop();
+        localAudioTrackRef.current.close();
+      } catch {
+        // Ignore
+      }
+      localAudioTrackRef.current = null;
+    }
+    if (localVideoTrackRef.current) {
+      try {
+        localVideoTrackRef.current.stop();
+        localVideoTrackRef.current.close();
+      } catch {
+        // Ignore
+      }
+      localVideoTrackRef.current = null;
+    }
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => {
         try {
           t.stop();
         } catch {
-          // Ignore track stop error
+          // Ignore
         }
       });
     }
+    localStreamRef.current = null;
+    endedRemotesRef.current.clear();
     setLocalStream(null);
     setRemoteMediaMap({});
     setIsMinimized(false);
@@ -848,393 +914,69 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setElapsedSec(0);
     setWeakNetwork(false);
     setWeakNetworkDismissed(false);
-    setIceConnectionState('idle');
     setCallState(null);
-  }, [clearConnectWatchdog, stopRingToneAndVibrate]);
-
-  const applyVideoBitrateCap = useCallback(async (pc: RTCPeerConnection, lowData: boolean) => {
-    for (const sender of pc.getSenders()) {
-      if (sender.track?.kind !== 'video') continue;
-      try {
-        const params = sender.getParameters();
-        if (!params.encodings || params.encodings.length === 0) {
-          params.encodings = [{}];
-        }
-        params.encodings[0].maxBitrate = lowData ? LOW_DATA_VIDEO_MAX_BPS : 1_200_000;
-        await sender.setParameters(params);
-      } catch {
-        // Not all browsers allow modifying encoding maxBitrate
-      }
-    }
-  }, []);
-
-  const createPeerConnection = useCallback(
-    (
-      callId: string,
-      remoteUid: string,
-      remoteName: string,
-      remoteAvatar: string,
-      iceTransportPolicy: RTCIceTransportPolicy = 'all'
-    ): RTCPeerConnection => {
-      const existing = peersRef.current.get(remoteUid);
-      if (existing && existing.connectionState !== 'closed') {
-        return existing;
-      }
-
-      const pc = new RTCPeerConnection({
-        iceServers: iceServersRef.current,
-        iceTransportPolicy,
-      });
-      peersRef.current.set(remoteUid, pc);
-      setIceConnectionState(pc.iceConnectionState);
-
-      setRemoteMediaMap((prev) => ({
-        ...prev,
-        [remoteUid]: prev[remoteUid] || {
-          uid: remoteUid,
-          name: remoteName || 'Member',
-          avatar: remoteAvatar || '',
-          stream: null,
-          muted: false,
-          cameraOff: false,
-        },
-      }));
-
-      const stream = localStreamRef.current;
-      if (stream) {
-        stream.getTracks().forEach((track) => {
-          pc.addTrack(track, stream);
-        });
-        void applyVideoBitrateCap(pc, isLowDataModeActive());
-      }
-
-      pc.onicecandidate = (ev) => {
-        const myUid = myIdentityRef.current.uid;
-        if (!ev.candidate || !myUid) return;
-        const candJson = ev.candidate.toJSON();
-        sendSignalToPeer({
-          type: 'ice-candidate',
-          callId,
-          fromUid: myUid,
-          toUid: remoteUid,
-          candidate: candJson,
-        });
-
-        const candId = `ice_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        const participantUids =
-          callStateRef.current?.participantUids && callStateRef.current.participantUids.length >= 2
-            ? callStateRef.current.participantUids.slice(0, 8)
-            : [myUid, remoteUid];
-        const safeCand: Record<string, unknown> = {};
-        if (typeof candJson.candidate === 'string') safeCand.candidate = candJson.candidate.slice(0, 4000);
-        if (candJson.sdpMid !== undefined) safeCand.sdpMid = candJson.sdpMid === null ? null : String(candJson.sdpMid).slice(0, 64);
-        if (candJson.sdpMLineIndex !== undefined) safeCand.sdpMLineIndex = candJson.sdpMLineIndex;
-        if (candJson.usernameFragment !== undefined) {
-          safeCand.usernameFragment =
-            candJson.usernameFragment === null ? null : String(candJson.usernameFragment).slice(0, 256);
-        }
-        void setDoc(doc(db, 'calls', callId, 'iceCandidates', candId), {
-          candidateId: candId,
-          callId,
-          fromUid: myUid,
-          toUid: remoteUid,
-          participantUids,
-          candidate: safeCand,
-          createdAt: serverTimestamp(),
-        }).catch((err) => {
-          console.warn('[Calls] ICE candidate Firestore write failed:', getFirebaseErrorCode(err));
-        });
-      };
-
-      pc.ontrack = (ev) => {
-        setRemoteMediaMap((prev) => {
-          const cur = prev[remoteUid] || {
-            uid: remoteUid,
-            name: remoteName || 'Member',
-            avatar: remoteAvatar || '',
-            stream: null,
-            muted: false,
-            cameraOff: false,
-          };
-          const existingTracks = (cur.stream ? cur.stream.getTracks() : []).filter(
-            (t) => t.id !== ev.track.id && t.readyState !== 'ended'
-          );
-          const mergedStream = new MediaStream([...existingTracks, ev.track]);
-          return {
-            ...prev,
-            [remoteUid]: {
-              ...cur,
-              stream: mergedStream,
-            },
-          };
-        });
-      };
-
-      pc.oniceconnectionstatechange = () => {
-        const st = pc.iceConnectionState;
-        setIceConnectionState(st);
-        if (st === 'connected' || st === 'completed') {
-          clearConnectWatchdog();
-          iceRestartCountRef.current.set(remoteUid, 0);
-          stopRingToneAndVibrate();
-          void logSelectedCandidateType(callId, remoteUid, pc);
-          setLastCallStatus('connected');
-          setCallState((prev) => {
-            if (!prev || prev.callId !== callId) return prev;
-            if (prev.status === 'connected') return prev;
-            return {
-              ...prev,
-              status: 'connected',
-              errorMessage: undefined,
-              startedAtMs: prev.startedAtMs || Date.now(),
-            };
-          });
-        } else if (st === 'failed') {
-          const cur = callStateRef.current;
-          if (!cur || cur.callId !== callId) return;
-          if (cur.status !== 'connected') {
-            void triggerRelayRetryOrFailRef.current(callId);
-            return;
-          }
-          const attempts = iceRestartCountRef.current.get(remoteUid) || 0;
-          if (attempts < 2) {
-            iceRestartCountRef.current.set(remoteUid, attempts + 1);
-            try {
-              pc.restartIce();
-              const myUid = myIdentityRef.current.uid;
-              if (myUid && (cur.callerUid === myUid || myUid < remoteUid)) {
-                void pc
-                  .createOffer({ iceRestart: true })
-                  .then((offer) => pc.setLocalDescription(offer).then(() => offer))
-                  .then((offer) => {
-                    if (!callStateRef.current) return;
-                    sendSignalToPeer({
-                      type: 'call-offer',
-                      callId,
-                      fromUid: myUid,
-                      fromName: myIdentityRef.current.displayName,
-                      fromAvatar: myIdentityRef.current.avatarUrl,
-                      toUid: remoteUid,
-                      mode: callStateRef.current.mode,
-                      isGroup: callStateRef.current.isGroup,
-                      groupId: callStateRef.current.groupId,
-                      groupName: callStateRef.current.groupName,
-                      participantUids: callStateRef.current.participantUids,
-                      sdp: offer,
-                    });
-                  })
-                  .catch(() => {});
-              }
-            } catch {
-              // Ignore restart error
-            }
-          } else if (!cur.isGroup) {
-            socialRef.current.onNotify('Call connection dropped.');
-            void logFinalCallHistory(cur, 'completed');
-            cleanupCallResources();
-          }
-        }
-      };
-
-      return pc;
-    },
-    [
-      applyVideoBitrateCap,
-      cleanupCallResources,
-      clearConnectWatchdog,
-      logFinalCallHistory,
-      logSelectedCandidateType,
-      sendSignalToPeer,
-      stopRingToneAndVibrate,
-    ]
-  );
-
-  const startConnectWatchdog = useCallback(
-    (callId: string) => {
-      clearConnectWatchdog();
-      connectWatchdogRef.current = window.setTimeout(() => {
-        const cur = callStateRef.current;
-        if (!cur || cur.callId !== callId) return;
-        if (cur.status === 'connected' || cur.status === 'ended' || cur.status === 'failed') {
-          return;
-        }
-        void triggerRelayRetryOrFailRef.current(callId);
-      }, CONNECT_TIMEOUT_MS);
-    },
-    [clearConnectWatchdog]
-  );
-  startConnectWatchdogRef.current = startConnectWatchdog;
-
-  const triggerRelayRetryOrFail = useCallback(
-    async (callId: string) => {
-      const current = callStateRef.current;
-      const me = myIdentityRef.current;
-      if (!current || current.callId !== callId || !me.uid) return;
-      if (current.status === 'connected' || current.status === 'ended' || current.status === 'failed') {
-        return;
-      }
-
-      clearConnectWatchdog();
-
-      if (relayRetryUsedRef.current) {
-        console.warn('[WebRTC] Relay TURN retry failed after 15s');
-        stopRingToneAndVibrate();
-        peersRef.current.forEach((pc) => {
-          try {
-            pc.onicecandidate = null;
-            pc.ontrack = null;
-            pc.oniceconnectionstatechange = null;
-            pc.close();
-          } catch {
-            // Ignore
-          }
-        });
-        peersRef.current.clear();
-        pendingIceRef.current.clear();
-        iceRestartCountRef.current.clear();
-        setCallState((prev) =>
-          prev && prev.callId === callId
-            ? {
-                ...prev,
-                status: 'failed',
-                errorMessage: "Couldn't connect. Check your network",
-              }
-            : prev
-        );
-        return;
-      }
-
-      relayRetryUsedRef.current = true;
-      console.info('[WebRTC] Connection timed out; retrying once with iceTransportPolicy: "relay"');
-
-      peersRef.current.forEach((pc) => {
-        try {
-          pc.onicecandidate = null;
-          pc.ontrack = null;
-          pc.oniceconnectionstatechange = null;
-          pc.close();
-        } catch {
-          // Ignore
-        }
-      });
-      peersRef.current.clear();
-      pendingIceRef.current.clear();
-      iceRestartCountRef.current.clear();
-
-      setCallState((prev) =>
-        prev && prev.callId === callId
-          ? { ...prev, status: 'reconnecting', errorMessage: undefined }
-          : prev
-      );
-
-      await fetchIceServers();
-
-      const remotes = current.participantUids.filter((u) => u !== me.uid);
-      for (const remoteUid of remotes) {
-        const pc = createPeerConnection(
-          callId,
-          remoteUid,
-          current.participantNames[remoteUid] || 'Member',
-          current.participantAvatars[remoteUid] || '',
-          'relay'
-        );
-        if (current.callerUid === me.uid || (!current.callerUid && me.uid < remoteUid)) {
-          try {
-            const offer = await pc.createOffer({ iceRestart: true });
-            await pc.setLocalDescription(offer);
-            sendSignalToPeer({
-              type: 'call-offer',
-              callId,
-              fromUid: me.uid,
-              fromName: me.displayName,
-              fromAvatar: me.avatarUrl,
-              toUid: remoteUid,
-              mode: current.mode,
-              isGroup: current.isGroup,
-              groupId: current.groupId,
-              groupName: current.groupName,
-              participantUids: current.participantUids,
-              sdp: offer,
-            });
-          } catch {
-            // Ignore offer retry error
-          }
-        }
-      }
-
-      startConnectWatchdogRef.current(callId);
-    },
-    [
-      clearConnectWatchdog,
-      createPeerConnection,
-      fetchIceServers,
-      sendSignalToPeer,
-      stopRingToneAndVibrate,
-    ]
-  );
-  triggerRelayRetryOrFailRef.current = triggerRelayRetryOrFail;
-
-  const flushBufferedIce = useCallback(async (remoteUid: string, pc: RTCPeerConnection) => {
-    const queue = pendingIceRef.current.get(remoteUid);
-    if (!queue || queue.length === 0) return;
-    pendingIceRef.current.delete(remoteUid);
-    for (const c of queue) {
-      try {
-        await pc.addIceCandidate(new RTCIceCandidate(c));
-      } catch {
-        // Ignore stale ICE candidate
-      }
-    }
-  }, []);
+  }, [appendCallLog, clearConnectWatchdog, leaveAgoraOnly, stopRingToneAndVibrate]);
 
   const acquireLocalMedia = useCallback(
-    async (mode: CallMode, targetLabel: string): Promise<MediaStream | null> => {
+    async (mode: CallMode, targetLabel: string): Promise<boolean> => {
       if (typeof window !== 'undefined' && window.isSecureContext === false) {
-        socialRef.current.onNotify('Camera and microphone require a secure HTTPS connection.');
-        return null;
+        const msg = 'Camera and microphone require a secure HTTPS connection.';
+        socialRef.current.onNotify(msg);
+        appendCallLog('media-error', msg, 'error');
+        return false;
       }
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-        socialRef.current.onNotify('Audio/video calling is not supported on this browser.');
-        return null;
+        const msg = 'Audio/video calling is not supported on this browser.';
+        socialRef.current.onNotify(msg);
+        appendCallLog('media-error', msg, 'error');
+        return false;
       }
 
-      const lowData = isLowDataModeActive();
-      const videoConstraint: boolean | MediaTrackConstraints =
-        mode === 'video'
-          ? lowData
-            ? {
-                facingMode: 'user',
-                width: { ideal: 426 },
-                height: { ideal: 240 },
-                frameRate: { ideal: 15, max: 15 },
-              }
-            : {
-                facingMode: 'user',
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-                frameRate: { ideal: 30 },
-              }
-          : false;
-
-      const tryGetMedia = async (): Promise<MediaStream | null> => {
+      const tryCreateAgoraTracks = async (): Promise<boolean> => {
         try {
-          return await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-            },
-            video: videoConstraint,
+          const lowData = isLowDataModeActive();
+          const audioTrack = await AgoraRTC.createMicrophoneAudioTrack({
+            AEC: true,
+            ANS: true,
+            AGC: true,
+            DTX: true,
+            encoderConfig: lowData ? 'speech_low_quality' : 'speech_standard',
           });
+
+          let videoTrack: ICameraVideoTrack | null = null;
+          if (mode === 'video') {
+            try {
+              videoTrack = await AgoraRTC.createCameraVideoTrack({
+                facingMode: 'user',
+                encoderConfig: lowData ? '240p_1' : '720p_1',
+              });
+            } catch (camErr) {
+              audioTrack.stop();
+              audioTrack.close();
+              throw camErr;
+            }
+          }
+
+          localAudioTrackRef.current = audioTrack;
+          localVideoTrackRef.current = videoTrack;
+          syncLocalMediaMediaTracks();
+          appendCallLog('media-ready', `Local ${mode} tracks ready`);
+          return true;
         } catch (err) {
           const name = err instanceof Error ? err.name : '';
-          if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-            socialRef.current.onNotify(
+          const msg = err instanceof Error ? err.message : String(err || '');
+          if (
+            name === 'NotAllowedError' ||
+            name === 'PermissionDeniedError' ||
+            /permission denied|notallowed/i.test(msg)
+          ) {
+            const deniedMsg =
               mode === 'video'
-                ? 'Camera & microphone permission denied. Allow access in your browser site settings to join the video call.'
-                : 'Microphone permission denied. Allow microphone access in your browser settings.'
-            );
-            return new Promise<MediaStream | null>((resolve) => {
+                ? 'Camera & microphone permission denied. Allow access in your browser site settings.'
+                : 'Microphone permission denied. Allow microphone access in your browser settings.';
+            socialRef.current.onNotify(deniedMsg);
+            appendCallLog('media-denied', deniedMsg, 'error');
+            return new Promise<boolean>((resolve) => {
               setPermissionModal({
                 mode,
                 denied: true,
@@ -1242,36 +984,43 @@ export function CallProvider({ children }: { children: ReactNode }) {
                 onContinue: () => {},
                 onRetry: () => {
                   setPermissionModal(null);
-                  void tryGetMedia().then(resolve);
+                  void tryCreateAgoraTracks().then(resolve);
                 },
                 onDismiss: () => {
                   setPermissionModal(null);
-                  resolve(null);
+                  resolve(false);
                 },
               });
             });
           }
           if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-            socialRef.current.onNotify(
+            const notFoundMsg =
               mode === 'video'
                 ? 'No camera or microphone found on this device.'
-                : 'No microphone found on this device.'
-            );
-            return null;
+                : 'No microphone found on this device.';
+            socialRef.current.onNotify(notFoundMsg);
+            appendCallLog('media-not-found', notFoundMsg, 'error');
+            return false;
           }
           if (name === 'NotReadableError' || name === 'TrackStartError') {
-            socialRef.current.onNotify(
-              'Camera or microphone is already being used by another app. Close it and try again.'
-            );
-            return null;
+            const busyMsg =
+              'Camera or microphone is already being used by another app. Close it and try again.';
+            socialRef.current.onNotify(busyMsg);
+            appendCallLog('media-in-use', busyMsg, 'error');
+            return false;
           }
-          socialRef.current.onNotify(
+          const genericMsg =
             mode === 'video'
               ? 'Could not access your camera or microphone. Please check device permissions.'
-              : 'Could not access your microphone. Please check device permissions.'
-          );
-          return null;
+              : 'Could not access your microphone. Please check device permissions.';
+          socialRef.current.onNotify(genericMsg);
+          appendCallLog('media-failed', msg || genericMsg, 'error');
+          return false;
         }
+      };
+
+      const syncLocalMediaMediaTracks = () => {
+        syncLocalMediaStreamState();
       };
 
       let alreadyGranted = false;
@@ -1310,15 +1059,393 @@ export function CallProvider({ children }: { children: ReactNode }) {
             },
           });
         });
-        if (!allowedToAsk) return null;
+        if (!allowedToAsk) return false;
       }
 
-      return tryGetMedia();
+      return tryCreateAgoraTracks();
     },
-    []
+    [appendCallLog, syncLocalMediaStreamState]
   );
 
-  // Incoming signaling processor (shared between WebSocket and Firestore signals)
+  const fetchCallAgoraToken = useCallback(
+    async (callId: string, channelName: string, forceFresh = false): Promise<AgoraTokenResponse> => {
+      const me = myIdentityRef.current;
+      const idToken = await getFreshIdToken(forceFresh).catch(() => null);
+      if (!idToken || !me.uid) {
+        throw new Error('Please sign in again to connect your call.');
+      }
+
+      appendCallLog('agora-token-req', `Requesting token for channel ${channelName}`);
+      let res: Response;
+      try {
+        res = await fetch('/api/agora-token', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            channelName,
+            callId,
+            channelType: 'call',
+            userId: me.uid,
+          }),
+        });
+      } catch {
+        throw new Error('Network error requesting Agora call token.');
+      }
+
+      const data = (await res.json().catch(() => ({}))) as Partial<AgoraTokenResponse>;
+      if (!res.ok || !data.token || !data.appId) {
+        const errMsg =
+          data.error ||
+          (res.status === 503
+            ? 'Voice & video call service is not configured on the server yet.'
+            : res.status === 403
+              ? 'Not authorized to join this call channel.'
+              : `Agora token error (HTTP ${res.status}).`);
+        throw new Error(errMsg);
+      }
+
+      appendCallLog(
+        'agora-token-ok',
+        `Token received (expires in ${data.expiresInSeconds || 3600}s)`
+      );
+      return data as AgoraTokenResponse;
+    },
+    [appendCallLog]
+  );
+
+  const scheduleAgoraTokenRefresh = useCallback(
+    (callId: string, channelName: string, expiresAtMs: number, epoch: number) => {
+      clearTokenTimers();
+      setTokenExpiresAt(expiresAtMs);
+
+      const msUntilExpiry = expiresAtMs - Date.now();
+      const refreshDelay = Math.max(
+        30_000,
+        msUntilExpiry > TOKEN_REFRESH_LEAD_MS * 1.5
+          ? msUntilExpiry - TOKEN_REFRESH_LEAD_MS
+          : Math.floor(msUntilExpiry * 0.75)
+      );
+
+      tokenRefreshTimerRef.current = window.setTimeout(() => {
+        if (epoch !== agoraEpochRef.current) return;
+        const client = agoraClientRef.current;
+        if (!client) return;
+        if (tokenRefreshInFlightRef.current) return;
+
+        tokenRefreshInFlightRef.current = (async () => {
+          try {
+            const fresh = await fetchCallAgoraToken(callId, channelName, true);
+            if (epoch !== agoraEpochRef.current || agoraClientRef.current !== client) return;
+            await client.renewToken(fresh.token);
+            appendCallLog('agora-token-renew', `Renewed token for ${channelName}`);
+            scheduleAgoraTokenRefresh(callId, channelName, fresh.expiresAt, epoch);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Token renewal failed';
+            appendCallLog('agora-token-renew-err', msg, 'error');
+            socialRef.current.onNotify(msg);
+          } finally {
+            tokenRefreshInFlightRef.current = null;
+          }
+        })();
+      }, refreshDelay);
+    },
+    [appendCallLog, clearTokenTimers, fetchCallAgoraToken]
+  );
+
+  const joinAgoraChannelForCall = useCallback(
+    async (session: ActiveCallSessionState) => {
+      const targetChannel = session.channel || session.callId;
+      if (joinedChannelRef.current === targetChannel && agoraClientRef.current) {
+        return;
+      }
+      if (joinPromiseRef.current) {
+        return joinPromiseRef.current;
+      }
+
+      const epoch = ++agoraEpochRef.current;
+      const runJoin = (async () => {
+        setAgoraConnectionState('connecting');
+        setAgoraChannel(targetChannel);
+        try {
+          const tokenRes = await fetchCallAgoraToken(session.callId, targetChannel, false);
+          if (epoch !== agoraEpochRef.current) return;
+
+          if (agoraClientRef.current) {
+            try {
+              agoraClientRef.current.removeAllListeners();
+              await agoraClientRef.current.leave();
+            } catch {
+              // Ignore stale leave
+            }
+          }
+
+          const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
+          agoraClientRef.current = client;
+
+          const isStale = () => epoch !== agoraEpochRef.current || agoraClientRef.current !== client;
+
+          client.on('user-joined', (remoteUser: IAgoraRTCRemoteUser) => {
+            if (isStale()) return;
+            const rUid = String(remoteUser.uid);
+            appendCallLog('agora-remote-joined', `Remote user joined: ${rUid}`);
+            clearConnectWatchdog();
+            stopRingToneAndVibrate();
+            setLastCallStatus('connected');
+            setRemoteMediaMap((prev) => ({
+              ...prev,
+              [rUid]: prev[rUid] || {
+                uid: rUid,
+                name: session.participantNames[rUid] || 'Member',
+                avatar: session.participantAvatars[rUid] || '',
+                stream: null,
+                muted: false,
+                cameraOff: session.mode === 'audio',
+              },
+            }));
+            setCallState((prev) =>
+              prev && prev.callId === session.callId
+                ? {
+                    ...prev,
+                    status: 'connected',
+                    errorMessage: undefined,
+                    startedAtMs: prev.startedAtMs || Date.now(),
+                  }
+                : prev
+            );
+          });
+
+          client.on('user-published', async (remoteUser: IAgoraRTCRemoteUser, mediaType) => {
+            if (isStale()) return;
+            const rUid = String(remoteUser.uid);
+            try {
+              await client.subscribe(remoteUser, mediaType);
+              if (isStale()) return;
+              appendCallLog('agora-remote-pub', `Subscribed ${mediaType} from ${rUid}`);
+              clearConnectWatchdog();
+              stopRingToneAndVibrate();
+              setLastCallStatus('connected');
+
+              if (mediaType === 'audio' && remoteUser.audioTrack) {
+                remoteAudioTracksRef.current.set(rUid, remoteUser.audioTrack);
+                remoteUser.audioTrack.play();
+                remoteUser.audioTrack.setVolume(speakerOnRef.current ? 100 : 45);
+                setRemoteMediaMap((prev) => {
+                  const cur = prev[rUid] || {
+                    uid: rUid,
+                    name: session.participantNames[rUid] || 'Member',
+                    avatar: session.participantAvatars[rUid] || '',
+                    stream: null,
+                    muted: false,
+                    cameraOff: session.mode === 'audio',
+                  };
+                  return {
+                    ...prev,
+                    [rUid]: { ...cur, muted: false },
+                  };
+                });
+              }
+
+              if (mediaType === 'video' && remoteUser.videoTrack) {
+                remoteVideoTracksRef.current.set(rUid, remoteUser.videoTrack);
+                const videoMediaTrack = remoteUser.videoTrack.getMediaStreamTrack();
+                const videoOnlyStream = videoMediaTrack ? new MediaStream([videoMediaTrack]) : null;
+                setRemoteMediaMap((prev) => {
+                  const cur = prev[rUid] || {
+                    uid: rUid,
+                    name: session.participantNames[rUid] || 'Member',
+                    avatar: session.participantAvatars[rUid] || '',
+                    stream: null,
+                    muted: false,
+                    cameraOff: false,
+                  };
+                  return {
+                    ...prev,
+                    [rUid]: {
+                      ...cur,
+                      stream: videoOnlyStream,
+                      cameraOff: false,
+                    },
+                  };
+                });
+              }
+
+              setCallState((prev) =>
+                prev && prev.callId === session.callId
+                  ? {
+                      ...prev,
+                      status: 'connected',
+                      errorMessage: undefined,
+                      startedAtMs: prev.startedAtMs || Date.now(),
+                    }
+                  : prev
+              );
+            } catch (subErr) {
+              appendCallLog(
+                'agora-sub-err',
+                `Failed subscribing ${mediaType} (${getFirebaseErrorCode(subErr)})`,
+                'warn'
+              );
+            }
+          });
+
+          client.on('user-unpublished', (remoteUser: IAgoraRTCRemoteUser, mediaType) => {
+            if (isStale()) return;
+            const rUid = String(remoteUser.uid);
+            if (mediaType === 'audio') {
+              remoteAudioTracksRef.current.delete(rUid);
+              setRemoteMediaMap((prev) =>
+                prev[rUid] ? { ...prev, [rUid]: { ...prev[rUid], muted: true } } : prev
+              );
+            }
+            if (mediaType === 'video') {
+              remoteVideoTracksRef.current.delete(rUid);
+              setRemoteMediaMap((prev) =>
+                prev[rUid]
+                  ? { ...prev, [rUid]: { ...prev[rUid], stream: null, cameraOff: true } }
+                  : prev
+              );
+            }
+          });
+
+          client.on('user-left', (remoteUser: IAgoraRTCRemoteUser) => {
+            if (isStale()) return;
+            const rUid = String(remoteUser.uid);
+            appendCallLog('agora-remote-left', `Remote user left: ${rUid}`);
+            remoteAudioTracksRef.current.delete(rUid);
+            remoteVideoTracksRef.current.delete(rUid);
+            setRemoteMediaMap((prev) => {
+              const copy = { ...prev };
+              delete copy[rUid];
+              return copy;
+            });
+
+            const cur = callStateRef.current;
+            if (cur && !cur.isGroup && cur.status === 'connected') {
+              void logFinalCallHistory(cur, 'completed');
+              cleanupCallResources();
+            }
+          });
+
+          client.on(
+            'connection-state-change',
+            (curState: ConnectionState, _prev: ConnectionState, reason?: ConnectionDisconnectedReason) => {
+              if (isStale()) return;
+              const lower = curState.toLowerCase();
+              setAgoraConnectionState(lower);
+              if (curState === 'RECONNECTING') {
+                appendCallLog('agora-reconnecting', `Network reconnecting (${reason || 'unknown'})`, 'warn');
+                setCallState((prev) =>
+                  prev && prev.callId === session.callId && prev.status === 'connected'
+                    ? { ...prev, status: 'reconnecting' }
+                    : prev
+                );
+              } else if (curState === 'CONNECTED') {
+                setCallState((prev) =>
+                  prev && prev.callId === session.callId && prev.status === 'reconnecting'
+                    ? { ...prev, status: 'connected' }
+                    : prev
+                );
+              } else if (curState === 'DISCONNECTED' && reason && reason !== 'LEAVE') {
+                appendCallLog('agora-disconnected', `Disconnected (${reason})`, 'error');
+              }
+            }
+          );
+
+          client.on('network-quality', (stats: NetworkQuality) => {
+            if (isStale()) return;
+            const worst = Math.max(stats.uplinkNetworkQuality, stats.downlinkNetworkQuality);
+            if (worst >= 4 && !weakNetworkDismissedRef.current && callStateRef.current?.mode === 'video') {
+              setWeakNetwork(true);
+            }
+          });
+
+          client.on('token-privilege-will-expire', () => {
+            if (isStale()) return;
+            void fetchCallAgoraToken(session.callId, targetChannel, true)
+              .then((fresh) => {
+                if (!isStale()) {
+                  return client.renewToken(fresh.token).then(() => {
+                    scheduleAgoraTokenRefresh(session.callId, targetChannel, fresh.expiresAt, epoch);
+                  });
+                }
+              })
+              .catch((err) => {
+                appendCallLog(
+                  'agora-token-will-expire-err',
+                  err instanceof Error ? err.message : 'Token refresh failed',
+                  'error'
+                );
+              });
+          });
+
+          await client.join(tokenRes.appId, tokenRes.channelName, tokenRes.token, tokenRes.uid);
+          if (epoch !== agoraEpochRef.current) {
+            await client.leave().catch(() => {});
+            return;
+          }
+
+          joinedChannelRef.current = tokenRes.channelName;
+          setAgoraConnectionState('connected');
+          appendCallLog('agora-joined', `Joined channel ${tokenRes.channelName}`);
+
+          const publishTracks: Array<IMicrophoneAudioTrack | ICameraVideoTrack> = [];
+          if (localAudioTrackRef.current) publishTracks.push(localAudioTrackRef.current);
+          if (localVideoTrackRef.current) publishTracks.push(localVideoTrackRef.current);
+          if (publishTracks.length > 0) {
+            await client.publish(publishTracks);
+            appendCallLog('agora-published', `Published ${publishTracks.length} local track(s)`);
+          }
+
+          scheduleAgoraTokenRefresh(
+            session.callId,
+            tokenRes.channelName,
+            tokenRes.expiresAt,
+            epoch
+          );
+
+          clearConnectWatchdog();
+          connectWatchdogRef.current = window.setTimeout(() => {
+            const cur = callStateRef.current;
+            if (!cur || cur.callId !== session.callId) return;
+            if (cur.status === 'connecting' && remoteAudioTracksRef.current.size === 0 && remoteVideoTracksRef.current.size === 0) {
+              appendCallLog('agora-wait-timeout', 'No remote participant audio/video yet after 20s', 'warn');
+            }
+          }, CONNECT_TIMEOUT_MS);
+        } catch (err) {
+          if (epoch !== agoraEpochRef.current) return;
+          const msg = err instanceof Error ? err.message : 'Could not join Agora call channel.';
+          appendCallLog('agora-join-failed', msg, 'error');
+          setAgoraConnectionState('failed');
+          stopRingToneAndVibrate();
+          socialRef.current.onNotify(msg);
+          setCallState((prev) =>
+            prev && prev.callId === session.callId
+              ? { ...prev, status: 'failed', errorMessage: msg }
+              : prev
+          );
+        } finally {
+          joinPromiseRef.current = null;
+        }
+      })();
+
+      joinPromiseRef.current = runJoin;
+      return runJoin;
+    },
+    [
+      appendCallLog,
+      cleanupCallResources,
+      clearConnectWatchdog,
+      fetchCallAgoraToken,
+      logFinalCallHistory,
+      scheduleAgoraTokenRefresh,
+      stopRingToneAndVibrate,
+    ]
+  );
+
+  // Incoming WebSocket signal processor (fast-path ringing / state / decline / cancel / end)
   const processIncomingSignal = useCallback(
     async (
       signalKey: string,
@@ -1334,8 +1461,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
         groupId?: string;
         groupName?: string;
         participantUids?: string[];
-        sdp?: RTCSessionDescriptionInit;
-        candidate?: RTCIceCandidateInit;
         reason?: string;
         muted?: boolean;
         cameraOff?: boolean;
@@ -1350,134 +1475,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       const myUid = myIdentityRef.current.uid;
       if (!myUid) return;
-
-      if (ev.type === 'call-offer') {
-        const fromUid = ev.fromUid || '';
-        if (!fromUid || fromUid === myUid) return;
-
-        // Check caller block & privacy rules
-        if (socialRef.current.blockedUids.has(fromUid)) {
-          sendSignalToPeer({
-            type: 'call-decline',
-            callId: ev.callId,
-            fromUid: myUid,
-            toUid: fromUid,
-            reason: 'privacy_blocked',
-          });
-          return;
-        }
-        const privacy = socialRef.current.myWhoCanCallMe;
-        if (privacy === 'nobody' || (privacy === 'friends' && !socialRef.current.acceptedFriendUids.has(fromUid))) {
-          sendSignalToPeer({
-            type: 'call-decline',
-            callId: ev.callId,
-            fromUid: myUid,
-            toUid: fromUid,
-            reason: 'privacy_blocked',
-          });
-          return;
-        }
-
-        const current = callStateRef.current;
-
-        // Already in the same call -> handle mesh offer, re-offer, or relay retry offer
-        if (
-          current &&
-          current.callId === ev.callId &&
-          (current.status === 'connected' ||
-            current.status === 'connecting' ||
-            current.status === 'reconnecting' ||
-            current.status === 'failed')
-        ) {
-          if (ev.sdp) {
-            const pc = createPeerConnection(
-              ev.callId,
-              fromUid,
-              current.participantNames[fromUid] || ev.fromName || 'Member',
-              current.participantAvatars[fromUid] || ev.fromAvatar || '',
-              relayRetryUsedRef.current ? 'relay' : 'all'
-            );
-            if (pc.signalingState !== 'stable') {
-              await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
-            }
-            await pc.setRemoteDescription(new RTCSessionDescription(ev.sdp)).catch(() => {});
-            await flushBufferedIce(fromUid, pc);
-            if (ev.sdp.type === 'offer') {
-              const ans = await pc.createAnswer();
-              await pc.setLocalDescription(ans);
-              sendSignalToPeer({
-                type: 'call-answer',
-                callId: ev.callId,
-                fromUid: myUid,
-                toUid: fromUid,
-                sdp: ans,
-              });
-            }
-          }
-          return;
-        }
-
-        // Different call already active -> busy
-        if (current && current.status !== 'ended') {
-          return;
-        }
-
-        if (ev.sdp) {
-          pendingOfferSdpRef.current.set(fromUid, ev.sdp);
-        }
-
-        const participantUids = Array.isArray(ev.participantUids) && ev.participantUids.length > 0
-          ? ev.participantUids.slice(0, 8)
-          : [fromUid, myUid];
-
-        const participantNames: Record<string, string> = {
-          [fromUid]: ev.fromName || 'Friend',
-          [myUid]: myIdentityRef.current.displayName,
-        };
-        const participantAvatars: Record<string, string> = {
-          [fromUid]: ev.fromAvatar || '',
-          [myUid]: myIdentityRef.current.avatarUrl,
-        };
-
-        pauseAllAppMedia();
-        setIsMinimized(false);
-        setCallState({
-          callId: ev.callId,
-          mode: ev.mode === 'video' ? 'video' : 'audio',
-          status: 'ringing_incoming',
-          isGroup: Boolean(ev.isGroup),
-          groupId: ev.groupId,
-          groupName: ev.groupName,
-          callerUid: fromUid,
-          callerName: ev.fromName || 'Friend',
-          callerAvatar: ev.fromAvatar || '',
-          participantUids,
-          participantNames,
-          participantAvatars,
-          ringingRemote: true,
-        });
-
-        sendSignalToPeer({
-          type: 'call-ringing',
-          callId: ev.callId,
-          fromUid: myUid,
-          toUid: fromUid,
-        });
-        startRingTone('incoming');
-        if (socialRef.current.callAlertsEnabled !== false) {
-          void showBrowserIncomingCallNotification({
-            callId: ev.callId,
-            callerName: ev.fromName || 'Friend',
-            callerAvatar: ev.fromAvatar || '',
-            mode: ev.mode === 'video' ? 'video' : 'audio',
-            isGroup: Boolean(ev.isGroup),
-            groupName: ev.groupName,
-            onFocusCall: () => setIsMinimized(false),
-          });
-        }
-        return;
-      }
-
       const current = callStateRef.current;
       if (!current || current.callId !== ev.callId) return;
 
@@ -1485,47 +1482,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
         setCallState((prev) =>
           prev && prev.callId === ev.callId ? { ...prev, ringingRemote: true } : prev
         );
-        return;
-      }
-
-      if (ev.type === 'call-answer' && ev.fromUid && ev.sdp) {
-        if (ringTimerRef.current !== null) {
-          window.clearTimeout(ringTimerRef.current);
-          ringTimerRef.current = null;
-        }
-        stopRingToneAndVibrate();
-        const pc = peersRef.current.get(ev.fromUid);
-        if (pc) {
-          await pc.setRemoteDescription(new RTCSessionDescription(ev.sdp)).catch(() => {});
-          await flushBufferedIce(ev.fromUid, pc);
-        }
-        setCallState((prev) =>
-          prev && prev.callId === ev.callId
-            ? {
-                ...prev,
-                status:
-                  prev.status === 'connected'
-                    ? 'connected'
-                    : prev.status === 'reconnecting'
-                      ? 'reconnecting'
-                      : 'connecting',
-                startedAtMs: prev.startedAtMs || Date.now(),
-              }
-            : prev
-        );
-        startConnectWatchdog(ev.callId);
-        return;
-      }
-
-      if (ev.type === 'ice-candidate' && ev.fromUid && ev.candidate) {
-        const pc = peersRef.current.get(ev.fromUid);
-        if (pc && pc.remoteDescription) {
-          await pc.addIceCandidate(new RTCIceCandidate(ev.candidate)).catch(() => {});
-        } else {
-          const list = pendingIceRef.current.get(ev.fromUid) || [];
-          list.push(ev.candidate);
-          pendingIceRef.current.set(ev.fromUid, list);
-        }
         return;
       }
 
@@ -1574,32 +1530,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      if (ev.type === 'call-end') {
-        if (!current.isGroup) {
-          const wasConnected = current.status === 'connected' || Boolean(current.startedAtMs);
-          await logFinalCallHistory(current, wasConnected ? 'completed' : 'missed');
-          cleanupCallResources();
-        } else if (ev.fromUid) {
-          const pc = peersRef.current.get(ev.fromUid);
-          if (pc) {
-            try {
-              pc.close();
-            } catch {
-              // Ignore
-            }
-            peersRef.current.delete(ev.fromUid);
-          }
-          setRemoteMediaMap((prev) => {
-            const copy = { ...prev };
-            delete copy[ev.fromUid!];
-            return copy;
-          });
-          if (peersRef.current.size === 0) {
-            const wasConnected = current.status === 'connected' || Boolean(current.startedAtMs);
-            await logFinalCallHistory(current, wasConnected ? 'completed' : 'missed');
-            cleanupCallResources();
-          }
-        }
+      if (ev.type === 'call-end' && !current.isGroup) {
+        const wasConnected = current.status === 'connected' || Boolean(current.startedAtMs);
+        await logFinalCallHistory(current, wasConnected ? 'completed' : 'missed');
+        cleanupCallResources();
         return;
       }
 
@@ -1618,20 +1552,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
         });
       }
     },
-    [
-      cleanupCallResources,
-      createPeerConnection,
-      flushBufferedIce,
-      logFinalCallHistory,
-      pauseAllAppMedia,
-      sendSignalToPeer,
-      startConnectWatchdog,
-      startRingTone,
-      stopRingToneAndVibrate,
-    ]
+    [cleanupCallResources, logFinalCallHistory]
   );
 
-  // Keep dedicated authenticated signaling WebSocket open whenever user is signed in
+  // Optional signaling WebSocket for low-latency mute/camera indicators
   useEffect(() => {
     if (!user) {
       if (wsRef.current) {
@@ -1647,7 +1571,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
     const connect = async () => {
       if (cancelled) return;
       const wsUrl = resolveWsUrl('/ws');
-      const socket = new WebSocket(wsUrl);
+      let socket: WebSocket;
+      try {
+        socket = new WebSocket(wsUrl);
+      } catch {
+        return;
+      }
       wsRef.current = socket;
 
       socket.onopen = async () => {
@@ -1668,7 +1597,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       socket.onmessage = (msgEv) => {
         try {
           const parsed = JSON.parse(String(msgEv.data)) as ServerWsEvent;
-          if (!parsed.type.startsWith('call-') && parsed.type !== 'ice-candidate') return;
+          if (!parsed.type.startsWith('call-')) return;
           if (parsed.type === 'call-error') {
             socialRef.current.onNotify(parsed.message || 'Call error.');
             return;
@@ -1676,20 +1605,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
           const rawCall = parsed as {
             callId?: string;
             fromUid?: string;
-            candidate?: unknown;
-            sdp?: { type?: string; sdp?: string };
             muted?: boolean;
             cameraOff?: boolean;
           };
-          const extraKey = rawCall.candidate
-            ? JSON.stringify(rawCall.candidate)
-            : rawCall.sdp?.sdp
-              ? getSdpFingerprint(rawCall.sdp.sdp)
-              : parsed.type === 'call-state'
-                ? `${Boolean(rawCall.muted)}_${Boolean(rawCall.cameraOff)}_${Date.now()}_${Math.random()}`
-                : '';
-          const sigKey = `ws_${parsed.type}_${rawCall.callId || ''}_${rawCall.fromUid || ''}_${extraKey}`;
-          void processIncomingSignal(sigKey, parsed as unknown as Parameters<typeof processIncomingSignal>[1]);
+          const sigKey = `ws_${parsed.type}_${rawCall.callId || ''}_${rawCall.fromUid || ''}_${
+            parsed.type === 'call-state' ? `${Boolean(rawCall.muted)}_${Boolean(rawCall.cameraOff)}_${Date.now()}` : ''
+          }`;
+          void processIncomingSignal(
+            sigKey,
+            parsed as unknown as Parameters<typeof processIncomingSignal>[1]
+          );
         } catch {
           // Ignore malformed WS message
         }
@@ -1697,8 +1622,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       socket.onclose = () => {
         if (wsRef.current === socket) wsRef.current = null;
-        if (!cancelled) {
-          const delay = Math.min(15_000, 2000 * Math.pow(1.4, attempt));
+        if (!cancelled && attempt < 4) {
+          const delay = Math.min(15_000, 2000 * Math.pow(1.6, attempt));
           attempt += 1;
           wsReconnectTimerRef.current = window.setTimeout(() => void connect(), delay);
         }
@@ -1754,6 +1679,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         for (const docSnap of snap.docs) {
           const data = docSnap.data() as Record<string, unknown>;
           const callId = String(data.callId || docSnap.id);
+          const channel = String(data.channel || callId);
           const status = String(data.status || '');
           const callerUid = String(data.initiatorUid || '');
           const receiverId = String(data.receiverId || '');
@@ -1765,6 +1691,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           }
 
           if (socialRef.current.blockedUids.has(callerUid)) {
+            appendCallLog('incoming-blocked', `Auto-declining blocked caller ${callerUid}`);
             void updateDoc(doc(db, 'calls', callId), {
               status: 'declined',
               updatedAt: serverTimestamp(),
@@ -1778,7 +1705,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
             if (socialRef.current.acceptedFriendUids.has(callerUid)) {
               allowedByPrivacy = true;
             } else {
-              // Cold-start race guard: verify direct friendship doc from Firestore before declining
               try {
                 const pairId = [callerUid, me.uid].sort().join('__');
                 const friendSnap = await getDoc(doc(db, 'friendships', pairId));
@@ -1791,6 +1717,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
             }
           }
           if (!allowedByPrivacy) {
+            appendCallLog('incoming-privacy', `Auto-declining caller ${callerUid} (${privacy})`);
             void updateDoc(doc(db, 'calls', callId), {
               status: 'declined',
               updatedAt: serverTimestamp(),
@@ -1798,44 +1725,23 @@ export function CallProvider({ children }: { children: ReactNode }) {
             continue;
           }
 
-          const rawOffer = data.offer as { type?: unknown; sdp?: unknown } | undefined;
-          if (rawOffer && typeof rawOffer.sdp === 'string' && rawOffer.sdp.trim()) {
-            pendingOfferSdpRef.current.set(callerUid, {
-              type: 'offer',
-              sdp: rawOffer.sdp,
-            });
-          } else {
-            void getDocs(
-              query(collection(db, 'calls', callId, 'signals'), where('toUid', '==', me.uid))
-            )
-              .then((sigSnap) => {
-                sigSnap.docs.forEach((sigDoc) => {
-                  const parsed = parseFirestoreSignalDoc(
-                    callId,
-                    me.uid,
-                    sigDoc.data() as Record<string, unknown>
-                  );
-                  if (parsed && parsed.type === 'call-offer' && parsed.sdp) {
-                    pendingOfferSdpRef.current.set(callerUid, parsed.sdp as RTCSessionDescriptionInit);
-                  }
-                });
-              })
-              .catch((err) => {
-                console.warn('[Calls] Incoming signal fallback read failed:', getFirebaseErrorCode(err));
-              });
-          }
-
           const cur = callStateRef.current;
           if (cur && cur.callId === callId) {
             return;
           }
           if (cur && cur.status !== 'ended') {
-            return;
+            appendCallLog('incoming-busy', `Already in call ${cur.callId}; marking ${callId} busy`);
+            void updateDoc(doc(db, 'calls', callId), {
+              status: 'busy',
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+            continue;
           }
 
           const callerName = String(data.initiatorName || 'Friend');
           const callerAvatar = String(data.initiatorAvatar || '');
-          const mode: CallMode = data.mode === 'video' ? 'video' : 'audio';
+          const mode: CallMode =
+            data.mode === 'video' || data.type === 'video' ? 'video' : 'audio';
           const participantUids =
             Array.isArray(data.participantUids) && data.participantUids.length >= 2
               ? data.participantUids.map(String).filter(Boolean).slice(0, 8)
@@ -1847,6 +1753,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           setLastCallStatus(status);
           const incomingSession: ActiveCallSessionState = {
             callId,
+            channel,
             mode,
             status: 'ringing_incoming',
             isGroup: false,
@@ -1866,6 +1773,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           };
           callStateRef.current = incomingSession;
           setCallState(incomingSession);
+          appendCallLog('incoming-ringing', `Incoming ${mode} call ${callId} from ${callerName}`);
 
           sendSignalToPeer({
             type: 'call-ringing',
@@ -1890,7 +1798,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       void processIncomingDoc();
     },
-    [cleanupCallResources, pauseAllAppMedia, sendSignalToPeer, startRingTone]
+    [appendCallLog, cleanupCallResources, pauseAllAppMedia, sendSignalToPeer, startRingTone]
   );
 
   // Incoming group calls listener (`isGroup == true && participantUids array-contains uid && status == 'ringing'`)
@@ -1905,46 +1813,89 @@ export function CallProvider({ children }: { children: ReactNode }) {
     const unsub = onSnapshot(
       q,
       (snap) => {
-        snap.docs.forEach((docSnap) => {
+        const me = myIdentityRef.current;
+        for (const docSnap of snap.docs) {
           const data = docSnap.data() as Record<string, unknown>;
           const callId = String(data.callId || docSnap.id);
+          const channel = String(data.channel || callId);
           const callerUid = String(data.initiatorUid || '');
-          if (!callerUid || callerUid === user.uid) return;
-          if (socialRef.current.blockedUids.has(callerUid)) return;
+          if (!callerUid || callerUid === user.uid) continue;
+          if (socialRef.current.blockedUids.has(callerUid)) continue;
           const cur = callStateRef.current;
-          if (cur && cur.status !== 'ended') return;
+          if (cur && cur.status !== 'ended') continue;
 
-          void getDocs(
-            query(collection(db, 'calls', callId, 'signals'), where('toUid', '==', user.uid))
-          )
-            .then((sigSnap) => {
-              sigSnap.docs.forEach((sigDoc) => {
-                const parsed = parseFirestoreSignalDoc(
-                  callId,
-                  user.uid,
-                  sigDoc.data() as Record<string, unknown>
-                );
-                if (parsed && parsed.type === 'call-offer') {
-                  void processIncomingSignal(
-                    `fs_${sigDoc.id}`,
-                    parsed as unknown as Parameters<typeof processIncomingSignal>[1]
-                  );
-                }
-              });
-            })
-            .catch((err) => {
-              console.warn('[Calls] Incoming group signal fetch failed:', getFirebaseErrorCode(err), err);
+          const callerName = String(data.initiatorName || 'Friend');
+          const callerAvatar = String(data.initiatorAvatar || '');
+          const groupId = typeof data.groupId === 'string' ? data.groupId : undefined;
+          const groupName = typeof data.groupName === 'string' ? data.groupName : 'Group Call';
+          const mode: CallMode =
+            data.mode === 'video' || data.type === 'video' ? 'video' : 'audio';
+          const participantUids = Array.isArray(data.participantUids)
+            ? data.participantUids.map(String).filter(Boolean).slice(0, 8)
+            : [callerUid, user.uid];
+          const group = groupId ? socialRef.current.groupById[groupId] : undefined;
+
+          pauseAllAppMedia();
+          setIsMinimized(false);
+          setLastCallId(callId);
+          setLastCallStatus('ringing');
+          const incomingSession: ActiveCallSessionState = {
+            callId,
+            channel,
+            mode,
+            status: 'ringing_incoming',
+            isGroup: true,
+            groupId,
+            groupName,
+            callerUid,
+            callerName,
+            callerAvatar,
+            participantUids,
+            participantNames: {
+              ...(group?.participantNames || {}),
+              [callerUid]: callerName,
+              [user.uid]: me.displayName,
+            },
+            participantAvatars: {
+              ...(group?.participantAvatars || {}),
+              [callerUid]: callerAvatar,
+              [user.uid]: me.avatarUrl,
+            },
+            ringingRemote: true,
+          };
+          callStateRef.current = incomingSession;
+          setCallState(incomingSession);
+          appendCallLog('incoming-group-ringing', `Incoming group ${mode} call ${callId}`);
+
+          sendSignalToPeer({
+            type: 'call-ringing',
+            callId,
+            fromUid: user.uid,
+            toUid: callerUid,
+          });
+          startRingTone('incoming');
+          if (socialRef.current.callAlertsEnabled !== false) {
+            void showBrowserIncomingCallNotification({
+              callId,
+              callerName,
+              callerAvatar,
+              mode,
+              isGroup: true,
+              groupName,
+              onFocusCall: () => setIsMinimized(false),
             });
-        });
+          }
+          break;
+        }
       },
       (err) => {
-        console.warn('[Calls] Group incoming calls listener error:', getFirebaseErrorCode(err), err);
+        appendCallLog('group-listener-error', getFirebaseErrorCode(err), 'warn');
       }
     );
     return () => unsub();
-  }, [authReady, user, processIncomingSignal]);
+  }, [authReady, user, appendCallLog, pauseAllAppMedia, sendSignalToPeer, startRingTone]);
 
-  // Active call `/calls/{activeCallId}` doc listener for answer SDP & status transitions (accepted/active/ended/missed/declined/cancelled)
+  // Active call `/calls/{activeCallId}` listener for `accepted` -> Agora join + `declined`/`busy`/`cancelled`/`missed`/`ended`
   const activeCallId = callState?.callId || null;
   useEffect(() => {
     if (!user || !activeCallId) return;
@@ -1963,75 +1914,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
         const cur = callStateRef.current;
         if (!cur || cur.callId !== activeCallId) return;
 
-        // Caller handles receiver's answer directly from Firestore calls/{callId}.answer
-        const rawAnswer = data.answer as { type?: unknown; sdp?: unknown } | undefined;
+        // Caller observes receiver accepting -> stop ringing, join same Agora channel
         if (
           cur.callerUid === user.uid &&
           (status === 'accepted' || status === 'active') &&
-          rawAnswer &&
-          typeof rawAnswer.sdp === 'string' &&
-          rawAnswer.sdp.trim()
+          cur.status === 'ringing_outgoing'
         ) {
-          const peerUid = cur.participantUids.find((u) => u !== user.uid);
-          if (peerUid) {
-            void processIncomingSignal(
-              `fs_doc_answer_${activeCallId}_${peerUid}_${getSdpFingerprint(rawAnswer.sdp)}`,
-              {
-                type: 'call-answer',
-                callId: activeCallId,
-                fromUid: peerUid,
-                toUid: user.uid,
-                sdp: {
-                  type: 'answer',
-                  sdp: rawAnswer.sdp,
-                },
-              }
-            );
+          if (ringTimerRef.current !== null) {
+            window.clearTimeout(ringTimerRef.current);
+            ringTimerRef.current = null;
           }
-        }
-
-        // Receiver catches offer if it arrived after initial snapshot or after clicking Accept
-        const rawOffer = data.offer as { type?: unknown; sdp?: unknown } | undefined;
-        if (
-          cur.callerUid !== user.uid &&
-          rawOffer &&
-          typeof rawOffer.sdp === 'string' &&
-          rawOffer.sdp.trim()
-        ) {
-          const offerDesc: RTCSessionDescriptionInit = {
-            type: 'offer',
-            sdp: rawOffer.sdp,
+          stopRingToneAndVibrate();
+          const channel = String(data.channel || cur.channel || activeCallId);
+          appendCallLog('caller-observed-accept', `Receiver accepted ${activeCallId}; joining Agora channel ${channel}`);
+          const nextSession: ActiveCallSessionState = {
+            ...cur,
+            channel,
+            status: 'connecting',
+            startedAtMs: cur.startedAtMs || Date.now(),
           };
-          pendingOfferSdpRef.current.set(cur.callerUid, offerDesc);
-          const existingPc = peersRef.current.get(cur.callerUid);
-          if (
-            existingPc &&
-            !existingPc.remoteDescription &&
-            (cur.status === 'connecting' || cur.status === 'reconnecting')
-          ) {
-            void processIncomingSignal(
-              `fs_doc_offer_${activeCallId}_${cur.callerUid}_${getSdpFingerprint(rawOffer.sdp)}`,
-              {
-                type: 'call-offer',
-                callId: activeCallId,
-                fromUid: cur.callerUid,
-                toUid: user.uid,
-                sdp: offerDesc,
-              }
-            ).then(async () => {
-              const latestPc = peersRef.current.get(cur.callerUid);
-              if (latestPc?.localDescription?.sdp && latestPc.localDescription.type === 'answer') {
-                await updateDoc(doc(db, 'calls', activeCallId), {
-                  status: 'accepted',
-                  answer: {
-                    type: 'answer',
-                    sdp: latestPc.localDescription.sdp.slice(0, 65000),
-                  },
-                  updatedAt: serverTimestamp(),
-                }).catch(() => {});
-              }
-            });
-          }
+          callStateRef.current = nextSession;
+          setCallState(nextSession);
+          void joinAgoraChannelForCall(nextSession);
         }
 
         if (!RINGING_FIRESTORE_STATUSES.has(status)) {
@@ -2039,92 +1943,39 @@ export function CallProvider({ children }: { children: ReactNode }) {
         }
 
         if (ENDED_FIRESTORE_STATUSES.has(status)) {
+          appendCallLog('status-ended', `Call ${activeCallId} transitioned to ${status}`);
           if (status === 'declined' && cur.callerUid === user.uid) {
-            socialRef.current.onNotify(`${cur.participantNames[cur.participantUids.find((u) => u !== user.uid) || ''] || 'Contact'} declined the call.`);
+            const targetName =
+              cur.participantNames[cur.participantUids.find((u) => u !== user.uid) || ''] || 'Contact';
+            socialRef.current.onNotify(`${targetName} declined the call.`);
+            void logFinalCallHistory(cur, 'declined');
+          } else if (status === 'busy' && cur.callerUid === user.uid) {
+            socialRef.current.onNotify('User is on another call.');
+            void logFinalCallHistory(cur, 'busy');
           } else if (status === 'missed' && cur.callerUid !== user.uid && cur.status === 'ringing_incoming') {
             socialRef.current.onNotify('Missed call.');
           } else if (status === 'cancelled' && cur.callerUid !== user.uid && cur.status === 'ringing_incoming') {
             socialRef.current.onNotify('Caller cancelled the call.');
+          } else if (status === 'ended' && cur.status === 'connected') {
+            void logFinalCallHistory(cur, 'completed');
           }
           cleanupCallResources();
         }
       },
       (err) => {
-        console.warn('[Calls] Active call doc listener error:', getFirebaseErrorCode(err), err);
+        appendCallLog('active-call-doc-error', getFirebaseErrorCode(err), 'warn');
       }
     );
     return () => unsub();
-  }, [user, activeCallId, cleanupCallResources, processIncomingSignal]);
-
-  // Firestore `/calls/{callId}/iceCandidates` listener for WebRTC trickle ICE exchange
-  useEffect(() => {
-    if (!user || !activeCallId) return;
-    const q = query(
-      collection(db, 'calls', activeCallId, 'iceCandidates'),
-      where('toUid', '==', user.uid)
-    );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        snap.docChanges().forEach((change) => {
-          if (change.type !== 'added') return;
-          const raw = change.doc.data() as {
-            fromUid?: unknown;
-            toUid?: unknown;
-            candidate?: RTCIceCandidateInit;
-          };
-          const fromUid = typeof raw.fromUid === 'string' ? raw.fromUid : '';
-          if (!fromUid || fromUid === user.uid || !raw.candidate) return;
-          void processIncomingSignal(`icecand_${change.doc.id}`, {
-            type: 'ice-candidate',
-            callId: activeCallId,
-            fromUid,
-            toUid: user.uid,
-            candidate: raw.candidate,
-          });
-        });
-      },
-      (err) => {
-        console.warn('[Calls] Firestore iceCandidates listener error:', getFirebaseErrorCode(err), err);
-      }
-    );
-    return () => unsub();
-  }, [user, activeCallId, processIncomingSignal]);
-
-  // Firestore `/calls/{callId}/signals` listener for active call + incoming offer fallback
-  useEffect(() => {
-    if (!user || !activeCallId) return;
-    const q = query(
-      collection(db, 'calls', activeCallId, 'signals'),
-      where('toUid', '==', user.uid)
-    );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        snap.docChanges().forEach((change) => {
-          if (change.type !== 'added') return;
-          const parsed = parseFirestoreSignalDoc(
-            activeCallId,
-            user.uid,
-            change.doc.data() as Record<string, unknown>
-          );
-          if (!parsed) return;
-          const type = String(parsed.type || '');
-          const fromUid = String(parsed.fromUid || '');
-          if (!type || fromUid === user.uid) return;
-          const sigKey = `fs_${change.doc.id}`;
-          void processIncomingSignal(
-            sigKey,
-            parsed as unknown as Parameters<typeof processIncomingSignal>[1]
-          );
-        });
-      },
-      (err) => {
-        console.warn('[Calls] Firestore signals listener error:', getFirebaseErrorCode(err), err);
-      }
-    );
-    return () => unsub();
-  }, [user, activeCallId, processIncomingSignal]);
+  }, [
+    user,
+    activeCallId,
+    appendCallLog,
+    cleanupCallResources,
+    joinAgoraChannelForCall,
+    logFinalCallHistory,
+    stopRingToneAndVibrate,
+  ]);
 
   // Running call timer (MM:SS) during active connected call
   useEffect(() => {
@@ -2139,39 +1990,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
     const id = window.setInterval(updateElapsed, 1000);
     return () => window.clearInterval(id);
   }, [callState?.status, callState?.startedAtMs]);
-
-  // Periodic WebRTC getStats() & Network Information check for weak network prompt during video calls
-  useEffect(() => {
-    if (!callState || callState.status !== 'connected' || callState.mode !== 'video' || cameraOff) {
-      return;
-    }
-    const checkQuality = async () => {
-      const conn = (navigator as Navigator & { connection?: { effectiveType?: string; rtt?: number } }).connection;
-      if (conn && (conn.effectiveType === '2g' || conn.effectiveType === 'slow-2g' || (conn.rtt && conn.rtt > 900))) {
-        if (!weakNetworkDismissed) setWeakNetwork(true);
-        return;
-      }
-
-      for (const pc of peersRef.current.values()) {
-        try {
-          const stats = await pc.getStats();
-          stats.forEach((report) => {
-            if (report.type === 'remote-inbound-rtp' && report.kind === 'video') {
-              const lost = Number(report.packetsLost) || 0;
-              const rec = Number(report.packetsReceived) || 0;
-              if (rec > 20 && lost / Math.max(1, rec + lost) > 0.06 && !weakNetworkDismissed) {
-                setWeakNetwork(true);
-              }
-            }
-          });
-        } catch {
-          // Ignore stats error
-        }
-      }
-    };
-    const id = window.setInterval(() => void checkQuality(), 3000);
-    return () => window.clearInterval(id);
-  }, [callState?.status, callState?.mode, cameraOff, weakNetworkDismissed]);
 
   // Mobile Back button / swipe back gesture: minimize active full-screen call into PiP bubble
   const isFullScreenCall = Boolean(
@@ -2219,6 +2037,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      unlockCallAudio();
+
       const privacy = await fetchUserCallPrivacy(target.uid);
       if (privacy === 'nobody') {
         socialRef.current.onNotify(`${target.displayName} is not accepting calls right now.`);
@@ -2232,13 +2052,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const stream = await acquireLocalMedia(mode, target.displayName);
-      if (!stream) return;
+      const mediaOk = await acquireLocalMedia(mode, target.displayName);
+      if (!mediaOk) return;
 
       pauseAllAppMedia();
-      await fetchIceServers();
 
       const callId = makeCallId();
+      const channel = callId;
+      const callType = mode === 'video' ? 'video' : 'voice';
       const participantUids = [me.uid, target.uid];
       const participantNames = {
         [me.uid]: me.displayName,
@@ -2249,14 +2070,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
         [target.uid]: target.avatarUrl || '',
       };
 
-      localStreamRef.current = stream;
-      setLocalStream(stream);
       setIsMinimized(false);
       setCameraOff(mode === 'audio');
       setMuted(false);
 
       const session: ActiveCallSessionState = {
         callId,
+        channel,
         mode,
         status: 'ringing_outgoing',
         isGroup: false,
@@ -2268,14 +2088,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
         participantAvatars,
         ringingRemote: false,
       };
+      callStateRef.current = session;
       setCallState(session);
       setLastCallId(callId);
       setLastCallStatus('ringing');
 
-      // Create calls/{callId} doc BEFORE createOffer/setLocalDescription so trickle ICE candidates never hit PERMISSION_DENIED
       try {
         await setDoc(doc(db, 'calls', callId), {
           callId,
+          channel,
+          type: callType,
           mode,
           isGroup: false,
           initiatorUid: me.uid,
@@ -2287,63 +2109,36 @@ export function CallProvider({ children }: { children: ReactNode }) {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        console.log('[Calls] call created', {
-          callId,
-          receiverId: target.uid,
-          status: 'ringing',
-          mode,
-        });
+        appendCallLog('create-call-doc', `Created 1:1 ${callType} call ${callId} -> ${target.uid}`);
       } catch (err) {
-        console.warn('[Calls] Firestore call doc create failed:', getFirebaseErrorCode(err), err);
+        const code = getFirebaseErrorCode(err);
+        appendCallLog('create-call-error', `Firestore create failed (${code})`, 'error');
         socialRef.current.onNotify('Could not initiate call session. Check your connection and try again.');
         cleanupCallResources();
         return;
       }
 
-      const pc = createPeerConnection(callId, target.uid, target.displayName, target.avatarUrl || '');
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
+      startRingTone('outgoing');
 
-      const safeOffer = {
-        type: offer.type,
-        sdp: (offer.sdp || '').slice(0, 65000),
-      };
-
-      void updateDoc(doc(db, 'calls', callId), {
-        offer: safeOffer,
-        updatedAt: serverTimestamp(),
-      }).catch((err) => {
-        console.warn('[Calls] Firestore call offer update failed:', getFirebaseErrorCode(err), err);
-      });
-
-      sendSignalToPeer({
-        type: 'call-offer',
+      // High-priority Web Push via /api/send-call-push for closed/background receiver
+      void callPushApi({
         callId,
-        fromUid: me.uid,
-        fromName: me.displayName,
-        fromAvatar: me.avatarUrl,
-        toUid: target.uid,
+        channel,
+        type: callType,
         mode,
-        isGroup: false,
-        participantUids,
-        sdp: offer,
-      });
-
-      // Wake up backgrounded / closed-app recipient via repeating FCM + Web Push loop (45s server timeout)
-      void notifyCallPushEndpoint({
-        callId,
         targetUids: [target.uid],
         callerName: me.displayName,
         callerAvatar: me.avatarUrl,
-        mode,
         isGroup: false,
+        immediate: true,
       });
 
-      startRingTone('outgoing');
-
-      ringTimerRef.current = window.setTimeout(() => {
+      // Auto-miss after 30 seconds if unanswered
+      ringTimerRef.current = window.setTimeout(async () => {
         const cur = callStateRef.current;
         if (!cur || cur.callId !== callId || cur.status !== 'ringing_outgoing') return;
+
+        appendCallLog('ring-timeout-missed', `Call ${callId} unanswered after 30s -> missed`);
         sendSignalToPeer({
           type: 'call-cancel',
           callId,
@@ -2355,24 +2150,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
           status: 'missed',
           updatedAt: serverTimestamp(),
         }).catch((err) => {
-          console.warn('[Calls] Missed call update failed:', getFirebaseErrorCode(err), err);
+          appendCallLog('missed-doc-err', getFirebaseErrorCode(err), 'warn');
         });
-        void notifyCallPushEndpoint({ callId, event: 'call_missed' });
-        void logFinalCallHistory(cur, 'missed');
+        const missedPushRes = await callPushApi({ callId, event: 'call_missed' });
+        if (!missedPushRes.ok || missedPushRes.skipped) {
+          await saveClientFallbackMissedNotification(cur);
+        }
+        await logFinalCallHistory(cur, 'missed');
         socialRef.current.onNotify('No answer.');
         cleanupCallResources();
       }, RING_TIMEOUT_MS);
     },
     [
       acquireLocalMedia,
+      appendCallLog,
+      callPushApi,
       cleanupCallResources,
-      createPeerConnection,
-      fetchIceServers,
       logFinalCallHistory,
-      notifyCallPushEndpoint,
       pauseAllAppMedia,
+      saveClientFallbackMissedNotification,
       sendSignalToPeer,
       startRingTone,
+      unlockCallAudio,
     ]
   );
 
@@ -2389,27 +2188,31 @@ export function CallProvider({ children }: { children: ReactNode }) {
         return;
       }
       const participantUids = group.participantUids.slice(0, 8);
-      const remotes = participantUids.filter((u) => u !== me.uid && !socialRef.current.blockedUids.has(u));
+      const remotes = participantUids.filter(
+        (u) => u !== me.uid && !socialRef.current.blockedUids.has(u)
+      );
       if (remotes.length === 0) {
         socialRef.current.onNotify('Add friends to this group to start a call.');
         return;
       }
 
-      const stream = await acquireLocalMedia(mode, group.name);
-      if (!stream) return;
+      unlockCallAudio();
+      const mediaOk = await acquireLocalMedia(mode, group.name);
+      if (!mediaOk) return;
 
       pauseAllAppMedia();
-      await fetchIceServers();
 
       const callId = makeCallId();
-      localStreamRef.current = stream;
-      setLocalStream(stream);
+      const channel = callId;
+      const callType = mode === 'video' ? 'video' : 'voice';
+
       setIsMinimized(false);
       setCameraOff(mode === 'audio');
       setMuted(false);
 
       const session: ActiveCallSessionState = {
         callId,
+        channel,
         mode,
         status: 'ringing_outgoing',
         isGroup: true,
@@ -2423,11 +2226,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
         participantAvatars: { ...group.participantAvatars, [me.uid]: me.avatarUrl },
         ringingRemote: false,
       };
+      callStateRef.current = session;
       setCallState(session);
+      setLastCallId(callId);
+      setLastCallStatus('ringing');
 
       try {
         await setDoc(doc(db, 'calls', callId), {
           callId,
+          channel,
+          type: callType,
           mode,
           isGroup: true,
           groupId: group.id,
@@ -2440,50 +2248,34 @@ export function CallProvider({ children }: { children: ReactNode }) {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        appendCallLog('create-group-call', `Created group ${callType} call ${callId} (${remotes.length} remotes)`);
       } catch (err) {
-        console.warn('[Calls] Firestore group call doc create failed:', getFirebaseErrorCode(err), err);
+        appendCallLog('create-group-error', getFirebaseErrorCode(err), 'error');
+        socialRef.current.onNotify('Could not start group call.');
+        cleanupCallResources();
+        return;
       }
-
-      for (const remoteUid of remotes) {
-        const pc = createPeerConnection(
-          callId,
-          remoteUid,
-          group.participantNames[remoteUid] || 'Member',
-          group.participantAvatars[remoteUid] || ''
-        );
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        sendSignalToPeer({
-          type: 'call-offer',
-          callId,
-          fromUid: me.uid,
-          fromName: me.displayName,
-          fromAvatar: me.avatarUrl,
-          toUid: remoteUid,
-          mode,
-          isGroup: true,
-          groupId: group.id,
-          groupName: group.name,
-          participantUids,
-          sdp: offer,
-        });
-      }
-
-      void notifyCallPushEndpoint({
-        callId,
-        targetUids: remotes,
-        callerName: me.displayName,
-        callerAvatar: me.avatarUrl,
-        mode,
-        isGroup: true,
-        groupName: group.name,
-      });
 
       startRingTone('outgoing');
 
-      ringTimerRef.current = window.setTimeout(() => {
+      void callPushApi({
+        callId,
+        channel,
+        type: callType,
+        mode,
+        targetUids: remotes,
+        callerName: me.displayName,
+        callerAvatar: me.avatarUrl,
+        isGroup: true,
+        groupId: group.id,
+        groupName: group.name,
+        immediate: true,
+      });
+
+      ringTimerRef.current = window.setTimeout(async () => {
         const cur = callStateRef.current;
         if (!cur || cur.callId !== callId || cur.status !== 'ringing_outgoing') return;
+        appendCallLog('group-ring-timeout', `Group call ${callId} timed out at 30s -> missed`);
         remotes.forEach((remoteUid) => {
           sendSignalToPeer({
             type: 'call-cancel',
@@ -2496,158 +2288,83 @@ export function CallProvider({ children }: { children: ReactNode }) {
         void updateDoc(doc(db, 'calls', callId), {
           status: 'missed',
           updatedAt: serverTimestamp(),
-        }).catch((err) => {
-          console.warn('[Calls] Missed group call update failed:', getFirebaseErrorCode(err), err);
-        });
-        void notifyCallPushEndpoint({ callId, event: 'call_missed' });
-        void logFinalCallHistory(cur, 'missed');
+        }).catch(() => {});
+        const missedRes = await callPushApi({ callId, event: 'call_missed' });
+        if (!missedRes.ok || missedRes.skipped) {
+          await saveClientFallbackMissedNotification(cur);
+        }
+        await logFinalCallHistory(cur, 'missed');
         socialRef.current.onNotify('No one answered.');
         cleanupCallResources();
       }, RING_TIMEOUT_MS);
     },
     [
       acquireLocalMedia,
+      appendCallLog,
+      callPushApi,
       cleanupCallResources,
-      createPeerConnection,
-      fetchIceServers,
       logFinalCallHistory,
-      notifyCallPushEndpoint,
       pauseAllAppMedia,
+      saveClientFallbackMissedNotification,
       sendSignalToPeer,
       startRingTone,
+      unlockCallAudio,
     ]
   );
 
-  // Accept incoming call
+  // Accept incoming call -> update Firestore & join same Agora channel
   const acceptIncomingCall = useCallback(
     async (overrideSession?: ActiveCallSessionState) => {
       const current = overrideSession || callStateRef.current;
       const me = myIdentityRef.current;
       if (!current || !me.uid || current.status !== 'ringing_incoming') return;
 
+      unlockCallAudio();
       stopRingToneAndVibrate();
       pauseAllAppMedia();
       void closeIncomingCallNotificationInSw(current.callId);
 
-      const stream = await acquireLocalMedia(
+      appendCallLog('accept-call', `Accepting call ${current.callId} (${current.mode})`);
+      const mediaOk = await acquireLocalMedia(
         current.mode,
         current.isGroup ? current.groupName || 'Group Call' : current.callerName
       );
-      if (!stream) return;
+      if (!mediaOk) return;
 
-      await fetchIceServers();
-      localStreamRef.current = stream;
-      setLocalStream(stream);
       setCameraOff(current.mode === 'audio');
       setMuted(false);
-
-      setCallState((prev) =>
-        prev && prev.callId === current.callId
-          ? { ...prev, status: 'connecting', startedAtMs: Date.now() }
-          : { ...current, status: 'connecting', startedAtMs: Date.now() }
-      );
-
-      const callerPc = createPeerConnection(
-        current.callId,
-        current.callerUid,
-        current.callerName,
-        current.callerAvatar
-      );
-
-      let bufferedOffer = pendingOfferSdpRef.current.get(current.callerUid);
-      if (!bufferedOffer) {
-        try {
-          const freshCallSnap = await getDoc(doc(db, 'calls', current.callId));
-          const freshOffer = freshCallSnap.data()?.offer as { type?: unknown; sdp?: unknown } | undefined;
-          if (freshOffer && typeof freshOffer.sdp === 'string' && freshOffer.sdp.trim()) {
-            bufferedOffer = { type: 'offer', sdp: freshOffer.sdp };
-          }
-        } catch {
-          // Ignore doc fallback fetch error
-        }
-      }
-
-      let safeAnswer: { type: RTCSdpType; sdp: string } | undefined;
-      if (bufferedOffer) {
-        pendingOfferSdpRef.current.delete(current.callerUid);
-        try {
-          await callerPc.setRemoteDescription(new RTCSessionDescription(bufferedOffer));
-          await flushBufferedIce(current.callerUid, callerPc);
-          const answer = await callerPc.createAnswer();
-          await callerPc.setLocalDescription(answer);
-          safeAnswer = {
-            type: answer.type,
-            sdp: (answer.sdp || '').slice(0, 65000),
-          };
-          sendSignalToPeer({
-            type: 'call-answer',
-            callId: current.callId,
-            fromUid: me.uid,
-            toUid: current.callerUid,
-            sdp: answer,
-          });
-        } catch (err) {
-          console.error('[WebRTC] acceptIncomingCall SDP answer error:', err);
-          socialRef.current.onNotify('Could not complete audio/video handshake.');
-        }
-      }
-
-      // Group call mesh: initiate offers cleanly to peers with lexicographically larger UID
-      if (current.isGroup) {
-        const otherPeers = current.participantUids.filter(
-          (u) => u !== me.uid && u !== current.callerUid
-        );
-        for (const peerUid of otherPeers) {
-          if (me.uid < peerUid) {
-            const pc = createPeerConnection(
-              current.callId,
-              peerUid,
-              current.participantNames[peerUid] || 'Member',
-              current.participantAvatars[peerUid] || ''
-            );
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-            sendSignalToPeer({
-              type: 'call-offer',
-              callId: current.callId,
-              fromUid: me.uid,
-              fromName: me.displayName,
-              fromAvatar: me.avatarUrl,
-              toUid: peerUid,
-              mode: current.mode,
-              isGroup: true,
-              groupId: current.groupId,
-              groupName: current.groupName,
-              participantUids: current.participantUids,
-              sdp: offer,
-            });
-          }
-        }
-      }
-
       setLastCallId(current.callId);
       setLastCallStatus('accepted');
-      void updateDoc(doc(db, 'calls', current.callId), {
-        status: 'accepted',
-        ...(safeAnswer ? { answer: safeAnswer } : {}),
-        updatedAt: serverTimestamp(),
-      }).catch((err) => {
-        console.warn('[Calls] Accepted call status update failed:', getFirebaseErrorCode(err), err);
-      });
-      void notifyCallPushEndpoint({ callId: current.callId, event: 'call_ended' });
 
-      startConnectWatchdog(current.callId);
+      const nextSession: ActiveCallSessionState = {
+        ...current,
+        channel: current.channel || current.callId,
+        status: 'connecting',
+        startedAtMs: Date.now(),
+      };
+      callStateRef.current = nextSession;
+      setCallState(nextSession);
+
+      try {
+        await updateDoc(doc(db, 'calls', current.callId), {
+          status: 'accepted',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        appendCallLog('accept-doc-err', getFirebaseErrorCode(err), 'warn');
+      }
+
+      void callPushApi({ callId: current.callId, event: 'call_ended' });
+      await joinAgoraChannelForCall(nextSession);
     },
     [
       acquireLocalMedia,
-      createPeerConnection,
-      fetchIceServers,
-      flushBufferedIce,
-      notifyCallPushEndpoint,
+      appendCallLog,
+      callPushApi,
+      joinAgoraChannelForCall,
       pauseAllAppMedia,
-      sendSignalToPeer,
-      startConnectWatchdog,
       stopRingToneAndVibrate,
+      unlockCallAudio,
     ]
   );
 
@@ -2657,6 +2374,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const me = myIdentityRef.current;
       if (!current || !me.uid) return;
 
+      appendCallLog('decline-call', `Declining call ${current.callId} (${reason})`);
       void closeIncomingCallNotificationInSw(current.callId);
       sendSignalToPeer({
         type: 'call-decline',
@@ -2673,13 +2391,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
           status: 'declined',
           updatedAt: serverTimestamp(),
         }).catch((err) => {
-          console.warn('[Calls] Decline call status update failed:', getFirebaseErrorCode(err), err);
+          appendCallLog('decline-doc-err', getFirebaseErrorCode(err), 'warn');
         });
-        void notifyCallPushEndpoint({ callId: current.callId, event: 'call_ended' });
+        void callPushApi({ callId: current.callId, event: 'call_ended' });
       }
       cleanupCallResources();
     },
-    [cleanupCallResources, notifyCallPushEndpoint, sendSignalToPeer]
+    [appendCallLog, callPushApi, cleanupCallResources, sendSignalToPeer]
   );
 
   const blockAndDeclineIncoming = useCallback(async () => {
@@ -2690,11 +2408,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       await blockUser(me.uid, current.callerUid);
       socialRef.current.onNotify(`${current.callerName} blocked.`);
     } catch (err) {
-      console.warn('[Calls] Block caller failed:', getFirebaseErrorCode(err), err);
+      appendCallLog('block-err', getFirebaseErrorCode(err), 'warn');
       socialRef.current.onNotify('Could not block user.');
     }
     await declineIncomingCall('privacy_blocked');
-  }, [declineIncomingCall]);
+  }, [appendCallLog, declineIncomingCall]);
 
   const endCurrentCall = useCallback(
     async (reason = 'hangup') => {
@@ -2705,8 +2423,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      appendCallLog('end-call', `Ending call ${current.callId} (${reason})`);
       void closeIncomingCallNotificationInSw(current.callId);
       const remotes = current.participantUids.filter((u) => u !== me.uid);
+
       if (current.status === 'ringing_outgoing') {
         remotes.forEach((toUid) => {
           sendSignalToPeer({
@@ -2718,14 +2438,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
         });
         setLastCallId(current.callId);
         setLastCallStatus('cancelled');
-        await logFinalCallHistory(current, 'missed');
         void updateDoc(doc(db, 'calls', current.callId), {
           status: 'cancelled',
           updatedAt: serverTimestamp(),
         }).catch((err) => {
-          console.warn('[Calls] Cancel call update failed:', getFirebaseErrorCode(err), err);
+          appendCallLog('cancel-doc-err', getFirebaseErrorCode(err), 'warn');
         });
-        void notifyCallPushEndpoint({ callId: current.callId, event: 'call_cancelled' });
+        const cancelledRes = await callPushApi({ callId: current.callId, event: 'call_cancelled' });
+        if (!cancelledRes.ok || cancelledRes.skipped) {
+          await saveClientFallbackMissedNotification(current);
+        }
+        await logFinalCallHistory(current, 'missed');
       } else {
         remotes.forEach((toUid) => {
           sendSignalToPeer({
@@ -2745,81 +2468,37 @@ export function CallProvider({ children }: { children: ReactNode }) {
             status: 'ended',
             updatedAt: serverTimestamp(),
           }).catch((err) => {
-            console.warn('[Calls] End call update failed:', getFirebaseErrorCode(err), err);
+            appendCallLog('end-doc-err', getFirebaseErrorCode(err), 'warn');
           });
-          void notifyCallPushEndpoint({ callId: current.callId, event: 'call_ended' });
+          void callPushApi({ callId: current.callId, event: 'call_ended' });
         }
       }
 
       cleanupCallResources();
     },
-    [cleanupCallResources, logFinalCallHistory, notifyCallPushEndpoint, sendSignalToPeer]
+    [
+      appendCallLog,
+      callPushApi,
+      cleanupCallResources,
+      logFinalCallHistory,
+      saveClientFallbackMissedNotification,
+      sendSignalToPeer,
+    ]
   );
 
   const retryCurrentCall = useCallback(async () => {
     const current = callStateRef.current;
-    const me = myIdentityRef.current;
-    if (!current || !me.uid) return;
-
-    clearConnectWatchdog();
-    relayRetryUsedRef.current = false;
-    loggedCandidateTypesRef.current.clear();
-
-    peersRef.current.forEach((pc) => {
-      try {
-        pc.onicecandidate = null;
-        pc.ontrack = null;
-        pc.oniceconnectionstatechange = null;
-        pc.close();
-      } catch {
-        // Ignore
-      }
-    });
-    peersRef.current.clear();
-    pendingIceRef.current.clear();
-    iceRestartCountRef.current.clear();
-
-    setCallState((prev) =>
-      prev && prev.callId === current.callId
-        ? { ...prev, status: 'connecting', errorMessage: undefined }
-        : prev
-    );
-
-    await fetchIceServers();
-
-    const remotes = current.participantUids.filter((u) => u !== me.uid);
-    for (const remoteUid of remotes) {
-      const pc = createPeerConnection(
-        current.callId,
-        remoteUid,
-        current.participantNames[remoteUid] || 'Member',
-        current.participantAvatars[remoteUid] || '',
-        'all'
-      );
-      try {
-        const offer = await pc.createOffer({ iceRestart: true });
-        await pc.setLocalDescription(offer);
-        sendSignalToPeer({
-          type: 'call-offer',
-          callId: current.callId,
-          fromUid: me.uid,
-          fromName: me.displayName,
-          fromAvatar: me.avatarUrl,
-          toUid: remoteUid,
-          mode: current.mode,
-          isGroup: current.isGroup,
-          groupId: current.groupId,
-          groupName: current.groupName,
-          participantUids: current.participantUids,
-          sdp: offer,
-        });
-      } catch {
-        // Ignore offer retry error
-      }
-    }
-
-    startConnectWatchdog(current.callId);
-  }, [clearConnectWatchdog, createPeerConnection, fetchIceServers, sendSignalToPeer, startConnectWatchdog]);
+    if (!current) return;
+    appendCallLog('retry-agora', `Retrying Agora join for ${current.callId}`);
+    const nextSession: ActiveCallSessionState = {
+      ...current,
+      status: 'connecting',
+      errorMessage: undefined,
+    };
+    callStateRef.current = nextSession;
+    setCallState(nextSession);
+    await joinAgoraChannelForCall(nextSession);
+  }, [appendCallLog, joinAgoraChannelForCall]);
 
   const broadcastMediaState = useCallback(
     (nextMuted: boolean, nextCameraOff: boolean) => {
@@ -2845,10 +2524,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const toggleMute = useCallback(() => {
     const nextMuted = !muted;
     setMuted(nextMuted);
-    if (localStreamRef.current) {
-      localStreamRef.current.getAudioTracks().forEach((track) => {
-        track.enabled = !nextMuted;
-      });
+    if (localAudioTrackRef.current) {
+      void localAudioTrackRef.current.setMuted(nextMuted).catch(() => {});
     }
     broadcastMediaState(nextMuted, cameraOff);
   }, [muted, cameraOff, broadcastMediaState]);
@@ -2856,6 +2533,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const toggleSpeaker = useCallback(async () => {
     const next = !speakerOn;
     setSpeakerOn(next);
+    remoteAudioTracksRef.current.forEach((track) => {
+      try {
+        track.setVolume(next ? 100 : 45);
+      } catch {
+        // Ignore
+      }
+    });
     const mediaEls = document.querySelectorAll<HTMLMediaElement>('[data-call-remote-media="true"]');
     for (const el of mediaEls) {
       el.volume = next ? 1 : 0.45;
@@ -2872,93 +2556,87 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   const toggleCamera = useCallback(async () => {
     const nextOff = !cameraOff;
-    const stream = localStreamRef.current;
-    if (!stream) return;
-    const videoTracks = stream.getVideoTracks();
-    if (videoTracks.length > 0) {
-      videoTracks.forEach((t) => {
-        t.enabled = !nextOff;
-      });
-      setCameraOff(nextOff);
-      broadcastMediaState(muted, nextOff);
-    } else if (!nextOff && callStateRef.current) {
-      // Upgrade audio call / re-enable camera track
+    const client = agoraClientRef.current;
+
+    if (localVideoTrackRef.current) {
       try {
-        const camStream = await navigator.mediaDevices.getUserMedia({
-          video: isLowDataModeActive()
-            ? { facingMode, width: { ideal: 426 }, height: { ideal: 240 }, frameRate: { ideal: 15 } }
-            : { facingMode, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+        await localVideoTrackRef.current.setEnabled(!nextOff);
+        setCameraOff(nextOff);
+        syncLocalMediaStreamState();
+        broadcastMediaState(muted, nextOff);
+      } catch {
+        socialRef.current.onNotify('Could not toggle camera.');
+      }
+      return;
+    }
+
+    if (!nextOff && callStateRef.current) {
+      try {
+        const lowData = isLowDataModeActive();
+        const camTrack = await AgoraRTC.createCameraVideoTrack({
+          facingMode,
+          encoderConfig: lowData ? '240p_1' : '720p_1',
         });
-        const newTrack = camStream.getVideoTracks()[0];
-        if (!newTrack) return;
-        stream.addTrack(newTrack);
-        for (const pc of peersRef.current.values()) {
-          const sender = pc.getSenders().find((s) => s.track === null && !s.track);
-          if (sender) {
-            await sender.replaceTrack(newTrack);
-          } else {
-            pc.addTrack(newTrack, stream);
-          }
-          void applyVideoBitrateCap(pc, isLowDataModeActive());
+        localVideoTrackRef.current = camTrack;
+        if (client && joinedChannelRef.current) {
+          await client.publish([camTrack]);
         }
         setCameraOff(false);
         setCallState((prev) => (prev ? { ...prev, mode: 'video', audioOnlyFallback: false } : prev));
+        syncLocalMediaStreamState();
         broadcastMediaState(muted, false);
       } catch {
         socialRef.current.onNotify('Could not turn on camera.');
       }
     }
-  }, [applyVideoBitrateCap, broadcastMediaState, cameraOff, facingMode, muted]);
+  }, [broadcastMediaState, cameraOff, facingMode, muted, syncLocalMediaStreamState]);
 
   const flipCamera = useCallback(async () => {
     const nextFacing = facingMode === 'user' ? 'environment' : 'user';
-    const stream = localStreamRef.current;
-    if (!stream) return;
-    try {
-      const lowData = isLowDataModeActive();
-      const newCamStream = await navigator.mediaDevices.getUserMedia({
-        video: lowData
-          ? { facingMode: nextFacing, width: { ideal: 426 }, height: { ideal: 240 }, frameRate: { ideal: 15 } }
-          : { facingMode: nextFacing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
-      });
-      const newTrack = newCamStream.getVideoTracks()[0];
-      if (!newTrack) return;
+    const client = agoraClientRef.current;
+    const oldTrack = localVideoTrackRef.current;
+    if (!oldTrack) return;
 
-      const oldTracks = stream.getVideoTracks();
-      for (const pc of peersRef.current.values()) {
-        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-        if (sender) {
-          await sender.replaceTrack(newTrack);
-        }
+    try {
+      if (client && joinedChannelRef.current) {
+        await client.unpublish([oldTrack]).catch(() => {});
       }
-      oldTracks.forEach((t) => {
-        stream.removeTrack(t);
-        t.stop();
+      oldTrack.stop();
+      oldTrack.close();
+      localVideoTrackRef.current = null;
+
+      const lowData = isLowDataModeActive();
+      const newTrack = await AgoraRTC.createCameraVideoTrack({
+        facingMode: nextFacing,
+        encoderConfig: lowData ? '240p_1' : '720p_1',
       });
-      stream.addTrack(newTrack);
+      localVideoTrackRef.current = newTrack;
+      if (client && joinedChannelRef.current) {
+        await client.publish([newTrack]);
+      }
       setFacingMode(nextFacing);
       setCameraOff(false);
-      // Clone container reference so React video srcObject effects refresh cleanly
-      setLocalStream(new MediaStream(stream.getTracks()));
+      syncLocalMediaStreamState();
     } catch {
       socialRef.current.onNotify('Front/back camera switch unavailable.');
     }
-  }, [facingMode]);
+  }, [facingMode, syncLocalMediaStreamState]);
 
   const switchToAudioOnly = useCallback(() => {
-    const stream = localStreamRef.current;
-    if (stream) {
-      stream.getVideoTracks().forEach((track) => {
-        stream.removeTrack(track);
-        track.stop();
-      });
-      setLocalStream(new MediaStream(stream.getTracks()));
-    }
-    for (const pc of peersRef.current.values()) {
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender) {
-        void sender.replaceTrack(null).catch(() => {});
+    const client = agoraClientRef.current;
+    const oldTrack = localVideoTrackRef.current;
+    if (oldTrack) {
+      if (client && joinedChannelRef.current) {
+        void client.unpublish([oldTrack]).catch(() => {});
       }
+      try {
+        oldTrack.stop();
+        oldTrack.close();
+      } catch {
+        // Ignore
+      }
+      localVideoTrackRef.current = null;
+      syncLocalMediaStreamState();
     }
     setCameraOff(true);
     setWeakNetwork(false);
@@ -2966,7 +2644,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setCallState((prev) => (prev ? { ...prev, mode: 'audio', audioOnlyFallback: true } : prev));
     broadcastMediaState(muted, true);
     socialRef.current.onNotify('Switched to audio-only call.');
-  }, [broadcastMediaState, muted]);
+  }, [broadcastMediaState, muted, syncLocalMediaStreamState]);
 
   const dismissWeakNetwork = useCallback(() => {
     setWeakNetwork(false);
@@ -2974,13 +2652,24 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const openOrAcceptCallFromNotification = useCallback(
-    async (targetCallId: string, action: 'accept' | 'open') => {
+    async (targetCallId: string, action: 'accept' | 'decline' | 'open') => {
       const me = myIdentityRef.current;
       if (!me.uid || !targetCallId) return;
 
       if (targetCallId.startsWith('test_call_')) {
         void closeIncomingCallNotificationInSw(targetCallId);
         socialRef.current.onNotify('Test incoming call alert verified! Push & notification actions work.');
+        appendCallLog('test-notif-action', `Verified test notification action=${action}`);
+        return;
+      }
+
+      if (action === 'decline') {
+        void closeIncomingCallNotificationInSw(targetCallId);
+        await updateDoc(doc(db, 'calls', targetCallId), {
+          status: 'declined',
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        cleanupCallResources();
         return;
       }
 
@@ -3028,50 +2717,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
         const callerUid = String(data.initiatorUid || data.callerUid || '');
         const callerName = String(data.initiatorName || data.callerName || 'Friend');
         const callerAvatar = String(data.initiatorAvatar || data.callerAvatar || '');
-        const mode: CallMode = data.mode === 'video' ? 'video' : 'audio';
+        const mode: CallMode =
+          data.mode === 'video' || data.type === 'video' ? 'video' : 'audio';
         const isGroup = Boolean(data.isGroup);
         const groupId = typeof data.groupId === 'string' ? data.groupId : undefined;
         const groupName = typeof data.groupName === 'string' ? data.groupName : undefined;
-
-        const docOffer = data.offer as { type?: unknown; sdp?: unknown } | undefined;
-        if (callerUid && docOffer && typeof docOffer.sdp === 'string' && docOffer.sdp.trim()) {
-          pendingOfferSdpRef.current.set(callerUid, {
-            type: 'offer',
-            sdp: docOffer.sdp,
-          });
-        }
-
-        const sigSnap = await getDocs(
-          query(collection(db, 'calls', targetCallId, 'signals'), where('toUid', '==', me.uid))
-        );
-        sigSnap.docs.forEach((sigDoc) => {
-          const parsed = parseFirestoreSignalDoc(
-            targetCallId,
-            me.uid,
-            sigDoc.data() as Record<string, unknown>
-          );
-          if (!parsed) return;
-          const fromUid = typeof parsed.fromUid === 'string' ? parsed.fromUid : callerUid;
-          if (parsed.type === 'call-offer' && parsed.sdp && fromUid) {
-            pendingOfferSdpRef.current.set(fromUid, parsed.sdp as RTCSessionDescriptionInit);
-          } else if (parsed.type === 'ice-candidate' && parsed.candidate && fromUid) {
-            const list = pendingIceRef.current.get(fromUid) || [];
-            list.push(parsed.candidate as RTCIceCandidateInit);
-            pendingIceRef.current.set(fromUid, list);
-          }
-        });
-
-        const participantNames: Record<string, string> = {
-          [callerUid]: callerName,
-          [me.uid]: me.displayName,
-        };
-        const participantAvatars: Record<string, string> = {
-          [callerUid]: callerAvatar,
-          [me.uid]: me.avatarUrl,
-        };
+        const channel = String(data.channel || targetCallId);
 
         const incomingSession: ActiveCallSessionState = {
           callId: targetCallId,
+          channel,
           mode,
           status: 'ringing_incoming',
           isGroup,
@@ -3081,8 +2736,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
           callerName,
           callerAvatar,
           participantUids,
-          participantNames,
-          participantAvatars,
+          participantNames: {
+            [callerUid]: callerName,
+            [me.uid]: me.displayName,
+          },
+          participantAvatars: {
+            [callerUid]: callerAvatar,
+            [me.uid]: me.avatarUrl,
+          },
           ringingRemote: true,
         };
 
@@ -3092,6 +2753,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         setLastCallStatus(status);
         callStateRef.current = incomingSession;
         setCallState(incomingSession);
+        appendCallLog('notif-open', `Opened call ${targetCallId} from notification (${action})`);
 
         if (action === 'accept') {
           await acceptIncomingCall(incomingSession);
@@ -3107,14 +2769,21 @@ export function CallProvider({ children }: { children: ReactNode }) {
           startRingTone('incoming');
         }
       } catch (err) {
-        console.error('[Calls] Auto-accept call lookup failed:', getFirebaseErrorCode(err), err);
+        appendCallLog('notif-open-err', getFirebaseErrorCode(err), 'error');
         socialRef.current.onNotify('This call has ended');
       }
     },
-    [acceptIncomingCall, pauseAllAppMedia, sendSignalToPeer, startRingTone]
+    [
+      acceptIncomingCall,
+      appendCallLog,
+      cleanupCallResources,
+      pauseAllAppMedia,
+      sendSignalToPeer,
+      startRingTone,
+    ]
   );
 
-  // Auto-accept or open incoming call when launched via ?call={callId}&action=accept or ?call={callId}
+  // Auto-open or accept incoming call when launched via ?call={callId}&action=accept|open|decline
   useEffect(() => {
     if (!authReady || !user || !pendingUrlCallRef.current) return;
     const pending = pendingUrlCallRef.current;
@@ -3129,7 +2798,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
       const d = ev.data as { type?: string; action?: string; callId?: string } | undefined;
       if (d?.type !== 'TEMPLE_CALL_ACTION') return;
       const callId = typeof d.callId === 'string' ? d.callId : '';
-      if (d.action === 'accept' || d.action === 'answer' || d.action === 'answer-call') {
+      if (
+        d.action === 'accept' ||
+        d.action === 'accept_call' ||
+        d.action === 'answer' ||
+        d.action === 'answer-call'
+      ) {
         if (callId) {
           void openOrAcceptCallFromNotification(callId, 'accept');
         } else {
@@ -3137,7 +2811,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         }
       } else if (d.action === 'open' && callId) {
         void openOrAcceptCallFromNotification(callId, 'open');
-      } else if (d.action === 'decline' || d.action === 'decline-call') {
+      } else if (d.action === 'decline' || d.action === 'decline_call' || d.action === 'decline-call') {
         if (callId) {
           void closeIncomingCallNotificationInSw(callId);
         }
@@ -3179,11 +2853,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
       fcmTokenSaved,
       listenerActive,
       lastCallStatus,
-      iceConnectionState,
+      iceConnectionState: agoraConnectionState,
       lastListenerError,
       lastCallId,
+      agoraChannel,
+      agoraConnectionState,
+      tokenExpiresAt,
+      lastError,
+      callLogs,
     }),
-    [user?.uid, fcmTokenSaved, listenerActive, lastCallStatus, iceConnectionState, lastListenerError, lastCallId]
+    [
+      user?.uid,
+      fcmTokenSaved,
+      listenerActive,
+      lastCallStatus,
+      agoraConnectionState,
+      lastListenerError,
+      lastCallId,
+      agoraChannel,
+      tokenExpiresAt,
+      lastError,
+      callLogs,
+    ]
   );
 
   const value = useMemo<CallContextValue>(
@@ -3221,6 +2912,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
       syncSocialSnapshot,
       handleRootRingingSnapshot,
       setRootCallListenerStatus,
+      clearCallLogs,
+      unlockCallAudio,
+      sendTestCallPush,
     }),
     [
       callState,
@@ -3254,6 +2948,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
       syncSocialSnapshot,
       handleRootRingingSnapshot,
       setRootCallListenerStatus,
+      clearCallLogs,
+      unlockCallAudio,
+      sendTestCallPush,
     ]
   );
 

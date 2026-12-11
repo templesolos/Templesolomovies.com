@@ -257,9 +257,9 @@ export const ComingSoon = memo(function ComingSoon({
     <section
       id="coming-soon"
       aria-labelledby="coming-soon-heading"
-      className="perf-section w-full max-w-full overflow-x-clip border-b border-[#27272A] bg-[#09090B]"
+      className="perf-section w-full max-w-full overflow-x-clip border-b border-white/[0.06] bg-[#050507]"
     >
-      <div className="mx-auto max-w-[1440px] px-4 py-9 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-[1440px] px-4 py-10 sm:px-6 lg:px-8">
         {/* Section Header + Global Release Alert Signup */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 mb-7 min-w-0">
           <div className="max-w-2xl min-w-0">
@@ -316,13 +316,13 @@ export const ComingSoon = memo(function ComingSoon({
                     }}
                     placeholder={t('alertEmailPlaceholder')}
                     aria-label={t('alertEmailPlaceholder')}
-                    className="w-full sm:w-64 rounded-lg border border-[#27272A] bg-[#111114] py-2 pl-9 pr-3 text-xs sm:text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
+                    className="w-full sm:w-64 min-h-[44px] rounded-xl border border-white/[0.1] bg-[#0B0B10]/90 py-2 pl-9 pr-3 text-xs sm:text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={submittingAll || upcomingMovies.length === 0}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#E5A93B] px-4 py-2 text-xs font-semibold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  className="studio-btn-gold min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                 >
                   {globalSuccess ? (
                     <>
@@ -396,13 +396,13 @@ export const ComingSoon = memo(function ComingSoon({
               return (
                 <article
                   key={release.id}
-                  className="group flex flex-col sm:flex-row overflow-hidden rounded-xl border border-[#27272A] bg-[#111114] transition-colors hover:border-[#3F3F46]"
+                  className="studio-card group flex flex-col sm:flex-row overflow-hidden rounded-2xl"
                 >
                   {/* Poster Column */}
-                  <div className="relative sm:w-40 md:w-44 shrink-0 aspect-[3/4] bg-[#18181B] overflow-hidden">
+                  <div className="relative sm:w-40 md:w-44 shrink-0 aspect-[3/4] bg-[#121218] overflow-hidden">
                     <UpcomingPoster posterUrl={release.posterUrl} title={release.title} />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#09090B]/90 via-transparent to-transparent" />
-                    <span className="absolute bottom-2.5 left-3 right-3 font-mono text-[11px] font-semibold tabular-nums text-[#E5A93B]">
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#050507]/95 via-transparent to-transparent" />
+                    <span className="absolute bottom-2.5 left-3 right-3 font-mono text-[11px] font-semibold tabular-nums text-[#F5C563]">
                       {countdownText}
                     </span>
                   </div>
@@ -428,9 +428,9 @@ export const ComingSoon = memo(function ComingSoon({
                             type="button"
                             onClick={() => void onDeleteUpcoming(release.id)}
                             aria-label={`Remove ${release.title} from Coming Soon`}
-                            className="rounded p-1 text-[#71717A] hover:text-red-400 hover:bg-[#18181B] transition-colors shrink-0 cursor-pointer"
+                            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#71717A] hover:text-red-400 hover:bg-white/[0.06] transition-colors shrink-0 cursor-pointer"
                           >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
                           </button>
                         )}
                       </div>
@@ -507,10 +507,10 @@ export const ComingSoon = memo(function ComingSoon({
                             disabled={isBusy}
                             onClick={() => void handleCardNotifyClick(release)}
                             aria-pressed={isSubscribed}
-                            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                            className={`min-h-[44px] inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                               isSubscribed
-                                ? 'border border-[#E5A93B]/60 bg-[#18181B] text-[#E5A93B] hover:bg-[#27272A]'
-                                : 'bg-[#E5A93B] text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98]'
+                                ? 'border border-[#E6A93C]/60 bg-[#14141B] text-[#F5C563] hover:bg-[#1C1C26]'
+                                : 'studio-btn-gold active:scale-[0.98]'
                             }`}
                           >
                             {isSubscribed ? (

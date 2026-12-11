@@ -46,6 +46,9 @@ import {
 import ludoKeyArt from '../../assets/images/arcade_ludo_royal_1796255470447.jpg';
 import { ludoAudio } from './audio';
 import { LudoSettingsModal } from './LudoSettingsModal';
+import { VoiceChatBar } from '../../components/voice/VoiceChatBar';
+import { SpeakingAvatarRing } from '../../components/voice/SpeakingAvatarRing';
+import { useGameVoiceChat } from '../../hooks/useGameVoiceChat';
 import {
   COLOR_ORDER,
   COLOR_THEME,
@@ -321,6 +324,30 @@ export function LudoArena({
   const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
   const [rtcConnected, setRtcConnected] = useState(false);
   const [challengedPlayer, setChallengedPlayer] = useState<SearchableProfile | null>(null);
+
+  const voiceRemoteUids = useMemo(
+    () =>
+      (activeRoom?.participants || [])
+        .map((p) => p.userId)
+        .filter((uid) => Boolean(uid) && uid !== myUid),
+    [activeRoom?.participants, myUid]
+  );
+
+  // Real-time room voice chat: automatically joins on room entry and leaves when match/room exits
+  const voice = useGameVoiceChat({
+    enabled: Boolean(activeRoom?.roomCode),
+    gameType: 'ludo',
+    roomCode: activeRoom?.roomCode,
+    playerId: myUid,
+    displayName: cleanUserName,
+    mode: (activeRoom?.participants.length ?? 2) > 2 ? 'group' : '1on1',
+    remoteParticipantUids: voiceRemoteUids,
+    participantDirectory: (activeRoom?.participants || []).map((p) => ({
+      uid: p.userId,
+      displayName: p.username,
+    })),
+    matchActive: phase !== 'GAME_OVER' || Boolean(activeRoom?.roomCode),
+  });
 
   // Player Search State (real Firestore profiles)
   const [searchQuery, setSearchQuery] = useState('');
@@ -1711,6 +1738,16 @@ export function LudoArena({
         </div>
       </div>
 
+      {/* Real-Time Multiplayer Voice Controls Bar */}
+      {activeRoom?.roomCode && (
+        <div className="mb-4">
+          <VoiceChatBar
+            voice={voice}
+            roomLabel={`Ludo Room ${activeRoom.roomCode}`}
+          />
+        </div>
+      )}
+
       {/* Main Responsive Split Grid: Board Left / Controls & Lobby Right */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT: 15x15 Luxury Interactive Ludo Board */}
@@ -2031,6 +2068,9 @@ export function LudoArena({
                   const finished = tokens[col].filter((t) => t.steps === 56).length;
                   const out = tokens[col].filter((t) => t.steps >= 0 && t.steps < 56).length;
                   const isTurn = col === activeColor;
+                  const seatUid = seatUids[col];
+                  const voicePeer = voice.getParticipantByUid(seatUid);
+                  const isSpeaking = Boolean(seatUid && voice.speakingMap[seatUid]);
                   return (
                     <div
                       key={col}
@@ -2041,11 +2081,19 @@ export function LudoArena({
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1.5">
-                        <span className="flex items-center gap-1.5 text-xs font-bold text-[#FAFAFA] truncate">
-                          <span
-                            className="h-2.5 w-2.5 rounded-full shrink-0"
-                            style={{ backgroundColor: COLOR_THEME[col].primary }}
-                          />
+                        <span className="flex items-center gap-2 text-xs font-bold text-[#FAFAFA] truncate">
+                          <SpeakingAvatarRing
+                            speaking={isSpeaking}
+                            muted={Boolean(voicePeer?.muted)}
+                            locallyMuted={Boolean(voicePeer?.locallyMuted)}
+                            accentColor={COLOR_THEME[col].primary}
+                            size="xs"
+                          >
+                            <span
+                              className="h-3.5 w-3.5 rounded-full shrink-0 border border-white/30"
+                              style={{ backgroundColor: COLOR_THEME[col].primary }}
+                            />
+                          </SpeakingAvatarRing>
                           <span className="truncate">{p?.name}</span>
                         </span>
                         <span className="font-mono text-[10px] text-[#F5C563] shrink-0">
@@ -2372,26 +2420,38 @@ export function LudoArena({
                         <p className="text-[11px] font-semibold text-[#A1A1AA]">
                           Connected Players ({activeRoom.participants.length}/4)
                         </p>
-                        {activeRoom.participants.map((p, idx) => (
-                          <div
-                            key={p.userId}
-                            className="flex items-center justify-between rounded-xl bg-[#13131D] px-3 py-2 text-xs"
-                          >
-                            <span className="flex items-center gap-2 font-semibold text-[#FAFAFA]">
-                              <span
-                                className="h-2.5 w-2.5 rounded-full"
-                                style={{
-                                  backgroundColor:
-                                    COLOR_THEME[COLOR_ORDER[idx % 4]].primary,
-                                }}
-                              />
-                              <span>{p.username}</span>
-                            </span>
-                            <span className="font-mono text-[10px] text-[#E6A93C]">
-                              {p.userId === activeRoom.hostUserId ? 'HOST' : 'READY'}
-                            </span>
-                          </div>
-                        ))}
+                        {activeRoom.participants.map((p, idx) => {
+                          const seatCol = COLOR_ORDER[idx % 4];
+                          const voicePeer = voice.getParticipantByUid(p.userId);
+                          const isSpeaking = Boolean(voice.speakingMap[p.userId]);
+                          return (
+                            <div
+                              key={p.userId}
+                              className="flex items-center justify-between rounded-xl bg-[#13131D] px-3 py-2 text-xs"
+                            >
+                              <span className="flex items-center gap-2 font-semibold text-[#FAFAFA]">
+                                <SpeakingAvatarRing
+                                  speaking={isSpeaking}
+                                  muted={Boolean(voicePeer?.muted)}
+                                  locallyMuted={Boolean(voicePeer?.locallyMuted)}
+                                  accentColor={COLOR_THEME[seatCol].primary}
+                                  size="xs"
+                                >
+                                  <span
+                                    className="h-3.5 w-3.5 rounded-full border border-white/30"
+                                    style={{
+                                      backgroundColor: COLOR_THEME[seatCol].primary,
+                                    }}
+                                  />
+                                </SpeakingAvatarRing>
+                                <span>{p.username}</span>
+                              </span>
+                              <span className="font-mono text-[10px] text-[#E6A93C]">
+                                {p.userId === activeRoom.hostUserId ? 'HOST' : 'READY'}
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
 
                       <div className="flex flex-wrap gap-2 pt-1">

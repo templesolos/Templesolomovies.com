@@ -1,10 +1,12 @@
+import { verifyFirebaseBearerUser } from './callNotifications.ts';
+
 export interface IceServerConfig {
   urls: string | string[];
   username?: string;
   credential?: string;
 }
 
-const STANDARD_STUN_SERVERS: IceServerConfig[] = [
+export const STANDARD_STUN_SERVERS: IceServerConfig[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun2.l.google.com:19302' },
@@ -12,9 +14,12 @@ const STANDARD_STUN_SERVERS: IceServerConfig[] = [
   { urls: 'stun:stun4.l.google.com:19302' },
 ];
 
-const ICE_CACHE_TTL_MS = 4 * 60 * 1000;
+export const ICE_CACHE_TTL_MS = 4 * 60 * 1000; // Cache Metered credentials for 4 minutes to protect quota
+
 let cachedDynamicTurnServers: IceServerConfig[] = [];
 let cachedDynamicTurnAt = 0;
+let cachedEnvFingerprint = '';
+let inFlightTurnFetch: Promise<IceServerConfig[]> | null = null;
 
 function isValidIceUri(uri: string): boolean {
   const lower = uri.trim().toLowerCase();
@@ -55,7 +60,13 @@ export function normalizeIceServerPayload(raw: unknown): IceServerConfig[] {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     const rawUrls = rec.urls ?? rec.url;
-    const urls = (Array.isArray(rawUrls) ? rawUrls : typeof rawUrls === 'string' ? rawUrls.split(',') : [])
+    const urls = (
+      Array.isArray(rawUrls)
+        ? rawUrls
+        : typeof rawUrls === 'string'
+          ? rawUrls.split(',')
+          : []
+    )
       .map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
       .filter((entry) => entry && isValidIceUri(entry));
     if (urls.length === 0) continue;
@@ -94,59 +105,69 @@ function mergeServerLists(...lists: IceServerConfig[][]): IceServerConfig[] {
   return merged.length > 0 ? merged : STANDARD_STUN_SERVERS.map((entry) => ({ ...entry }));
 }
 
-function resolveTurnApiEndpointFromEnv(): string | null {
-  const rawTurnApi = String(
-    process.env.TURN_API ||
-      process.env.TURN_API_URL ||
-      process.env.VITE_TURN_API ||
-      process.env.VITE_TURN_API_URL ||
-      ''
+function buildMeteredTurnCredentialsEndpoint(
+  rawAppNameOrDomain: string,
+  apiKey: string
+): string | null {
+  if (!rawAppNameOrDomain || !apiKey) return null;
+  const cleaned = rawAppNameOrDomain
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .replace(/\.metered\.live$/i, '')
+    .trim();
+  // Restrict strictly to safe Metered app slug characters (blocks SSRF/host spoofing)
+  if (!/^[a-zA-Z0-9-]{1,63}$/.test(cleaned)) {
+    return null;
+  }
+  return `https://${cleaned}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(apiKey)}`;
+}
+
+function resolveTurnApiEndpointFromEnv(): { url: string; fingerprint: string } | null {
+  const meteredAppName = String(
+    process.env.METERED_APP_NAME || process.env.METERED_DOMAIN || ''
   ).trim();
-  const rawTurnUrl = String(process.env.TURN_URL || process.env.VITE_TURN_URL || '').trim();
-  const apiKey = String(
-    process.env.TURN_API_KEY ||
-      process.env.VITE_TURN_API_KEY ||
-      process.env.METERED_API_KEY ||
-      process.env.VITE_METERED_API_KEY ||
-      ''
-  ).trim();
-  const meteredDomain = String(
-    process.env.METERED_DOMAIN || process.env.VITE_METERED_DOMAIN || ''
+  const meteredApiKey = String(
+    process.env.METERED_API_KEY || process.env.TURN_API_KEY || ''
   ).trim();
 
-  if (rawTurnApi && isHttpEndpoint(rawTurnApi)) {
-    if (apiKey && !rawTurnApi.includes('apiKey=')) {
-      const sep = rawTurnApi.includes('?') ? '&' : '?';
-      return `${rawTurnApi}${sep}apiKey=${encodeURIComponent(apiKey)}`;
+  if (meteredAppName && meteredApiKey) {
+    const meteredUrl = buildMeteredTurnCredentialsEndpoint(meteredAppName, meteredApiKey);
+    if (meteredUrl) {
+      return {
+        url: meteredUrl,
+        fingerprint: `metered:${meteredAppName}`,
+      };
     }
-    return rawTurnApi;
+  }
+
+  const rawTurnApi = String(process.env.TURN_API || process.env.TURN_API_URL || '').trim();
+  const rawTurnUrl = String(process.env.TURN_URL || '').trim();
+
+  if (rawTurnApi && isHttpEndpoint(rawTurnApi)) {
+    const url =
+      meteredApiKey && !rawTurnApi.includes('apiKey=')
+        ? `${rawTurnApi}${rawTurnApi.includes('?') ? '&' : '?'}apiKey=${encodeURIComponent(meteredApiKey)}`
+        : rawTurnApi;
+    return { url, fingerprint: `custom:${rawTurnApi.split('?')[0]}` };
   }
 
   if (rawTurnUrl && isHttpEndpoint(rawTurnUrl)) {
-    if (apiKey && !rawTurnUrl.includes('apiKey=')) {
-      const sep = rawTurnUrl.includes('?') ? '&' : '?';
-      return `${rawTurnUrl}${sep}apiKey=${encodeURIComponent(apiKey)}`;
-    }
-    return rawTurnUrl;
-  }
-
-  if (meteredDomain && apiKey) {
-    const cleanDomain = meteredDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
-    return `https://${cleanDomain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(apiKey)}`;
+    const url =
+      meteredApiKey && !rawTurnUrl.includes('apiKey=')
+        ? `${rawTurnUrl}${rawTurnUrl.includes('?') ? '&' : '?'}apiKey=${encodeURIComponent(meteredApiKey)}`
+        : rawTurnUrl;
+    return { url, fingerprint: `custom:${rawTurnUrl.split('?')[0]}` };
   }
 
   return null;
 }
 
 export function getIceServersFromEnv(): IceServerConfig[] {
-  const turnUrl = String(process.env.TURN_URL || process.env.VITE_TURN_URL || '').trim();
-  const turnApiRaw = String(process.env.TURN_API || process.env.VITE_TURN_API || '').trim();
-  const turnUsername = String(
-    process.env.TURN_USERNAME || process.env.VITE_TURN_USERNAME || ''
-  ).trim();
-  const turnCredential = String(
-    process.env.TURN_CREDENTIAL || process.env.VITE_TURN_CREDENTIAL || ''
-  ).trim();
+  const turnUrl = String(process.env.TURN_URL || '').trim();
+  const turnApiRaw = String(process.env.TURN_API || '').trim();
+  const turnUsername = String(process.env.TURN_USERNAME || '').trim();
+  const turnCredential = String(process.env.TURN_CREDENTIAL || '').trim();
 
   const staticTurn: IceServerConfig[] = [];
   const rawSources = [turnUrl, !isHttpEndpoint(turnApiRaw) ? turnApiRaw : ''].filter(Boolean);
@@ -164,52 +185,104 @@ export function getIceServersFromEnv(): IceServerConfig[] {
     }
   }
 
-  const cached =
-    cachedDynamicTurnServers.length > 0 && Date.now() - cachedDynamicTurnAt < ICE_CACHE_TTL_MS
-      ? cachedDynamicTurnServers
-      : [];
+  const endpoint = resolveTurnApiEndpointFromEnv();
+  const envFingerprint = endpoint?.fingerprint || '';
+  const cacheValid =
+    cachedDynamicTurnServers.length > 0 &&
+    cachedEnvFingerprint === envFingerprint &&
+    Date.now() - cachedDynamicTurnAt < ICE_CACHE_TTL_MS;
 
+  const cached = cacheValid ? cachedDynamicTurnServers : [];
   return mergeServerLists(STANDARD_STUN_SERVERS, staticTurn, cached);
+}
+
+export function resetIceServerCacheForTests(): void {
+  cachedDynamicTurnServers = [];
+  cachedDynamicTurnAt = 0;
+  cachedEnvFingerprint = '';
+  inFlightTurnFetch = null;
 }
 
 export async function resolveIceServersFromEnv(): Promise<IceServerConfig[]> {
   const base = getIceServersFromEnv();
-  if (cachedDynamicTurnServers.length > 0 && Date.now() - cachedDynamicTurnAt < ICE_CACHE_TTL_MS) {
-    return mergeServerLists(base, cachedDynamicTurnServers);
-  }
-
   const endpoint = resolveTurnApiEndpointFromEnv();
   if (!endpoint) {
     return base;
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
-  try {
-    const response = await fetch(endpoint, {
-      method: 'GET',
-      cache: 'no-store',
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      console.warn('[IceServers] TURN API endpoint returned HTTP', response.status);
-      return base;
-    }
-    const payload = (await response.json()) as unknown;
-    const dynamic = normalizeIceServerPayload(payload);
-    if (dynamic.length > 0) {
-      cachedDynamicTurnServers = dynamic;
-      cachedDynamicTurnAt = Date.now();
-      return mergeServerLists(base, dynamic);
-    }
-  } catch (err) {
-    console.warn(
-      '[IceServers] Failed resolving TURN_API / VITE_TURN_API:',
-      err instanceof Error ? err.message : 'unknown'
-    );
-  } finally {
-    clearTimeout(timer);
+  const cacheValid =
+    cachedDynamicTurnServers.length > 0 &&
+    cachedEnvFingerprint === endpoint.fingerprint &&
+    Date.now() - cachedDynamicTurnAt < ICE_CACHE_TTL_MS;
+
+  if (cacheValid) {
+    return mergeServerLists(base, cachedDynamicTurnServers);
   }
 
-  return base;
+  if (!inFlightTurnFetch) {
+    inFlightTurnFetch = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const response = await fetch(endpoint.url, {
+          method: 'GET',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!response.ok) {
+          console.warn('[IceServers] Metered TURN endpoint returned HTTP', response.status);
+          return base;
+        }
+        const payload = (await response.json()) as unknown;
+        const dynamic = normalizeIceServerPayload(payload);
+        if (dynamic.length > 0) {
+          cachedDynamicTurnServers = dynamic;
+          cachedDynamicTurnAt = Date.now();
+          cachedEnvFingerprint = endpoint.fingerprint;
+          return mergeServerLists(base, dynamic);
+        }
+      } catch (err) {
+        // Log only sanitized error message (never log endpoint URL containing apiKey)
+        console.warn(
+          '[IceServers] Failed resolving Metered TURN credentials:',
+          err instanceof Error ? err.message : 'unknown'
+        );
+      } finally {
+        clearTimeout(timer);
+        inFlightTurnFetch = null;
+      }
+      return base;
+    })();
+  }
+
+  return inFlightTurnFetch;
+}
+
+export interface TurnCredentialsHandlerResult {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+export async function handleTurnCredentialsRequest(params: {
+  authHeader: string | undefined;
+}): Promise<TurnCredentialsHandlerResult> {
+  const verified = await verifyFirebaseBearerUser(params.authHeader);
+  if (!verified?.uid) {
+    return {
+      status: 401,
+      body: {
+        error: 'Authentication required to fetch TURN credentials.',
+        code: 'auth/unauthorized',
+      },
+    };
+  }
+
+  const iceServers = await resolveIceServersFromEnv();
+  // Return strictly the sanitized iceServers array (never include API keys or secrets)
+  return {
+    status: 200,
+    body: {
+      iceServers,
+    },
+  };
 }

@@ -13,12 +13,77 @@ import { app, db, getFreshIdToken, handleFirestoreError, OperationType } from '.
 import { resolveApiUrl } from './cloudinary';
 import type { NotificationType, SubmissionRecord } from '../types/cinema';
 
+export interface PushDiagnosticsSnapshot {
+  permission: NotificationPermission | 'unsupported';
+  fcmToken: string | null;
+  fcmTokenSaved: boolean;
+  webPushSubscribed: boolean;
+  swRegistered: boolean;
+  swScope: string | null;
+  vapidConfigured: boolean;
+  lastPushError: string | null;
+  updatedAt: number;
+}
+
 const PUSH_TOKENS_COLLECTION = 'pushTokens';
 let cachedVapidPublicKey: string | null = null;
 let fcmTokenSavedFlag = false;
 const fcmStatusListeners = new Set<(saved: boolean) => void>();
+const pushDiagnosticsListeners = new Set<(diag: PushDiagnosticsSnapshot) => void>();
+
+function readCurrentPermission(): NotificationPermission | 'unsupported' {
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  return window.Notification.permission;
+}
+
+let pushDiagnosticsState: PushDiagnosticsSnapshot = {
+  permission: readCurrentPermission(),
+  fcmToken: null,
+  fcmTokenSaved: false,
+  webPushSubscribed: false,
+  swRegistered: false,
+  swScope: null,
+  vapidConfigured: Boolean((import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim()),
+  lastPushError: null,
+  updatedAt: Date.now(),
+};
+
+function updatePushDiagnostics(patch: Partial<PushDiagnosticsSnapshot>): void {
+  pushDiagnosticsState = {
+    ...pushDiagnosticsState,
+    ...patch,
+    permission: patch.permission ?? readCurrentPermission(),
+    vapidConfigured: Boolean((import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim()),
+    updatedAt: Date.now(),
+  };
+  pushDiagnosticsListeners.forEach((cb) => {
+    try {
+      cb(pushDiagnosticsState);
+    } catch {
+      // Ignore listener error
+    }
+  });
+}
+
+export function getPushDiagnosticsSnapshot(): PushDiagnosticsSnapshot {
+  return {
+    ...pushDiagnosticsState,
+    permission: readCurrentPermission(),
+  };
+}
+
+export function subscribePushDiagnostics(
+  listener: (diag: PushDiagnosticsSnapshot) => void
+): () => void {
+  pushDiagnosticsListeners.add(listener);
+  listener(getPushDiagnosticsSnapshot());
+  return () => {
+    pushDiagnosticsListeners.delete(listener);
+  };
+}
 
 function notifyFcmTokenSaved(saved: boolean): void {
+  updatePushDiagnostics({ fcmTokenSaved: saved });
   if (fcmTokenSavedFlag === saved) return;
   fcmTokenSavedFlag = saved;
   fcmStatusListeners.forEach((cb) => {
@@ -44,6 +109,7 @@ export function subscribeFcmTokenStatus(listener: (saved: boolean) => void): () 
 
 export async function refreshFcmTokenSavedStatus(uid: string | null): Promise<boolean> {
   if (!uid) {
+    updatePushDiagnostics({ fcmToken: null });
     notifyFcmTokenSaved(false);
     return false;
   }
@@ -51,14 +117,24 @@ export async function refreshFcmTokenSavedStatus(uid: string | null): Promise<bo
     const snap = await getDocsFromServer(collection(db, 'users', uid, 'fcmTokens')).catch(() =>
       getDocs(collection(db, 'users', uid, 'fcmTokens'))
     );
-    const hasToken = snap.docs.some((d) => {
+    const validDoc = snap.docs.find((d) => {
       const tokenVal = (d.data() as { token?: unknown })?.token;
       return typeof tokenVal === 'string' && tokenVal.trim().length > 0;
     });
+    const hasToken = Boolean(validDoc);
+    const existingToken =
+      validDoc && typeof (validDoc.data() as { token?: unknown })?.token === 'string'
+        ? String((validDoc.data() as { token: string }).token)
+        : null;
+    if (existingToken && !pushDiagnosticsState.fcmToken) {
+      updatePushDiagnostics({ fcmToken: existingToken });
+    }
     notifyFcmTokenSaved(hasToken);
     return hasToken;
   } catch (err) {
-    console.warn('[Push] refreshFcmTokenSavedStatus failed:', getFirebaseErrorCode(err));
+    const code = getFirebaseErrorCode(err);
+    console.warn('[Push] refreshFcmTokenSavedStatus failed:', code);
+    updatePushDiagnostics({ lastPushError: `Token status check failed (${code})` });
     return fcmTokenSavedFlag;
   }
 }
@@ -100,6 +176,9 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
 }
 
 function resolveApiBaseOrigin(): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
+  }
   const resolved = resolveApiUrl('/api/decline-call');
   return resolved.replace(/\/api\/decline-call$/, '');
 }
@@ -156,7 +235,7 @@ export async function closeIncomingCallNotificationInSw(callId: string): Promise
 export async function fetchVapidPublicKey(): Promise<string | null> {
   if (cachedVapidPublicKey) return cachedVapidPublicKey;
   try {
-    const res = await fetch(resolveApiUrl('/api/push/vapid-public-key'));
+    const res = await fetch('/api/push/vapid-public-key');
     if (!res.ok) return null;
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
     if (!contentType.includes('application/json')) return null;
@@ -201,11 +280,22 @@ async function getFcmServiceWorkerRegistration(): Promise<ServiceWorkerRegistrat
   }
   try {
     // Dedicated scope /firebase-cloud-messaging-push-scope prevents any scope collision with VitePWA /sw.js at /
-    return await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
+    const reg = await navigator.serviceWorker.register('/firebase-messaging-sw.js', {
       scope: '/firebase-cloud-messaging-push-scope',
     });
+    updatePushDiagnostics({
+      swRegistered: true,
+      swScope: reg.scope || '/firebase-cloud-messaging-push-scope',
+    });
+    return reg;
   } catch (err) {
-    console.warn('[Push] Failed registering firebase-messaging-sw.js:', getFirebaseErrorCode(err), err);
+    const code = getFirebaseErrorCode(err);
+    const msg = err instanceof Error ? err.message : code;
+    console.warn('[Push] Failed registering firebase-messaging-sw.js:', code, err);
+    updatePushDiagnostics({
+      swRegistered: false,
+      lastPushError: `SW registration failed (${code}): ${msg}`,
+    });
     return null;
   }
 }
@@ -265,6 +355,10 @@ export async function registerPushSubscriptionForUser(params: {
 }): Promise<boolean> {
   const { uid, role, getIdToken, requestPermissionIfDefault = false } = params;
   if (!uid || typeof window === 'undefined' || !('Notification' in window)) {
+    updatePushDiagnostics({
+      permission: 'unsupported',
+      lastPushError: 'Browser Notifications API is not supported in this context.',
+    });
     return false;
   }
 
@@ -278,11 +372,19 @@ export async function registerPushSubscriptionForUser(params: {
     try {
       permission = await Notification.requestPermission();
     } catch (err) {
-      console.warn('[Push] Notification.requestPermission failed:', getFirebaseErrorCode(err));
+      const code = getFirebaseErrorCode(err);
+      console.warn('[Push] Notification.requestPermission failed:', code);
+      updatePushDiagnostics({ lastPushError: `Permission request failed (${code})` });
       permission = Notification.permission;
     }
   }
+  updatePushDiagnostics({ permission });
   if (permission !== 'granted') {
+    if (permission === 'denied') {
+      updatePushDiagnostics({
+        lastPushError: 'Notifications are blocked in browser settings.',
+      });
+    }
     return false;
   }
 
@@ -293,7 +395,12 @@ export async function registerPushSubscriptionForUser(params: {
   try {
     const messagingSupported = await isSupported().catch(() => false);
     const fcmSwReg = await getFcmServiceWorkerRegistration();
-    if (messagingSupported && fcmSwReg) {
+    if (!messagingSupported) {
+      updatePushDiagnostics({
+        lastPushError:
+          'Firebase Cloud Messaging is not supported on this browser (on iPhone, install to Home Screen first).',
+      });
+    } else if (fcmSwReg) {
       const messaging = getMessaging(app);
       const envVapidKey = (import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim();
       const fcmToken = await getToken(messaging, {
@@ -301,6 +408,7 @@ export async function registerPushSubscriptionForUser(params: {
         ...(envVapidKey ? { vapidKey: envVapidKey } : {}),
       });
       if (fcmToken) {
+        updatePushDiagnostics({ fcmToken, lastPushError: null });
         const fcmTokenId = `fcm_${uid.slice(0, 20)}_${stableTokenHash(fcmToken)}`.replace(
           /[^a-zA-Z0-9_-]/g,
           '_'
@@ -335,17 +443,26 @@ export async function registerPushSubscriptionForUser(params: {
           );
           notifyFcmTokenSaved(true);
         } catch (userTokenErr) {
-          console.error(
-            '[Push] users/{uid}/fcmTokens write failed:',
-            getFirebaseErrorCode(userTokenErr),
-            userTokenErr
-          );
+          const code = getFirebaseErrorCode(userTokenErr);
+          console.error('[Push] users/{uid}/fcmTokens write failed:', code, userTokenErr);
+          updatePushDiagnostics({ lastPushError: `Could not save FCM token (${code})` });
         }
         fcmRegistered = true;
+      } else {
+        updatePushDiagnostics({
+          lastPushError: envVapidKey
+            ? 'FCM getToken() returned an empty token.'
+            : 'Missing VITE_FIREBASE_VAPID_KEY (Firebase Web Push certificate key).',
+        });
       }
     }
   } catch (err) {
-    console.warn('[Push] FCM registration failed:', getFirebaseErrorCode(err), err);
+    const code = getFirebaseErrorCode(err);
+    const msg = err instanceof Error ? err.message : code;
+    console.warn('[Push] FCM registration failed:', code, err);
+    updatePushDiagnostics({
+      lastPushError: `FCM registration error (${code}): ${msg}`,
+    });
   }
 
   // 2) Register VAPID Web Push subscription alongside FCM
@@ -383,7 +500,7 @@ export async function registerPushSubscriptionForUser(params: {
 
         const idToken = await getIdToken();
         if (idToken) {
-          void fetch(resolveApiUrl('/api/push/register'), {
+          void fetch('/api/push/register', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -399,6 +516,7 @@ export async function registerPushSubscriptionForUser(params: {
           });
         }
         webPushRegistered = true;
+        updatePushDiagnostics({ webPushSubscribed: true });
       }
     } catch (err) {
       console.warn('[Push] Web Push subscription failed:', getFirebaseErrorCode(err), err);
@@ -406,6 +524,36 @@ export async function registerPushSubscriptionForUser(params: {
   }
 
   return fcmRegistered || webPushRegistered;
+}
+
+export async function enableCallNotifications(params: {
+  uid: string;
+  role: 'user' | 'admin';
+  getIdToken: () => Promise<string | null>;
+}): Promise<{
+  ok: boolean;
+  permission: NotificationPermission | 'unsupported';
+  fcmToken: string | null;
+  error: string | null;
+}> {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('temple:unlock-call-audio'));
+  }
+
+  const ok = await registerPushSubscriptionForUser({
+    uid: params.uid,
+    role: params.role,
+    getIdToken: params.getIdToken,
+    requestPermissionIfDefault: true,
+  });
+
+  const diag = getPushDiagnosticsSnapshot();
+  return {
+    ok,
+    permission: diag.permission,
+    fcmToken: diag.fcmToken,
+    error: ok ? null : diag.lastPushError,
+  };
 }
 
 export function subscribeForegroundFcmCallMessages(
@@ -762,13 +910,15 @@ export async function showBrowserIncomingCallNotification(params: {
             type: 'incoming_call',
             kind: 'incoming_call',
             callId: params.callId,
+            channel: params.callId,
             mode: params.mode,
+            callType: params.mode === 'video' ? 'video' : 'voice',
             isGroup: Boolean(params.isGroup),
             url: targetUrl,
           },
           actions: [
-            { action: 'accept_call', title: 'Accept' },
-            { action: 'decline_call', title: 'Decline' },
+            { action: 'accept', title: 'Accept' },
+            { action: 'decline', title: 'Decline' },
           ],
         };
         await reg.showNotification(title, swOptions);

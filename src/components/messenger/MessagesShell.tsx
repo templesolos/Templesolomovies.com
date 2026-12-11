@@ -25,6 +25,12 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useCall } from '../../contexts/CallContext';
 import {
+  enableCallNotifications,
+  getPushDiagnosticsSnapshot,
+  subscribePushDiagnostics,
+  type PushDiagnosticsSnapshot,
+} from '../../services/pushNotificationsService';
+import {
   buildPairId,
   CHAT_REACTION_EMOJIS,
   createGroupConversation,
@@ -147,6 +153,11 @@ export function MessagesShell({
     setTab(initialTab);
   }, [initialTab]);
   const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [enablingCallPush, setEnablingCallPush] = useState(false);
+  const [pushDiag, setPushDiag] = useState<PushDiagnosticsSnapshot>(() =>
+    getPushDiagnosticsSnapshot()
+  );
+  useEffect(() => subscribePushDiagnostics(setPushDiag), []);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -2099,35 +2110,60 @@ export function MessagesShell({
             />
           ) : (
             <div className="flex-1 overflow-y-auto flex flex-col">
-              {/* Dismissible Chat Notifications Banner */}
-              {!notificationsEnabled && !bannerDismissed && (
-                <div className="mx-3 mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#27272A] bg-[#141418] px-3 py-2.5 text-xs">
-                  <p className="text-[#D4D4D8]">
-                    Chat notifications are off.{' '}
+              {/* Dismissible Call & Chat Notifications Opt-In Banner */}
+              {(!notificationsEnabled ||
+                pushDiag.permission !== 'granted' ||
+                !pushDiag.fcmTokenSaved) &&
+                !bannerDismissed && (
+                  <div className="mx-3 mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#E5A93B]/35 bg-[#141418] px-3 py-2.5 text-xs">
+                    <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="text-[#D4D4D8]">
+                        {pushDiag.permission === 'denied'
+                          ? 'Call notifications are blocked in browser settings.'
+                          : 'Enable call notifications to hear incoming rings and receive missed-call alerts.'}
+                      </span>
+                      {pushDiag.permission !== 'denied' && (
+                        <button
+                          type="button"
+                          disabled={enablingCallPush}
+                          onClick={async () => {
+                            onToggleNotifications(true);
+                            if (!user) {
+                              onRequireAuth();
+                              return;
+                            }
+                            setEnablingCallPush(true);
+                            try {
+                              const res = await enableCallNotifications({
+                                uid: user.uid,
+                                role: isAdmin ? 'admin' : 'user',
+                                getIdToken,
+                              });
+                              onNotify(
+                                res.ok
+                                  ? 'Call notifications and ringtones enabled!'
+                                  : res.error || 'Allow notifications in browser settings.'
+                              );
+                            } finally {
+                              setEnablingCallPush(false);
+                            }
+                          }}
+                          className="font-bold text-[#E5A93B] hover:underline cursor-pointer disabled:opacity-60"
+                        >
+                          {enablingCallPush ? 'Enabling...' : 'Enable call notifications'}
+                        </button>
+                      )}
+                    </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        onToggleNotifications(true);
-                        if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'default') {
-                          void window.Notification.requestPermission().catch(() => {});
-                        }
-                        onNotify('Chat notifications turned on!');
-                      }}
-                      className="font-bold text-[#0084FF] hover:underline cursor-pointer"
+                      onClick={() => setBannerDismissed(true)}
+                      aria-label="Dismiss banner"
+                      className="h-7 w-7 inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:bg-[#27272A] hover:text-white cursor-pointer shrink-0"
                     >
-                      Turn on
+                      <X className="h-3.5 w-3.5" />
                     </button>
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setBannerDismissed(true)}
-                    aria-label="Dismiss banner"
-                    className="h-7 w-7 inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:bg-[#27272A] hover:text-white cursor-pointer shrink-0"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
+                  </div>
+                )}
 
               {/* Search Input (when opened) */}
               {searchOpen && (

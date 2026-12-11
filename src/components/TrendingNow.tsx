@@ -113,9 +113,15 @@ export const TrendingNow = memo(function TrendingNow({ movies, onDownload, onSel
                   <TrendingPoster posterUrl={movie.posterUrl} title={movie.title} />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/28 to-black/15" />
 
-                  <span className="absolute top-2.5 left-3.5 font-display text-2xl font-extrabold tabular-nums tracking-tight text-[#F5C563] drop-shadow-[0_2px_12px_rgba(0,0,0,0.9)]">
+                  <span className="studio-rank-numeral absolute top-2 left-3 font-display text-3xl sm:text-4xl font-extrabold tabular-nums tracking-tight leading-none">
                     {rank}
                   </span>
+
+                  <div className="pointer-events-none hidden sm:flex absolute inset-0 items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                    <span className="flex h-11 w-11 items-center justify-center rounded-full border border-[#F5C563]/65 bg-[#050507]/88 text-[#F5C563] shadow-[0_8px_24px_rgba(0,0,0,0.75)]">
+                      <Play className="h-4.5 w-4.5 fill-current ml-0.5" aria-hidden="true" />
+                    </span>
+                  </div>
 
                   <span className="absolute bottom-2.5 right-3 inline-flex items-center gap-1 text-[11px] font-semibold text-[#FAFAFA] opacity-0 group-hover:opacity-100 transition-opacity">
                     <Play className="h-3 w-3 text-[#F5C563] fill-current" aria-hidden="true" />
@@ -152,9 +158,9 @@ export const TrendingNow = memo(function TrendingNow({ movies, onDownload, onSel
                       onClick={() => onDownload(movie)}
                       aria-label={`Download ${movie.title}`}
                       title={`Download ${movie.title}`}
-                      className="studio-btn-gold inline-flex items-center justify-center rounded-lg p-2 active:scale-[0.96] cursor-pointer"
+                      className="studio-btn-gold min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl p-2 active:scale-[0.96] cursor-pointer"
                     >
-                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      <Download className="h-4 w-4" aria-hidden="true" />
                     </button>
                   </div>
                 </div>

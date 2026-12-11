@@ -149,9 +149,11 @@ import {
   subscribeMySubmissions,
 } from './services/submissionsService';
 import {
+  enableCallNotifications,
   getFirebaseErrorCode,
   registerPushSubscriptionForUser,
   showBrowserMessageNotification,
+  syncAuthTokenToServiceWorkers,
 } from './services/pushNotificationsService';
 import { ProfileViewModal } from './components/ProfileViewModal';
 import type { AdminMovieUpdatePayload } from './components/AdminUploadModal';
@@ -1184,6 +1186,13 @@ export default function App() {
 
   useEffect(() => {
     if (!authReady || !user) return;
+    void getIdToken()
+      .then((token) => {
+        if (token) {
+          return syncAuthTokenToServiceWorkers({ uid: user.uid, idToken: token });
+        }
+      })
+      .catch(() => {});
     if (typeof window === 'undefined' || !('Notification' in window)) {
       setPushPermission('unsupported');
       return;
@@ -1346,21 +1355,20 @@ export default function App() {
       handleRequireSocialAuth();
       return false;
     }
-    const ok = await registerPushSubscriptionForUser({
+    const result = await enableCallNotifications({
       uid: user.uid,
       role: isAdmin ? 'admin' : 'user',
       getIdToken,
-      requestPermissionIfDefault: true,
     });
     if (typeof window !== 'undefined' && 'Notification' in window) {
       setPushPermission(Notification.permission);
     }
     showNotice(
-      ok
-        ? 'Push notifications enabled for submissions and approvals.'
-        : 'Could not enable browser push alerts — check notification permissions.'
+      result.ok
+        ? 'Push and call notifications enabled on this device.'
+        : result.error || 'Could not enable browser push alerts — check notification permissions.'
     );
-    return ok;
+    return result.ok;
   }, [user, isAdmin, getIdToken, handleRequireSocialAuth, showNotice]);
 
   const clearOpenSubmissionParam = useCallback(() => {
@@ -5432,7 +5440,7 @@ export default function App() {
 
       <IncomingCallAlertBar />
       <CallOverlay />
-      {isAdmin && <CallDebugPanel />}
+      <CallDebugPanel />
     </div>
   );
 }

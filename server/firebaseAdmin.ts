@@ -102,8 +102,16 @@ export function getAdminDb(): Firestore {
   return getFirestore(app);
 }
 
+export function hasServiceAccountCredentials(): boolean {
+  return Boolean(
+    parseServiceAccountFromEnv() ||
+      process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()
+  );
+}
+
 export function getAdminMessaging(): Messaging {
   return getMessaging(getAdminApp());
 }
 
 export { FieldValue };
+

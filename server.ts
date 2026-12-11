@@ -11,12 +11,21 @@ import multer from 'multer';
 import { WebSocketServer, WebSocket } from 'ws';
 import * as webPush from 'web-push';
 import { attachFootballServer } from './server/footballSocket.ts';
+import { attachVoiceServer } from './server/voiceSocket.ts';
+import { attachTempleTurnGamesServer } from './server/templeTurnGamesSocket.ts';
+import { attachTemplePartyGamesServer } from './server/templePartyGamesSocket.ts';
+import { handleAgoraTokenRequest } from './server/agoraToken.ts';
+import { registerGameRoomMembers, unregisterGameRoom } from './server/gameRoomRegistry.ts';
 import { attachMusicRoutes } from './server/musicRoutes.ts';
-import { resolveIceServersFromEnv } from './server/iceServers.ts';
+import {
+  handleTurnCredentialsRequest,
+  resolveIceServersFromEnv,
+} from './server/iceServers.ts';
 import {
   handleDeclineCallRequest,
   handleNotifyCallRequest,
   handleNotifyMessageRequest,
+  handleSendCallPushRequest,
 } from './server/callNotifications.ts';
 import { getErrorCode } from './server/firebaseAdmin.ts';
 import { attachPublicMetaRoutes } from './server/publicMeta.ts';
@@ -1802,7 +1811,10 @@ async function startServer() {
     }
   });
 
-  attachFootballServer(app, server, STORAGE_DIR);
+  const footballIo = attachFootballServer(app, server, STORAGE_DIR);
+  attachVoiceServer(app, footballIo, verifyFirebaseIdToken);
+  attachTempleTurnGamesServer(footballIo);
+  attachTemplePartyGamesServer(footballIo);
   attachMusicRoutes(app);
 
   interface ConnectedClient {
@@ -1901,6 +1913,7 @@ async function startServer() {
     room.participants = room.participants.filter((p) => p.userId !== client.userId);
     if (room.participants.length === 0) {
       arcadeRooms.delete(code);
+      unregisterGameRoom(room.gameId, code);
       return;
     }
     if (room.hostUserId === client.userId) {
@@ -1908,6 +1921,11 @@ async function startServer() {
     }
     room.participants = room.participants.map((p, idx) => ({ ...p, seatIndex: idx }));
     room.updatedAt = Date.now();
+    registerGameRoomMembers(
+      room.gameId,
+      code,
+      room.participants.map((p) => p.userId)
+    );
     sendToArcadeRoom(code, { type: 'arcade:state', room });
   }
 
@@ -2555,6 +2573,11 @@ async function startServer() {
             room.updatedAt = Date.now();
           }
 
+          registerGameRoomMembers(
+            room.gameId,
+            roomCode,
+            room.participants.map((p) => p.userId)
+          );
           sendToArcadeRoom(roomCode, { type: 'arcade:state', room });
         } else if (data.type === 'arcade:event') {
           const roomCode = String(data.roomCode || client.arcadeRoomCode || '')
@@ -4790,8 +4813,51 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     res.json({ iceServers });
   };
+  app.get('/api/turn-credentials', async (req, res) => {
+    try {
+      const result = await handleTurnCredentialsRequest({
+        authHeader: req.headers.authorization,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      const code = getErrorCode(err);
+      console.error('[Express turn-credentials] Unexpected error:', code);
+      res.status(500).json({ error: 'Internal server error', code });
+    }
+  });
+  app.get('/api/turn-credentials', async (req, res) => {
+    try {
+      const result = await handleTurnCredentialsRequest({
+        authHeader: req.headers.authorization,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      const code = getErrorCode(err);
+      console.error('[Express turn-credentials] Unexpected error:', code);
+      res.status(500).json({ error: 'Internal server error', code });
+    }
+  });
   app.get('/api/ice-servers', handleGetIceServers);
   app.get('/api/calls/ice-servers', handleGetIceServers);
+
+  app.post('/api/agora-token', async (req, res) => {
+    try {
+      const result = await handleAgoraTokenRequest({
+        authHeader: req.headers.authorization,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      console.error('[Express agora-token] Unexpected error:', getErrorCode(err));
+      res.status(500).json({
+        error: 'Internal server error while creating voice token.',
+        code: getErrorCode(err),
+      });
+    }
+  });
 
   // Incoming Call FCM + Web Push Wake-Up Loop & Server-Side Decline Endpoints
   app.post('/api/decline-call', async (req, res) => {
@@ -4843,6 +4909,24 @@ async function startServer() {
       const code = getErrorCode(err);
       console.error('[Express /api/notify-call] Error:', code, err);
       res.status(500).json({ error: 'Failed to notify call recipients.', code });
+    }
+  });
+
+  app.post('/api/send-call-push', async (req, res) => {
+    try {
+      const result = await handleSendCallPushRequest({
+        authHeader: req.headers.authorization,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+        fallbackSubs: pushSubscriptionsCache.map((rec) => ({
+          uid: rec.uid,
+          subscription: rec.subscription,
+        })),
+      });
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      const code = getErrorCode(err);
+      console.error('[Express /api/send-call-push] Error:', code, err);
+      res.status(500).json({ error: 'Failed to send call push notification.', code });
     }
   });
 

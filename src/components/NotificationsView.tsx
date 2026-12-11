@@ -7,6 +7,7 @@ import {
   Heart,
   MessageCircle,
   MessageSquare,
+  PhoneMissed,
   ShieldCheck,
   UserPlus,
   X,
@@ -78,7 +79,7 @@ export function NotificationsView({
       } else {
         onOpenProfile(item.actorUid);
       }
-    } else if (item.type === 'message') {
+    } else if (item.type === 'message' || item.type === 'missed_call') {
       onOpenChatFromNotification(item);
     } else if (item.type === 'mention') {
       if (item.targetId && item.previewText.toLowerCase().includes('reel')) {
@@ -119,6 +120,9 @@ export function NotificationsView({
     }
     if (type === 'submission_rejected') {
       return <XCircle className="h-3.5 w-3.5 text-red-400" />;
+    }
+    if (type === 'missed_call') {
+      return <PhoneMissed className="h-3.5 w-3.5 text-red-400" />;
     }
     if (type === 'mention') {
       return <AtSign className="h-3.5 w-3.5 text-[#E5A93B]" />;

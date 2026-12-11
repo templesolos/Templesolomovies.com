@@ -413,7 +413,7 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                 <div className="rounded-xl border border-[#E5A93B]/35 bg-[#111114] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[#E5A93B]">
-                      Install App on iPhone &amp; iPad
+                      Install on iPhone &amp; iPad (Required for Call Alerts)
                     </span>
                     <span
                       aria-hidden="true"
@@ -424,21 +424,32 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                       <ArrowUpRight className="hidden md:inline h-3.5 w-3.5 animate-bounce" />
                     </span>
                   </div>
-                  <p className="text-sm leading-relaxed text-[#FAFAFA]">
-                    In {isIOSSafari ? 'Safari' : 'Safari (or your iOS browser Share menu)'}, tap{' '}
-                    <span className="inline-flex items-center gap-1 rounded border border-[#E5A93B]/40 bg-black px-1.5 py-0.5 text-xs font-semibold text-[#E5A93B]">
-                      <Share className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Share</span>
-                    </span>{' '}
-                    then <span className="font-semibold text-[#E5A93B]">&apos;Add to Home Screen&apos;</span>{' '}
-                    to install Temple Cinema directly as a standalone app.
+                  <ol className="space-y-1.5 text-xs leading-relaxed text-[#FAFAFA] list-decimal list-inside">
+                    <li>
+                      Open this page in{' '}
+                      <span className="font-semibold text-[#E5A93B]">
+                        {isIOSSafari ? 'Safari' : 'Safari (required by Apple)'}
+                      </span>{' '}
+                      and tap{' '}
+                      <span className="inline-flex items-center gap-1 rounded border border-[#E5A93B]/40 bg-black px-1.5 py-0.5 text-[11px] font-semibold text-[#E5A93B]">
+                        <Share className="h-3 w-3" aria-hidden="true" />
+                        <span>Share</span>
+                      </span>
+                      .
+                    </li>
+                    <li>
+                      Scroll down and tap{' '}
+                      <span className="font-semibold text-[#E5A93B]">&apos;Add to Home Screen&apos;</span>
+                      , then tap <span className="font-semibold text-[#FAFAFA]">Add</span>.
+                    </li>
+                    <li>
+                      Open <span className="font-semibold text-[#FAFAFA]">Temple Cinema</span> from your Home Screen icon, then tap{' '}
+                      <span className="font-semibold text-[#E5A93B]">Enable call notifications</span> in Settings or Chat.
+                    </li>
+                  </ol>
+                  <p className="text-[11px] leading-relaxed text-[#A1A1AA]">
+                    iOS only delivers Web Push notifications (iOS 16.4+) to apps installed on your Home Screen. Normal Safari tabs cannot receive background push alerts.
                   </p>
-                  {!isIOSSafari && (
-                    <p className="text-xs leading-relaxed text-[#A1A1AA]">
-                      Tip: Apple gives the cleanest fullscreen Home Screen app experience when opened in{' '}
-                      <span className="font-semibold text-[#FAFAFA]">Safari</span>.
-                    </p>
-                  )}
                 </div>
               ) : (
                 !hasNativePrompt && (

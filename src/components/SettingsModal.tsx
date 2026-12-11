@@ -27,9 +27,13 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { resolveApiUrl } from '../services/cloudinary';
 import {
+  enableCallNotifications,
   getFirebaseErrorCode,
+  getPushDiagnosticsSnapshot,
   refreshFcmTokenSavedStatus,
   registerPushSubscriptionForUser,
+  subscribePushDiagnostics,
+  type PushDiagnosticsSnapshot,
 } from '../services/pushNotificationsService';
 import { SystemReadinessModal, type ReadinessTab } from './SystemReadinessModal';
 import {
@@ -108,6 +112,10 @@ export function SettingsModal({
   const [justClearedCache, setJustClearedCache] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [isTestingCallPush, setIsTestingCallPush] = useState(false);
+  const [enablingCallNotifs, setEnablingCallNotifs] = useState(false);
+  const [pushDiag, setPushDiag] = useState<PushDiagnosticsSnapshot>(() =>
+    getPushDiagnosticsSnapshot()
+  );
   const [readinessOpen, setReadinessOpen] = useState(false);
   const [readinessTab, setReadinessTab] = useState<ReadinessTab>('firebase');
   const [boostSettings, setBoostSettings] = useState<AudioBoostSettings>(() =>
@@ -120,6 +128,8 @@ export function SettingsModal({
   const onRefreshCacheSummaryRef = useRef(onRefreshCacheSummary);
   onCloseRef.current = onClose;
   onRefreshCacheSummaryRef.current = onRefreshCacheSummary;
+
+  useEffect(() => subscribePushDiagnostics(setPushDiag), []);
 
   useEffect(() => {
     return subscribeAudioBoostSettings((next) => {
@@ -204,6 +214,43 @@ export function SettingsModal({
     }
   };
 
+  const handleEnableCallNotificationsClick = async () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('temple:unlock-call-audio'));
+    }
+    if (isIOS && !isInstalled) {
+      onNotify(
+        'On iPhone, tap Share -> Add to Home Screen first, then open the installed app to enable call notifications.'
+      );
+      void install();
+      return;
+    }
+    if (!user) {
+      onNotify('Please sign in first to enable call notifications on this device.');
+      return;
+    }
+    if (enablingCallNotifs) return;
+    setEnablingCallNotifs(true);
+    try {
+      const result = await enableCallNotifications({
+        uid: user.uid,
+        role: isAdmin ? 'admin' : 'user',
+        getIdToken,
+      });
+      await refreshFcmTokenSavedStatus(user.uid);
+      if (result.ok) {
+        onUpdateSettings({ notificationsEnabled: true, callAlertsEnabled: true });
+        onNotify('Call notifications and ringtone alerts are active on this device.');
+      } else if (result.permission === 'denied') {
+        onNotify('Notifications are blocked in browser settings. Enable them to hear calls.');
+      } else {
+        onNotify(result.error || 'Could not enable call notifications.');
+      }
+    } finally {
+      setEnablingCallNotifs(false);
+    }
+  };
+
   const handleTestIncomingCallPush = async () => {
     if (!user) {
       onNotify('Please sign in first to test incoming call push notifications.');
@@ -212,11 +259,10 @@ export function SettingsModal({
     if (isTestingCallPush) return;
     setIsTestingCallPush(true);
     try {
-      await registerPushSubscriptionForUser({
+      await enableCallNotifications({
         uid: user.uid,
         role: isAdmin ? 'admin' : 'user',
         getIdToken,
-        requestPermissionIfDefault: true,
       });
       await refreshFcmTokenSavedStatus(user.uid);
       const token = await getIdToken();
@@ -224,23 +270,35 @@ export function SettingsModal({
         onNotify('Could not verify your login session. Please sign in again.');
         return;
       }
-      const res = await fetch(resolveApiUrl('/api/notify-call'), {
+      const payload = JSON.stringify({
+        event: 'test_call',
+        callerName: profile?.displayName || user.displayName || 'Temple Cinema Test',
+        callerAvatar: profile?.avatarUrl || user.photoURL || '',
+      });
+      let res = await fetch(resolveApiUrl('/api/send-call-push'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({
-          event: 'test_call',
-          callerName: profile?.displayName || user.displayName || 'Temple Cinema Test',
-          callerAvatar: profile?.avatarUrl || user.photoURL || '',
-        }),
+        body: payload,
       });
+      if (res.status === 404) {
+        res = await fetch(resolveApiUrl('/api/notify-call'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: payload,
+        });
+      }
       const data = (await res.json().catch(() => ({}))) as {
         fcmSent?: number;
         webPushSent?: number;
         tokenCount?: number;
         error?: string;
+        errors?: string[];
         code?: string;
       };
       if (!res.ok) {
@@ -252,9 +310,11 @@ export function SettingsModal({
         onNotify(
           `Test incoming call push sent (${data.fcmSent || 0} FCM, ${data.webPushSent || 0} Web Push).`
         );
+      } else if (data.errors && data.errors.length > 0) {
+        onNotify(`Push issue: ${data.errors[0]}`);
       } else if ((data.tokenCount || 0) === 0) {
         onNotify(
-          'No registered push token yet — allow Notifications in your browser settings and try again.'
+          'No registered push token yet — tap Enable Call Notifications above and try again.'
         );
       } else {
         onNotify('Push endpoint reached, but no active notification delivery succeeded.');
@@ -628,6 +688,52 @@ export function SettingsModal({
             </div>
 
             <div className="rounded-xl border border-[#27272A] bg-[#09090B] divide-y divide-[#27272A]">
+              {/* Explicit User-Tap Enable Call Notifications Button */}
+              <div className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs font-semibold text-[#FAFAFA]">Enable call notifications</p>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        pushDiag.permission === 'granted' && pushDiag.fcmTokenSaved
+                          ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40'
+                          : pushDiag.permission === 'denied'
+                            ? 'bg-red-500/15 text-red-300 border border-red-500/40'
+                            : 'bg-amber-500/15 text-amber-300 border border-amber-500/40'
+                      }`}
+                    >
+                      {pushDiag.permission === 'granted' && pushDiag.fcmTokenSaved
+                        ? 'Ready'
+                        : pushDiag.permission === 'denied'
+                          ? 'Blocked'
+                          : 'Tap to enable'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#71717A] mt-0.5">
+                    {isIOS && !isInstalled
+                      ? 'iPhone requires Add to Home Screen before call push alerts work.'
+                      : 'Unlocks ringtone audio, requests permission, and saves your device push token.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={enablingCallNotifs}
+                  onClick={() => void handleEnableCallNotificationsClick()}
+                  className="min-h-[38px] inline-flex items-center justify-center gap-2 rounded-lg bg-[#E5A93B] px-3.5 py-2 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  <Bell className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {enablingCallNotifs
+                      ? 'Enabling...'
+                      : isIOS && !isInstalled
+                        ? 'iPhone Install Guide'
+                        : pushDiag.permission === 'granted' && pushDiag.fcmTokenSaved
+                          ? 'Refresh Call Push'
+                          : 'Enable call notifications'}
+                  </span>
+                </button>
+              </div>
+
               {/* Per-user Call Alerts toggle */}
               <div className="p-3.5 flex items-center justify-between gap-4">
                 <div className="min-w-0">
@@ -1355,6 +1461,18 @@ export function SettingsModal({
                           className="min-h-[36px] rounded-lg border border-white/[0.1] bg-[#14141A] px-3 py-1.5 text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] hover:text-[#F5C563] transition-colors whitespace-nowrap cursor-pointer"
                         >
                           Physical Device Check
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (typeof window !== 'undefined') {
+                              window.dispatchEvent(new CustomEvent('temple:open-call-debug'));
+                            }
+                            onClose();
+                          }}
+                          className="min-h-[36px] rounded-lg border border-[#E5A93B]/35 bg-[#14141A] px-3 py-1.5 text-xs font-semibold text-[#E5A93B] hover:border-[#E5A93B] hover:bg-[#E5A93B]/10 transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          Call &amp; Push Debug Logs
                         </button>
                       </div>
                     </div>

@@ -53,7 +53,7 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           importScripts: ['/sw-music-notifications.js'],
-          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: [
             'assets/**/*.{js,css,woff,woff2}',
             'offline.html',
@@ -209,7 +209,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: process.env.DISABLE_HMR !== 'true',
           type: 'classic',
           suppressWarnings: true,
         },
@@ -220,6 +220,7 @@ export default defineConfig(() => {
         output: {
           manualChunks(id: string) {
             if (id.includes('node_modules/three')) return 'vendor-three';
+            if (id.includes('node_modules/agora-rtc-sdk-ng')) return 'vendor-agora';
             if (id.includes('node_modules/firebase') || id.includes('node_modules/@firebase')) {
               return 'vendor-firebase';
             }

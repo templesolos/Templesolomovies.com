@@ -2,21 +2,40 @@ import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
+  CircleDot,
+  Coins,
   Crown,
   Dices,
   Flame,
   Gamepad2,
+  Grid3x3,
+  Layers,
+  Moon,
+  Paintbrush,
+  Sparkles,
   Target,
   Trophy,
 } from 'lucide-react';
 import { loadLocalGameSettings } from '../services/gameSettingsService';
+import {
+  loadTempleWallet,
+  subscribeTempleWallet,
+  type TempleCoinsWallet,
+} from '../services/templeCoinsService';
 import { loadLudoStats } from '../games/ludo/types';
+import { TempleWalletBadge } from '../games/shared/TempleMatchOverlays';
 import { GameCreatorIntroGate } from './GameCreatorIntroGate';
 import ludoKeyArt from '../assets/images/arcade_ludo_royal_1796255470447.jpg';
 import footballKeyArt from '../assets/images/arcade_football_stadium_1796251492731.jpg';
 import blocksKeyArt from '../assets/images/arcade_blocks_monolith_1796251494213.jpg';
 import whotKeyArt from '../assets/images/arcade_whot_table_1796251493877.jpg';
 import chessKeyArt from '../assets/images/arcade_chess_master_1796251493939.jpg';
+import ayoKeyArt from '../assets/images/arcade_ayo_temple_1796941945349.jpg';
+import draughtsKeyArt from '../assets/images/arcade_draughts_temple_1796941945926.jpg';
+import dominoesKeyArt from '../assets/images/arcade_dominoes_temple_1796941946057.jpg';
+import poolKeyArt from '../assets/images/arcade_pool_temple_1796941947489.jpg';
+import mafiaKeyArt from '../assets/images/arcade_mafia_temple_1796941946907.jpg';
+import drawGuessKeyArt from '../assets/images/arcade_draw_guess_temple_1796941946765.jpg';
 
 const LudoArena = lazy(() =>
   import('../games/ludo/LudoArena').then((m) => ({ default: m.LudoArena }))
@@ -30,6 +49,24 @@ const TempleBlockDrop = lazy(() =>
 const WhotArena = lazy(() =>
   import('../games/whot/WhotArena').then((m) => ({ default: m.WhotArena }))
 );
+const AyoArena = lazy(() =>
+  import('../games/ayo/AyoArena').then((m) => ({ default: m.AyoArena }))
+);
+const DraughtsArena = lazy(() =>
+  import('../games/draughts/DraughtsArena').then((m) => ({ default: m.DraughtsArena }))
+);
+const DominoesArena = lazy(() =>
+  import('../games/dominoes/DominoesArena').then((m) => ({ default: m.DominoesArena }))
+);
+const PoolArena = lazy(() =>
+  import('../games/pool/PoolArena').then((m) => ({ default: m.PoolArena }))
+);
+const MafiaArena = lazy(() =>
+  import('../games/mafia/MafiaArena').then((m) => ({ default: m.MafiaArena }))
+);
+const DrawGuessArena = lazy(() =>
+  import('../games/drawguess/DrawGuessArena').then((m) => ({ default: m.DrawGuessArena }))
+);
 
 interface GamesHubProps {
   defaultPlayerId: string;
@@ -38,14 +75,35 @@ interface GamesHubProps {
   onOpenChessLounge: () => void;
 }
 
-type ActiveGameTab = 'ludo' | 'football' | 'blocks' | 'whot';
+type ActiveGameTab =
+  | 'ludo'
+  | 'football'
+  | 'blocks'
+  | 'whot'
+  | 'ayo'
+  | 'draughts'
+  | 'dominoes'
+  | 'pool'
+  | 'mafia'
+  | 'drawguess';
 
 function readInitialArcadeRoute(): { game: ActiveGameTab; roomCode?: string } {
   if (typeof window === 'undefined') return { game: 'ludo' };
   const params = new URLSearchParams(window.location.search);
   const g = params.get('game');
   const room = params.get('room') || undefined;
-  if (g === 'football' || g === 'blocks' || g === 'whot' || g === 'ludo') {
+  if (
+    g === 'football' ||
+    g === 'blocks' ||
+    g === 'whot' ||
+    g === 'ludo' ||
+    g === 'ayo' ||
+    g === 'draughts' ||
+    g === 'dominoes' ||
+    g === 'pool' ||
+    g === 'mafia' ||
+    g === 'drawguess'
+  ) {
     return { game: g, roomCode: room };
   }
   return { game: 'ludo', roomCode: room };
@@ -103,7 +161,68 @@ const ARCADE_SHOWCASE = [
     fallbackGradient: 'from-[#0E291C] via-[#18120B] to-[#050507]',
     icon: WhotCardTabIcon,
   },
+  {
+    id: 'ayo' as const,
+    title: 'Temple Ayo',
+    eyebrow: 'OWARE ABAPA · 48 SEEDS · 1V1',
+    image: ayoKeyArt,
+    fallbackGradient: 'from-[#2A1B0E] via-[#140E09] to-[#050507]',
+    icon: Sparkles,
+  },
+  {
+    id: 'draughts' as const,
+    title: 'Temple Draughts',
+    eyebrow: '10×10 INTL & 8×8 ENGLISH',
+    image: draughtsKeyArt,
+    fallbackGradient: 'from-[#201912] via-[#100E14] to-[#050507]',
+    icon: Grid3x3,
+  },
+  {
+    id: 'dominoes' as const,
+    title: 'Temple Dominoes',
+    eyebrow: '2–4P · BLOCK · DRAW · TEAMS',
+    image: dominoesKeyArt,
+    fallbackGradient: 'from-[#0E2419] via-[#15120C] to-[#050507]',
+    icon: Layers,
+  },
+  {
+    id: 'pool' as const,
+    title: '8-Ball Pool',
+    eyebrow: '1V1 BILLIARDS · SPIN & CALL',
+    image: poolKeyArt,
+    fallbackGradient: 'from-[#0B2E1E] via-[#0F1215] to-[#050507]',
+    icon: CircleDot,
+  },
+  {
+    id: 'mafia' as const,
+    title: 'Temple Mafia',
+    eyebrow: '5–12P VOICE SOCIAL DEDUCTION',
+    image: mafiaKeyArt,
+    fallbackGradient: 'from-[#271014] via-[#120D14] to-[#050507]',
+    icon: Moon,
+  },
+  {
+    id: 'drawguess' as const,
+    title: 'Draw & Guess',
+    eyebrow: '3–10P SKETCH · 80S SPRINT',
+    image: drawGuessKeyArt,
+    fallbackGradient: 'from-[#22170E] via-[#12101A] to-[#050507]',
+    icon: Paintbrush,
+  },
 ];
+
+const GAME_DESCRIPTIONS: Record<ActiveGameTab, string> = {
+  ludo: 'Ludo Royal Championship — play vs AI bots, Pass & Play, Online Room Codes, Player Search, Bluetooth or Offline P2P.',
+  football: '3D Penalty Shootout & Free Kick Challenge — play solo vs AI or online 2P with friends.',
+  blocks: 'Temple Block Drop — fast falling-block puzzle with ghost guide, Hold slot, combos & high scores.',
+  whot: 'Nigerian Whot — classic 54-card deck (2–4 players) vs AI Bots, Online rooms, or Offline Hotspot / QR.',
+  ayo: 'Temple Ayo (Oware Abapa) — sow 48 seeds counter-clockwise, chain-capture 2 or 3, Grand Slam & feeding rules vs AI or Live 1v1.',
+  draughts: 'Temple Draughts — 10×10 International (flying kings, max capture) & 8×8 English with draw offers, AI bots, Pass & Play, and 1v1 Voice.',
+  dominoes: 'Temple Dominoes — Double-Six set for 2–4 players in Block, Draw, or 4P Team mode with snaking boards & secret hands.',
+  pool: 'Temple 8-Ball Pool — 60fps deterministic 2D physics, drag aim line, spin English, ball-in-hand fouls & called 8-ball pockets.',
+  mafia: 'Temple Mafia — 5–12 player social deduction with night auto-muted voice, private role secrecy, Doctor saves, Detective checks & cinema reveal.',
+  drawguess: 'Draw & Guess — 3–10 players sketching & guessing in 80-second rounds with progressive hints, AI doodles & live voice chat.',
+};
 
 function ShowcaseArtwork({
   src,
@@ -230,9 +349,14 @@ export function GamesHub({
 }: GamesHubProps) {
   const [initialRoute] = useState(() => readInitialArcadeRoute());
   const [activeGame, setActiveGame] = useState<ActiveGameTab>(initialRoute.game);
-  const [introGateGame, setIntroGateGame] = useState<ActiveGameTab | null>(initialRoute.game);
+  const [introGateGame, setIntroGateGame] = useState<ActiveGameTab | null>(
+    initialRoute.roomCode ? null : initialRoute.game
+  );
   const [personalBests, setPersonalBests] = useState<ArcadePersonalBests>(() =>
     readArcadePersonalBests(defaultPlayerId)
+  );
+  const [wallet, setWallet] = useState<TempleCoinsWallet>(() =>
+    loadTempleWallet(defaultPlayerId)
   );
 
   const selectGame = useCallback((game: ActiveGameTab) => {
@@ -242,11 +366,13 @@ export function GamesHub({
 
   const refreshBests = useCallback(() => {
     setPersonalBests(readArcadePersonalBests(defaultPlayerId));
+    setWallet(loadTempleWallet(defaultPlayerId));
   }, [defaultPlayerId]);
 
   useEffect(() => {
     refreshBests();
-  }, [activeGame, refreshBests]);
+    return subscribeTempleWallet(defaultPlayerId, setWallet);
+  }, [activeGame, defaultPlayerId, refreshBests]);
 
   useEffect(() => {
     const onFocusOrStorage = () => refreshBests();
@@ -260,6 +386,9 @@ export function GamesHub({
 
   const activeShowcaseMeta =
     ARCADE_SHOWCASE.find((g) => g.id === activeGame) || ARCADE_SHOWCASE[0];
+
+  const roomCodeForActiveGame =
+    initialRoute.game === activeGame ? initialRoute.roomCode : undefined;
 
   return (
     <section
@@ -282,17 +411,13 @@ export function GamesHub({
                 Games
               </h1>
               <p className="text-xs sm:text-sm text-[#A1A1AA] mt-1 max-w-2xl">
-                {activeGame === 'ludo'
-                  ? 'Ludo Royal Championship — play vs AI bots, Pass & Play, Online Room Codes, Player Search, Bluetooth or Offline P2P.'
-                  : activeGame === 'football'
-                    ? '3D Penalty Shootout & Free Kick Challenge — play solo vs AI or online 2P with friends.'
-                    : activeGame === 'blocks'
-                      ? 'Temple Block Drop — fast falling-block puzzle with ghost guide, Hold slot, combos & high scores.'
-                      : 'Nigerian Whot — classic 54-card deck (2–4 players) vs AI Bots, Online rooms, or Offline Hotspot / QR.'}
+                {GAME_DESCRIPTIONS[activeGame]}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <TempleWalletBadge playerId={defaultPlayerId} />
+
               <button
                 type="button"
                 onClick={onOpenChessLounge}
@@ -313,11 +438,11 @@ export function GamesHub({
             </div>
           </div>
 
-          {/* Visual 5-Title Key-Art Showcase Switcher */}
+          {/* Visual 11-Title Key-Art Showcase Switcher */}
           <div
             role="tablist"
             aria-label="Choose arcade game"
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6 gap-3.5"
           >
             {ARCADE_SHOWCASE.map((game) => {
               const Icon = game.icon;
@@ -349,10 +474,10 @@ export function GamesHub({
                   )}
                   <div className="absolute inset-x-3.5 bottom-3 flex items-end justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="font-mono text-[10px] tracking-[0.14em] uppercase text-[#F5C563] truncate">
+                      <p className="font-mono text-[9px] tracking-[0.13em] uppercase text-[#F5C563] truncate">
                         {game.eyebrow}
                       </p>
-                      <p className="font-display text-sm sm:text-base font-bold text-[#FAFAFA] truncate">
+                      <p className="font-display text-sm font-bold text-[#FAFAFA] truncate">
                         {game.title}
                       </p>
                     </div>
@@ -370,7 +495,7 @@ export function GamesHub({
               );
             })}
 
-            {/* 5th Key-Art Card: Grandmaster Chess Launcher */}
+            {/* Grandmaster Chess Launcher */}
             <button
               type="button"
               onClick={onOpenChessLounge}
@@ -384,10 +509,10 @@ export function GamesHub({
               <div className="absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/55 to-transparent" />
               <div className="absolute inset-x-3.5 bottom-3 flex items-end justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="font-mono text-[10px] tracking-[0.14em] uppercase text-[#F5C563] truncate">
+                  <p className="font-mono text-[9px] tracking-[0.13em] uppercase text-[#F5C563] truncate">
                     BOARD STRATEGY · BOT &amp; ONLINE
                   </p>
-                  <p className="font-display text-sm sm:text-base font-bold text-[#FAFAFA] truncate">
+                  <p className="font-display text-sm font-bold text-[#FAFAFA] truncate">
                     Chess Lounge
                   </p>
                 </div>
@@ -398,8 +523,8 @@ export function GamesHub({
             </button>
           </div>
 
-          {/* Arcade Personal Bests & Live Rule Profiles */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+          {/* Arcade Personal Bests & Live Records */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
             <button
               type="button"
               onClick={() => selectGame('ludo')}
@@ -454,7 +579,7 @@ export function GamesHub({
               }`}
             >
               <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-[0.14em] text-[#A1A1AA]">
-                <span>Block Drop Record</span>
+                <span>Block Drop</span>
                 <Flame className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
               </div>
               <p className="mt-1 font-display text-sm font-bold text-[#FAFAFA] tabular-nums">
@@ -475,7 +600,7 @@ export function GamesHub({
               }`}
             >
               <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-[0.14em] text-[#A1A1AA]">
-                <span>Whot House Rules</span>
+                <span>Whot Rules</span>
                 <Crown className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
               </div>
               <p className="mt-1 font-display text-sm font-bold text-[#FAFAFA] truncate">
@@ -488,11 +613,28 @@ export function GamesHub({
 
             <button
               type="button"
+              onClick={() => selectGame('ayo')}
+              className="rounded-xl border border-white/[0.08] bg-[#0B0B11] hover:border-[#E6A93C]/55 px-3.5 py-2.5 text-left transition-colors cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-[0.14em] text-[#A1A1AA]">
+                <span>Temple Coins</span>
+                <Coins className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
+              </div>
+              <p className="mt-1 font-display text-sm font-bold text-[#F5C563] tabular-nums">
+                {wallet.balance.toLocaleString()} Coins
+              </p>
+              <p className="text-[11px] text-[#A1A1AA] truncate">
+                Streak: {wallet.winStreak} · {wallet.records.ayo.wins + wallet.records.draughts.wins + wallet.records.dominoes.wins + wallet.records.pool.wins + wallet.records.mafia.wins + wallet.records.drawguess.wins} new wins
+              </p>
+            </button>
+
+            <button
+              type="button"
               onClick={onOpenChessLounge}
               className="rounded-xl border border-white/[0.08] bg-[#0B0B11] hover:border-[#E6A93C]/55 px-3.5 py-2.5 text-left transition-colors cursor-pointer"
             >
               <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-[0.14em] text-[#A1A1AA]">
-                <span>Grandmaster Chess</span>
+                <span>Chess Lounge</span>
                 <Trophy className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
               </div>
               <p className="mt-1 font-display text-sm font-bold text-[#FAFAFA] truncate">
@@ -531,7 +673,7 @@ export function GamesHub({
               <LudoArena
                 defaultPlayerId={defaultPlayerId}
                 defaultPlayerName={defaultPlayerName}
-                initialRoomCode={initialRoute.roomCode}
+                initialRoomCode={roomCodeForActiveGame}
                 onBackToCinema={onBackToCinema}
               />
             ) : activeGame === 'football' ? (
@@ -541,11 +683,56 @@ export function GamesHub({
                 onBackToCinema={onBackToCinema}
               />
             ) : activeGame === 'blocks' ? (
-              <TempleBlockDrop />
-            ) : (
+              <TempleBlockDrop
+                defaultPlayerId={defaultPlayerId}
+                defaultPlayerName={defaultPlayerName}
+              />
+            ) : activeGame === 'whot' ? (
               <WhotArena
                 defaultPlayerId={defaultPlayerId}
                 defaultPlayerName={defaultPlayerName}
+                onBackToCinema={onBackToCinema}
+              />
+            ) : activeGame === 'ayo' ? (
+              <AyoArena
+                defaultPlayerId={defaultPlayerId}
+                defaultPlayerName={defaultPlayerName}
+                initialRoomCode={roomCodeForActiveGame}
+                onBackToCinema={onBackToCinema}
+              />
+            ) : activeGame === 'draughts' ? (
+              <DraughtsArena
+                defaultPlayerId={defaultPlayerId}
+                defaultPlayerName={defaultPlayerName}
+                initialRoomCode={roomCodeForActiveGame}
+                onBackToCinema={onBackToCinema}
+              />
+            ) : activeGame === 'dominoes' ? (
+              <DominoesArena
+                defaultPlayerId={defaultPlayerId}
+                defaultPlayerName={defaultPlayerName}
+                initialRoomCode={roomCodeForActiveGame}
+                onBackToCinema={onBackToCinema}
+              />
+            ) : activeGame === 'pool' ? (
+              <PoolArena
+                defaultPlayerId={defaultPlayerId}
+                defaultPlayerName={defaultPlayerName}
+                initialRoomCode={roomCodeForActiveGame}
+                onBackToCinema={onBackToCinema}
+              />
+            ) : activeGame === 'mafia' ? (
+              <MafiaArena
+                defaultPlayerId={defaultPlayerId}
+                defaultPlayerName={defaultPlayerName}
+                initialRoomCode={roomCodeForActiveGame}
+                onBackToCinema={onBackToCinema}
+              />
+            ) : (
+              <DrawGuessArena
+                defaultPlayerId={defaultPlayerId}
+                defaultPlayerName={defaultPlayerName}
+                initialRoomCode={roomCodeForActiveGame}
                 onBackToCinema={onBackToCinema}
               />
             )}

@@ -7,11 +7,12 @@ import {
   getAdminDb,
   getAdminMessaging,
   getErrorCode,
+  hasServiceAccountCredentials,
 } from './firebaseAdmin.ts';
 
 const VALID_CALL_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const RINGING_STATUSES = new Set(['ringing', 'ringing_outgoing']);
-const RING_DURATION_MS = 45_000;
+const RING_DURATION_MS = 30_000;
 const RING_INTERVAL_MS = 5_000;
 
 const activeRingLoops = new Set<string>();
@@ -375,6 +376,7 @@ async function filterUidsByAlertPreference(
 async function sendIncomingCallPushToRecipients(params: {
   recipientUids: string[];
   callId: string;
+  channel?: string;
   mode: 'audio' | 'video';
   isGroup: boolean;
   callerUid: string;
@@ -383,10 +385,11 @@ async function sendIncomingCallPushToRecipients(params: {
   groupName: string;
   fallbackSubs?: WebPushFallbackSubscription[];
   bypassPreferenceFilter?: boolean;
-}): Promise<{ fcmSent: number; webPushSent: number; tokenCount: number }> {
+}): Promise<{ fcmSent: number; webPushSent: number; tokenCount: number; errors: string[] }> {
   const {
     recipientUids,
     callId,
+    channel = callId,
     mode,
     isGroup,
     callerUid,
@@ -397,16 +400,19 @@ async function sendIncomingCallPushToRecipients(params: {
     bypassPreferenceFilter = false,
   } = params;
 
+  const errors: string[] = [];
   const eligibleUids = bypassPreferenceFilter
     ? recipientUids
     : await filterUidsByAlertPreference(recipientUids, 'call');
   if (eligibleUids.length === 0) {
-    return { fcmSent: 0, webPushSent: 0, tokenCount: 0 };
+    errors.push('recipient/call-alerts-disabled');
+    return { fcmSent: 0, webPushSent: 0, tokenCount: 0, errors };
   }
 
   const { fcmTokens, webPushSubs } = await fetchRecipientTokens(eligibleUids, fallbackSubs);
   const tag = `incoming-call-${callId}`;
   const kindWord = mode === 'video' ? 'video' : 'voice';
+  const callType = mode === 'video' ? 'video' : 'voice';
   const title =
     isGroup && groupName
       ? `${groupName} — Incoming ${kindWord} call from ${callerName}`
@@ -417,6 +423,10 @@ async function sendIncomingCallPushToRecipients(params: {
   let fcmSent = 0;
   let webPushSent = 0;
 
+  if (fcmTokens.length === 0 && webPushSubs.length === 0) {
+    errors.push('push/no-recipient-tokens-saved');
+  }
+
   if (fcmTokens.length > 0) {
     try {
       const messaging = getAdminMessaging();
@@ -426,7 +436,9 @@ async function sendIncomingCallPushToRecipients(params: {
           type: 'incoming_call',
           kind: 'incoming_call',
           callId,
+          channel,
           mode,
+          callType,
           isGroup: String(isGroup),
           callerUid,
           callerName,
@@ -436,19 +448,25 @@ async function sendIncomingCallPushToRecipients(params: {
           body: bodyText,
           tag,
           url: targetUrl,
+          requireInteraction: 'true',
         },
         android: {
           priority: 'high',
-          ttl: 45_000,
+          ttl: 30_000,
         },
         webpush: {
           headers: {
             Urgency: 'high',
-            TTL: '45',
+            TTL: '30',
           },
         },
       });
       fcmSent = batchResp.successCount;
+      batchResp.responses.forEach((resp) => {
+        if (!resp.success && resp.error) {
+          errors.push(`fcm/${getErrorCode(resp.error)}`);
+        }
+      });
 
       const db = getAdminDb();
       const staleDeletes: Array<Promise<unknown>> = [];
@@ -478,7 +496,9 @@ async function sendIncomingCallPushToRecipients(params: {
         await Promise.all(staleDeletes);
       }
     } catch (err) {
-      console.error('[CallsPush] FCM sendEachForMulticast failed:', getErrorCode(err), err);
+      const code = getErrorCode(err);
+      errors.push(`fcm/${code}`);
+      console.error('[CallsPush] FCM sendEachForMulticast failed:', code, err);
     }
   }
 
@@ -487,7 +507,9 @@ async function sendIncomingCallPushToRecipients(params: {
       type: 'incoming_call',
       kind: 'incoming_call',
       callId,
+      channel,
       mode,
+      callType: mode === 'video' ? 'video' : 'voice',
       isGroup,
       callerUid,
       callerName,
@@ -503,12 +525,13 @@ async function sendIncomingCallPushToRecipients(params: {
       webPushSubs.map(async (item) => {
         try {
           await webPush.sendNotification(item.subscription, payload, {
-            TTL: 45,
+            TTL: 30,
             urgency: 'high',
           });
           webPushSent += 1;
         } catch (err) {
           const code = getErrorCode(err);
+          errors.push(`webpush/${code}`);
           console.warn('[CallsPush] WebPush incoming_call failed:', code);
           const statusCode = (err as { statusCode?: number })?.statusCode;
           if ((statusCode === 404 || statusCode === 410) && item.docId) {
@@ -525,7 +548,12 @@ async function sendIncomingCallPushToRecipients(params: {
     );
   }
 
-  return { fcmSent, webPushSent, tokenCount: fcmTokens.length + webPushSubs.length };
+  return {
+    fcmSent,
+    webPushSent,
+    tokenCount: fcmTokens.length + webPushSubs.length,
+    errors,
+  };
 }
 
 async function saveMissedCallMessageOnServer(params: {
@@ -707,7 +735,7 @@ async function saveMissedCallMessageOnServer(params: {
       actorUid: callerUid,
       actorName: callerName.slice(0, 40) || 'Member',
       actorAvatarUrl: callerAvatar.slice(0, 1000),
-      type: 'message',
+      type: 'missed_call',
       targetId: pairId,
       previewText: mode === 'video' ? 'Missed video call' : 'Missed voice call',
       read: false,
@@ -1068,6 +1096,19 @@ export async function handleNotifyCallRequest(params: {
   const eventType = typeof params.body?.event === 'string' ? params.body.event.trim() : '';
 
   if (eventType === 'test_call') {
+    if (!hasServiceAccountCredentials() && process.env.VERCEL === '1') {
+      return {
+        status: 200,
+        body: {
+          ok: false,
+          skipped: true,
+          testCall: true,
+          reason: 'firebase/admin-not-configured',
+          error:
+            'FIREBASE_SERVICE_ACCOUNT_JSON is missing in Vercel environment variables, so the server cannot send FCM push alerts.',
+        },
+      };
+    }
     const testCallId = `test_call_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const callerName = String(params.body?.callerName || verified.name || 'Temple Cinema Test')
       .trim()
@@ -1076,6 +1117,7 @@ export async function handleNotifyCallRequest(params: {
     const sent = await sendIncomingCallPushToRecipients({
       recipientUids: [verified.uid],
       callId: testCallId,
+      channel: testCallId,
       mode: 'video',
       isGroup: false,
       callerUid: verified.uid,
@@ -1088,7 +1130,7 @@ export async function handleNotifyCallRequest(params: {
     return {
       status: 200,
       body: {
-        ok: true,
+        ok: sent.fcmSent + sent.webPushSent > 0 || sent.errors.length === 0,
         testCall: true,
         callId: testCallId,
         ...sent,
@@ -1197,7 +1239,12 @@ export async function handleNotifyCallRequest(params: {
     .trim()
     .slice(0, 1000);
   const mode =
-    params.body?.mode === 'video' || callData?.mode === 'video' ? 'video' : 'audio';
+    params.body?.mode === 'video' ||
+    params.body?.type === 'video' ||
+    callData?.mode === 'video' ||
+    callData?.type === 'video'
+      ? 'video'
+      : 'audio';
   const isGroup = Boolean(params.body?.isGroup ?? callData?.isGroup);
   const groupId = String(params.body?.groupId || callData?.groupId || '').trim().slice(0, 128);
   const groupName = String(params.body?.groupName || callData?.groupName || '')
@@ -1219,6 +1266,47 @@ export async function handleNotifyCallRequest(params: {
     return {
       status: 200,
       body: { ok: true, callId, event: eventType, ...missedRes },
+    };
+  }
+
+  if (!hasServiceAccountCredentials() && process.env.VERCEL === '1') {
+    return {
+      status: 200,
+      body: {
+        ok: false,
+        skipped: true,
+        reason: 'firebase/admin-not-configured',
+        error:
+          'FIREBASE_SERVICE_ACCOUNT_JSON is not set in Vercel, so the server cannot read recipient FCM tokens or send background push alerts.',
+      },
+    };
+  }
+
+  // Non-blocking immediate push mode: used by /api/send-call-push and Vercel serverless runtime
+  if (params.body?.immediate === true || process.env.VERCEL === '1') {
+    const sent = await sendIncomingCallPushToRecipients({
+      recipientUids,
+      callId,
+      channel: String(params.body?.channel || callData?.channel || callId).trim(),
+      mode,
+      isGroup,
+      callerUid,
+      callerName,
+      callerAvatar,
+      groupName,
+      fallbackSubs: params.fallbackSubs || [],
+    });
+    return {
+      status: 200,
+      body: {
+        ok: sent.fcmSent + sent.webPushSent > 0 || sent.errors.length === 0,
+        callId,
+        event: 'incoming_call',
+        fcmSent: sent.fcmSent,
+        webPushSent: sent.webPushSent,
+        tokenCount: sent.tokenCount,
+        errors: sent.errors,
+      },
     };
   }
 
@@ -1281,6 +1369,7 @@ export async function handleNotifyCallRequest(params: {
       const sent = await sendIncomingCallPushToRecipients({
         recipientUids,
         callId,
+        channel: String(params.body?.channel || callData?.channel || callId).trim(),
         mode,
         isGroup,
         callerUid,
@@ -1294,7 +1383,7 @@ export async function handleNotifyCallRequest(params: {
       totalWebPushSent += sent.webPushSent;
 
       if (Date.now() - startedAt >= RING_DURATION_MS) {
-        // Server enforces 45s missed-call state transition even if the caller closed the app
+        // Server enforces 30s missed-call state transition even if the caller closed the app
         await finalizeMissedCallOnServer({
           callId,
           recipientUids,
@@ -1327,6 +1416,21 @@ export async function handleNotifyCallRequest(params: {
       totalWebPushSent,
     },
   };
+}
+
+export async function handleSendCallPushRequest(params: {
+  authHeader?: string;
+  body: Record<string, unknown>;
+  fallbackSubs?: WebPushFallbackSubscription[];
+}): Promise<ApiHandlerResult> {
+  return handleNotifyCallRequest({
+    authHeader: params.authHeader,
+    body: {
+      ...params.body,
+      immediate: true,
+    },
+    fallbackSubs: params.fallbackSubs,
+  });
 }
 
 const VALID_MSG_ID_RE = /^[a-zA-Z0-9_.:-]{1,160}$/;

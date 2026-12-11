@@ -287,14 +287,14 @@ export const GenreShowcaseRows = memo(function GenreShowcaseRows({
                               ? `Remove ${movie.title} from My List`
                               : `Add ${movie.title} to My List`
                           }
-                          className={`rounded-xl p-2 border transition-colors cursor-pointer ${
+                          className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl p-2 border transition-colors cursor-pointer ${
                             isSaved
                               ? 'bg-[#E5A93B] border-[#E5A93B] text-[#050507]'
                               : 'bg-[#050507]/85 border-white/[0.14] text-[#FAFAFA] opacity-90 sm:opacity-0 sm:group-hover:opacity-100 hover:border-[#E5A93B]'
                           }`}
                         >
                           <Bookmark
-                            className={`h-3.5 w-3.5 ${isSaved ? 'fill-current' : ''}`}
+                            className={`h-4 w-4 ${isSaved ? 'fill-current' : ''}`}
                             aria-hidden="true"
                           />
                         </button>

@@ -24,6 +24,9 @@ import {
   Wifi,
 } from 'lucide-react';
 import { GameSettingsModal } from '../../components/GameSettingsModal';
+import { VoiceChatBar } from '../../components/voice/VoiceChatBar';
+import { SpeakingAvatarRing } from '../../components/voice/SpeakingAvatarRing';
+import { useGameVoiceChat } from '../../hooks/useGameVoiceChat';
 import { auth } from '../../lib/firebase';
 import {
   createGameRoom,
@@ -38,6 +41,8 @@ import {
   type GameRoomDocument,
   type GameRoomEventRecord,
 } from '../../services/gameRoomsService';
+import { attachWebRtcIceDiagnostics } from '../../utils/iceServers';
+import { attachWebRtcIceDiagnostics } from '../../utils/iceServers';
 import {
   fetchGameSettingsFromFirestore,
   fromWhotDifficulty,
@@ -263,6 +268,29 @@ export function WhotArena({
   const [onlineBusy, setOnlineBusy] = useState(false);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [copiedRoomCode, setCopiedRoomCode] = useState(false);
+
+  const whotVoiceRemoteUids = useMemo(
+    () =>
+      (onlineRoomDoc?.participants || [])
+        .map((p) => p.userId)
+        .filter((uid) => Boolean(uid) && uid !== myActorUid),
+    [myActorUid, onlineRoomDoc?.participants]
+  );
+
+  const voice = useGameVoiceChat({
+    enabled: playMode === 'online' && Boolean(onlineRoomDoc?.roomCode),
+    gameType: 'whot',
+    roomCode: onlineRoomDoc?.roomCode,
+    playerId: myActorUid,
+    displayName: playerName || 'Player',
+    mode: (onlineRoomDoc?.participants.length ?? 2) > 2 ? 'group' : '1on1',
+    remoteParticipantUids: whotVoiceRemoteUids,
+    participantDirectory: (onlineRoomDoc?.participants || []).map((p) => ({
+      uid: p.userId,
+      displayName: p.username,
+    })),
+    matchActive: phase !== 'result' || Boolean(onlineRoomDoc?.roomCode),
+  });
 
   // Offline Hotspot / Wi-Fi / BT WebRTC (iceServers: []) State
   const [p2pRoleTab, setP2PRoleTab] = useState<P2PRoleTab>('host');
@@ -1178,6 +1206,7 @@ export function WhotArena({
       try {
         const iceServers = await fetchGameIceServers();
         const pc = new RTCPeerConnection({ iceServers });
+        attachWebRtcIceDiagnostics(pc, `whot-host-${roomCode}`);
         rtcPeersRef.current.set(guestUid, pc);
 
         const dc = pc.createDataChannel(`whot-${guestUid}`, { ordered: true });
@@ -1256,6 +1285,7 @@ export function WhotArena({
           }
           const iceServers = await fetchGameIceServers();
           const pc = new RTCPeerConnection({ iceServers });
+          attachWebRtcIceDiagnostics(pc, `whot-guest-${roomCode}`);
           guestToHostPcRef.current = pc;
 
           pc.ondatachannel = (dEv) => {
@@ -2293,19 +2323,40 @@ export function WhotArena({
                         Seated Players ({onlineRoomDoc.participants.length}/4)
                       </p>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {onlineRoomDoc.participants.map((p, idx) => (
-                          <div
-                            key={p.userId}
-                            className="rounded-lg border border-[#27272A] bg-[#111114] px-2.5 py-2 text-xs"
-                          >
-                            <p className="font-semibold text-[#FAFAFA] truncate">{p.username}</p>
-                            <p className="text-[10px] font-mono text-[#E5A93B]">
-                              {idx === 0 ? 'Host' : `Seat ${idx + 1}`}
-                            </p>
-                          </div>
-                        ))}
+                        {onlineRoomDoc.participants.map((p, idx) => {
+                          const vp = voice.getParticipantByUid(p.userId);
+                          return (
+                            <div
+                              key={p.userId}
+                              className="flex items-center gap-2 rounded-lg border border-[#27272A] bg-[#111114] px-2.5 py-2 text-xs"
+                            >
+                              <SpeakingAvatarRing
+                                speaking={Boolean(voice.speakingMap[p.userId])}
+                                muted={Boolean(vp?.muted)}
+                                locallyMuted={Boolean(vp?.locallyMuted)}
+                                size="xs"
+                              >
+                                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#1C1C26] font-mono text-[10px] font-bold text-[#F5C563]">
+                                  {p.username.slice(0, 2).toUpperCase()}
+                                </span>
+                              </SpeakingAvatarRing>
+                              <div className="min-w-0">
+                                <p className="font-semibold text-[#FAFAFA] truncate">{p.username}</p>
+                                <p className="text-[10px] font-mono text-[#E5A93B]">
+                                  {idx === 0 ? 'Host' : `Seat ${idx + 1}`}
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
+
+                    <VoiceChatBar
+                      voice={voice}
+                      compact
+                      roomLabel={`Whot Table ${onlineRoomDoc.roomCode}`}
+                    />
 
                     <div className="flex flex-wrap gap-2 pt-1">
                       {onlineRoomDoc.hostUserId === myActorUid ? (
@@ -2578,6 +2629,14 @@ export function WhotArena({
       {/* ACTIVE TABLE ARENA */}
       {phase !== 'lobby' && publicState && (
         <div className="p-3 sm:p-6 space-y-4 bg-[radial-gradient(ellipse_at_center,_#163829_0%,_#091711_62%,_#050507_100%)] shadow-[inset_0_0_80px_rgba(0,0,0,0.7)]">
+          {/* Active Room Voice Bar */}
+          {playMode === 'online' && onlineRoomDoc?.roomCode && (
+            <VoiceChatBar
+              voice={voice}
+              roomLabel={`Whot Table ${onlineRoomDoc.roomCode}`}
+            />
+          )}
+
           {/* Active Rules Summary Bar */}
           <div className="flex flex-wrap items-center justify-center gap-1.5 text-[10px] font-mono text-[#E4E4E7]">
             {buildWhotActiveRulesSummary(publicState.rules, publicState.players.length).map((tag, idx) => (
@@ -2618,13 +2677,24 @@ export function WhotArena({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 mb-2">
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-[#FAFAFA] truncate flex items-center gap-1.5">
-                        <span>{opp.name}</span>
-                        {isTurn && (
-                          <span className="text-[10px] font-mono text-[#F5C563]">● Turn</span>
-                        )}
-                      </p>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <SpeakingAvatarRing
+                        speaking={Boolean(voice.speakingMap[opp.uid])}
+                        muted={Boolean(voice.getParticipantByUid(opp.uid)?.muted)}
+                        locallyMuted={Boolean(voice.getParticipantByUid(opp.uid)?.locallyMuted)}
+                        size="xs"
+                      >
+                        <span className="flex h-7 w-7 items-center justify-center rounded-full border border-white/[0.12] bg-[#14141F] font-mono text-[10px] font-bold text-[#F5C563]">
+                          {opp.name.slice(0, 2).toUpperCase()}
+                        </span>
+                      </SpeakingAvatarRing>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-[#FAFAFA] truncate flex items-center gap-1.5">
+                          <span>{opp.name}</span>
+                          {isTurn && (
+                            <span className="text-[10px] font-mono text-[#F5C563]">● Turn</span>
+                          )}
+                        </p>
                       <p className="text-[10px] font-mono text-[#A1A1AA]">
                         {opp.cardCount} card{opp.cardCount === 1 ? '' : 's'} · {opp.sessionWins}W
                         {publicState.rules.winCondition === 'lowest_points' &&
@@ -2632,6 +2702,7 @@ export function WhotArena({
                           ? ` · ${opp.cumulativePoints} pts`
                           : ''}
                       </p>
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
