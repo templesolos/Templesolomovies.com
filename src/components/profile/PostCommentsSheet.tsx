@@ -138,21 +138,21 @@ export function PostCommentsSheet({
       aria-modal="true"
       aria-label="Post comments"
       onClick={onClose}
-      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs"
+      className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[440px] max-h-[82dvh] rounded-t-3xl sm:rounded-2xl bg-white text-[#050505] shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-lg max-h-[84dvh] rounded-t-3xl sm:rounded-2xl border border-white/[0.1] bg-[#0B0B10] text-[#FAFAFA] shadow-2xl flex flex-col overflow-hidden"
       >
-        <div className="flex items-center justify-between px-4 py-3 border-b border-black/10 shrink-0">
-          <h2 className="font-display text-base font-extrabold">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-white/[0.08] shrink-0">
+          <h2 className="font-display text-base font-extrabold text-[#FAFAFA]">
             Comments ({allComments.length})
           </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close comments"
-            className="h-9 w-9 inline-flex items-center justify-center rounded-full bg-[#F0F2F5] hover:bg-[#E4E6EB] cursor-pointer"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full bg-[#171720] text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-[#22222E] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -161,12 +161,12 @@ export function PostCommentsSheet({
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
           {loading ? (
             <div className="py-10 flex justify-center">
-              <Loader2 className="h-5 w-5 animate-spin text-[#1877F2]" />
+              <Loader2 className="h-5 w-5 animate-spin text-[#E6A93C]" />
             </div>
           ) : topLevel.length === 0 ? (
             <div className="py-10 text-center space-y-1">
-              <p className="text-sm font-bold text-[#050505]">No comments yet</p>
-              <p className="text-xs text-[#65676B]">Be the first to share your thoughts.</p>
+              <p className="text-sm font-bold text-[#FAFAFA]">No comments yet</p>
+              <p className="text-xs text-[#A1A1AA]">Be the first to share your thoughts.</p>
             </div>
           ) : (
             topLevel.map((c) => {
@@ -184,18 +184,18 @@ export function PostCommentsSheet({
                       <UserAvatar name={c.authorName} avatarUrl={c.authorAvatar} size="sm" />
                     </button>
                     <div className="min-w-0 flex-1">
-                      <div className="inline-block max-w-full rounded-2xl bg-[#F0F2F5] px-3 py-2">
-                        <p className="text-xs font-bold text-[#050505]">{c.authorName}</p>
-                        <p className="text-[13px] leading-snug text-[#1C1E21] whitespace-pre-wrap break-words">
+                      <div className="inline-block max-w-full rounded-2xl border border-white/[0.06] bg-[#15151E] px-3.5 py-2">
+                        <p className="text-xs font-bold text-[#FAFAFA]">{c.authorName}</p>
+                        <p className="text-[13px] leading-snug text-[#E4E4E7] whitespace-pre-wrap break-words">
                           {c.text}
                         </p>
                       </div>
-                      <div className="flex items-center gap-3 px-2 pt-1 text-[11px] font-semibold text-[#65676B]">
+                      <div className="flex items-center gap-3 px-2 pt-1 text-[11px] font-semibold text-[#A1A1AA]">
                         <span>{formatCommentAge(c.createdAtMs)}</span>
                         <button
                           type="button"
                           onClick={() => setReplyTo(c)}
-                          className="hover:underline text-[#050505] cursor-pointer"
+                          className="hover:underline text-[#F5C563] cursor-pointer"
                         >
                           Reply
                         </button>
@@ -203,7 +203,7 @@ export function PostCommentsSheet({
                           <button
                             type="button"
                             onClick={() => void deletePostComment(post.id, c.id)}
-                            className="inline-flex items-center gap-0.5 text-rose-600 hover:underline cursor-pointer"
+                            className="inline-flex items-center gap-0.5 text-rose-400 hover:underline cursor-pointer"
                           >
                             <Trash2 className="h-3 w-3" />
                             Delete
@@ -218,24 +218,24 @@ export function PostCommentsSheet({
                     <div className="pl-9 space-y-2">
                       {replies.map((r) => (
                         <div key={r.id} className="flex items-start gap-2">
-                          <CornerDownRight className="h-3.5 w-3.5 text-[#8A8D91] mt-2 shrink-0" />
+                          <CornerDownRight className="h-3.5 w-3.5 text-[#71717A] mt-2 shrink-0" />
                           <UserAvatar name={r.authorName} avatarUrl={r.authorAvatar} size="xs" />
                           <div className="min-w-0 flex-1">
-                            <div className="inline-block max-w-full rounded-2xl bg-[#F0F2F5] px-3 py-1.5">
-                              <p className="text-[11.5px] font-bold text-[#050505]">
+                            <div className="inline-block max-w-full rounded-2xl border border-white/[0.06] bg-[#15151E] px-3 py-1.5">
+                              <p className="text-[11.5px] font-bold text-[#FAFAFA]">
                                 {r.authorName}
                               </p>
-                              <p className="text-xs leading-snug text-[#1C1E21] whitespace-pre-wrap break-words">
+                              <p className="text-xs leading-snug text-[#E4E4E7] whitespace-pre-wrap break-words">
                                 {r.text}
                               </p>
                             </div>
-                            <div className="flex items-center gap-3 px-2 pt-0.5 text-[10.5px] font-semibold text-[#65676B]">
+                            <div className="flex items-center gap-3 px-2 pt-0.5 text-[10.5px] font-semibold text-[#A1A1AA]">
                               <span>{formatCommentAge(r.createdAtMs)}</span>
                               {!r.isSample && user?.uid === r.authorId && (
                                 <button
                                   type="button"
                                   onClick={() => void deletePostComment(post.id, r.id)}
-                                  className="text-rose-600 hover:underline cursor-pointer"
+                                  className="text-rose-400 hover:underline cursor-pointer"
                                 >
                                   Delete
                                 </button>
@@ -253,9 +253,9 @@ export function PostCommentsSheet({
         </div>
 
         {/* Bottom Composer */}
-        <div className="border-t border-black/10 bg-white px-3 py-2.5 pb-[calc(0.65rem+env(safe-area-inset-bottom))] space-y-1.5">
+        <div className="border-t border-white/[0.08] bg-[#101016] px-3 py-2.5 pb-[calc(0.65rem+env(safe-area-inset-bottom))] space-y-1.5">
           {replyTo && (
-            <div className="flex items-center justify-between rounded-lg bg-[#E7F3FF] px-2.5 py-1 text-[11px] font-semibold text-[#1877F2]">
+            <div className="flex items-center justify-between rounded-lg bg-[#E6A93C]/15 px-2.5 py-1 text-[11px] font-semibold text-[#F5C563]">
               <span>Replying to {replyTo.authorName}</span>
               <button
                 type="button"
@@ -279,13 +279,13 @@ export function PostCommentsSheet({
               value={text}
               onChange={(e) => setText(e.target.value)}
               placeholder={replyTo ? `Reply to ${replyTo.authorName}...` : 'Write a comment...'}
-              className="flex-1 min-h-[40px] rounded-full bg-[#F0F2F5] px-4 py-2 text-sm text-[#050505] placeholder:text-[#65676B] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+              className="flex-1 min-h-[44px] rounded-full border border-white/[0.1] bg-[#171722] px-4 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:outline-none focus:ring-2 focus:ring-[#E6A93C]"
             />
             <button
               type="submit"
               disabled={!text.trim() || sending}
               aria-label="Send comment"
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full bg-[#1877F2] text-white disabled:opacity-40 cursor-pointer"
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full bg-[#E6A93C] text-[#050507] hover:bg-[#F5C563] disabled:opacity-40 cursor-pointer"
             >
               {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
             </button>

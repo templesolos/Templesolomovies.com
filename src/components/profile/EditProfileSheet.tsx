@@ -114,43 +114,43 @@ export function EditProfileSheet({
       role="dialog"
       aria-modal="true"
       aria-label="Edit profile"
-      className="fixed inset-0 z-[80] bg-[#F0F2F5] flex justify-center overflow-y-auto"
+      className="fixed inset-0 z-[80] bg-black/85 backdrop-blur-sm flex justify-center overflow-y-auto sm:py-6"
     >
-      <div className="w-full max-w-[440px] min-h-full bg-white text-[#050505] shadow-xl flex flex-col">
+      <div className="w-full max-w-2xl min-h-full sm:min-h-0 sm:rounded-3xl bg-[#0B0B10] border border-white/[0.08] text-[#FAFAFA] shadow-2xl flex flex-col overflow-hidden">
         {/* Sticky Top Bar */}
-        <header className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-white px-3 py-2.5 border-b border-black/10">
+        <header className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-[#101016]/95 backdrop-blur-md px-3.5 py-2.5 border-b border-white/[0.08]">
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
               disabled={saving}
               aria-label="Back"
-              className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full hover:bg-[#F0F2F5] active:scale-95 transition-all cursor-pointer"
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#FAFAFA] hover:bg-white/10 active:scale-95 transition-all cursor-pointer"
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
-            <h1 className="font-display text-lg font-extrabold">Edit profile</h1>
+            <h1 className="font-display text-lg font-extrabold text-[#FAFAFA]">Edit profile</h1>
           </div>
           <button
             type="button"
             onClick={() => void handleSave()}
             disabled={saving || Boolean(uploadPct)}
-            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-full bg-[#1877F2] px-4 text-xs font-bold text-white hover:bg-[#166FE5] active:scale-95 disabled:opacity-50 transition-all cursor-pointer"
+            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#E6A93C] to-[#F5C563] px-5 text-xs font-bold text-[#050507] hover:brightness-105 active:scale-95 disabled:opacity-50 transition-all cursor-pointer"
           >
             {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             <span>{saving ? 'Saving...' : 'Save'}</span>
           </button>
         </header>
 
-        <div className="flex-1 p-4 space-y-5 pb-12">
+        <div className="flex-1 p-4 sm:p-6 space-y-5 pb-12">
           {/* Profile Photo */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-[#050505]">Profile picture</h2>
+              <h2 className="text-base font-bold text-[#FAFAFA]">Profile picture</h2>
               <button
                 type="button"
                 onClick={() => avatarFileRef.current?.click()}
-                className="text-xs font-bold text-[#1877F2] hover:underline cursor-pointer"
+                className="min-h-[36px] px-2 text-xs font-bold text-[#F5C563] hover:underline cursor-pointer"
               >
                 Edit
               </button>
@@ -162,14 +162,14 @@ export function EditProfileSheet({
                   type="button"
                   onClick={() => avatarFileRef.current?.click()}
                   aria-label="Change profile picture"
-                  className="absolute bottom-0 right-0 flex h-8 w-8 items-center justify-center rounded-full bg-[#E4E6EB] text-[#050505] border-2 border-white shadow hover:bg-[#D8DADF] cursor-pointer"
+                  className="absolute bottom-0 right-0 flex h-9 w-9 items-center justify-center rounded-full bg-[#1C1C24] text-[#F5C563] border-2 border-[#0B0B10] shadow hover:bg-[#272732] cursor-pointer"
                 >
                   <Camera className="h-4 w-4" />
                 </button>
               </div>
             </div>
             {uploadPct?.kind === 'avatar' && (
-              <p className="text-center text-xs font-semibold text-[#1877F2]">
+              <p className="text-center text-xs font-semibold text-[#F5C563]">
                 Uploading avatar... {uploadPct.pct}%
               </p>
             )}
@@ -186,23 +186,23 @@ export function EditProfileSheet({
             />
           </div>
 
-          <hr className="border-black/10" />
+          <hr className="border-white/[0.08]" />
 
           {/* Cover Photo */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-[#050505]">Cover photo</h2>
+              <h2 className="text-base font-bold text-[#FAFAFA]">Cover photo</h2>
               <button
                 type="button"
                 onClick={() => coverFileRef.current?.click()}
-                className="text-xs font-bold text-[#1877F2] hover:underline cursor-pointer"
+                className="min-h-[36px] px-2 text-xs font-bold text-[#F5C563] hover:underline cursor-pointer"
               >
                 Edit
               </button>
             </div>
             <div
               onClick={() => coverFileRef.current?.click()}
-              className="relative h-40 w-full overflow-hidden rounded-2xl bg-gradient-to-br from-slate-800 via-indigo-900 to-slate-900 cursor-pointer group"
+              className="relative h-44 w-full overflow-hidden rounded-2xl border border-white/[0.08] bg-gradient-to-br from-[#14141D] via-[#2A1F0D] to-[#0B0B10] cursor-pointer group"
             >
               {coverPhoto ? (
                 <img
@@ -211,18 +211,18 @@ export function EditProfileSheet({
                   className="h-full w-full object-cover"
                 />
               ) : (
-                <div className="h-full w-full flex flex-col items-center justify-center text-white/75 text-xs gap-1">
-                  <Camera className="h-6 w-6" />
+                <div className="h-full w-full flex flex-col items-center justify-center text-[#A1A1AA] text-xs gap-1.5">
+                  <Camera className="h-6 w-6 text-[#E6A93C]" />
                   <span>Tap to add cover photo</span>
                 </div>
               )}
-              <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-lg bg-white/95 px-2.5 py-1.5 text-xs font-bold text-[#050505] shadow">
-                <Camera className="h-3.5 w-3.5" />
+              <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-black/75 backdrop-blur-md px-3 py-1.5 text-xs font-bold text-[#FAFAFA] shadow">
+                <Camera className="h-3.5 w-3.5 text-[#E6A93C]" />
                 Change cover
               </span>
             </div>
             {uploadPct?.kind === 'cover' && (
-              <p className="text-center text-xs font-semibold text-[#1877F2]">
+              <p className="text-center text-xs font-semibold text-[#F5C563]">
                 Uploading cover... {uploadPct.pct}%
               </p>
             )}
@@ -239,13 +239,13 @@ export function EditProfileSheet({
             />
           </div>
 
-          <hr className="border-black/10" />
+          <hr className="border-white/[0.08]" />
 
           {/* Bio & Identity */}
-          <div className="space-y-3">
-            <label className="block space-y-1">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#65676B] uppercase tracking-wider">
-                <User className="h-3.5 w-3.5" />
+          <div className="space-y-3.5">
+            <label className="block space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#A1A1AA] uppercase tracking-wider">
+                <User className="h-3.5 w-3.5 text-[#E6A93C]" />
                 Name
               </span>
               <input
@@ -254,13 +254,13 @@ export function EditProfileSheet({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Your display name"
-                className="w-full rounded-xl border border-black/15 bg-[#F7F8FA] px-3.5 py-2.5 text-sm font-semibold text-[#050505] focus:border-[#1877F2] focus:bg-white focus:outline-none"
+                className="w-full rounded-xl border border-white/[0.1] bg-[#14141C] px-3.5 py-2.5 text-sm font-semibold text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
               />
             </label>
 
-            <label className="block space-y-1">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#65676B] uppercase tracking-wider">
-                <Pencil className="h-3.5 w-3.5" />
+            <label className="block space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#A1A1AA] uppercase tracking-wider">
+                <Pencil className="h-3.5 w-3.5 text-[#E6A93C]" />
                 Bio
               </span>
               <textarea
@@ -269,20 +269,20 @@ export function EditProfileSheet({
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
                 placeholder="Describe yourself, favorite genres, or cinema mood..."
-                className="w-full rounded-xl border border-black/15 bg-[#F7F8FA] px-3.5 py-2.5 text-sm text-[#050505] focus:border-[#1877F2] focus:bg-white focus:outline-none resize-none"
+                className="w-full rounded-xl border border-white/[0.1] bg-[#14141C] px-3.5 py-2.5 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none resize-none"
               />
             </label>
           </div>
 
-          <hr className="border-black/10" />
+          <hr className="border-white/[0.08]" />
 
           {/* Details: Birthday, Location, Relationship */}
-          <div className="space-y-3">
-            <h2 className="text-base font-bold text-[#050505]">Personal details</h2>
+          <div className="space-y-3.5">
+            <h2 className="text-base font-bold text-[#FAFAFA]">Personal details</h2>
 
-            <label className="block space-y-1">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#65676B]">
-                <Cake className="h-3.5 w-3.5 text-[#1877F2]" />
+            <label className="block space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#A1A1AA]">
+                <Cake className="h-3.5 w-3.5 text-[#E6A93C]" />
                 Birthday
               </span>
               <input
@@ -291,13 +291,13 @@ export function EditProfileSheet({
                 value={birthday}
                 onChange={(e) => setBirthday(e.target.value)}
                 placeholder="e.g. 1 March 2001"
-                className="w-full rounded-xl border border-black/15 bg-[#F7F8FA] px-3.5 py-2.5 text-sm text-[#050505] focus:border-[#1877F2] focus:bg-white focus:outline-none"
+                className="w-full rounded-xl border border-white/[0.1] bg-[#14141C] px-3.5 py-2.5 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
               />
             </label>
 
-            <label className="block space-y-1">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#65676B]">
-                <MapPin className="h-3.5 w-3.5 text-rose-500" />
+            <label className="block space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#A1A1AA]">
+                <MapPin className="h-3.5 w-3.5 text-rose-400" />
                 Location
               </span>
               <input
@@ -306,23 +306,23 @@ export function EditProfileSheet({
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
                 placeholder="e.g. Lagos, Nigeria"
-                className="w-full rounded-xl border border-black/15 bg-[#F7F8FA] px-3.5 py-2.5 text-sm text-[#050505] focus:border-[#1877F2] focus:bg-white focus:outline-none"
+                className="w-full rounded-xl border border-white/[0.1] bg-[#14141C] px-3.5 py-2.5 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
               />
             </label>
 
-            <label className="block space-y-1">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#65676B]">
-                <Heart className="h-3.5 w-3.5 text-pink-500" />
+            <label className="block space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#A1A1AA]">
+                <Heart className="h-3.5 w-3.5 text-pink-400" />
                 Relationship status
               </span>
               <select
                 value={relationship}
                 onChange={(e) => setRelationship(e.target.value)}
-                className="w-full rounded-xl border border-black/15 bg-[#F7F8FA] px-3.5 py-2.5 text-sm text-[#050505] focus:border-[#1877F2] focus:bg-white focus:outline-none cursor-pointer"
+                className="w-full rounded-xl border border-white/[0.1] bg-[#14141C] px-3.5 py-2.5 text-sm text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none cursor-pointer"
               >
-                <option value="">Not specified</option>
+                <option value="" className="bg-[#14141C]">Not specified</option>
                 {RELATIONSHIP_OPTIONS.filter(Boolean).map((opt) => (
-                  <option key={opt} value={opt}>
+                  <option key={opt} value={opt} className="bg-[#14141C]">
                     {opt}
                   </option>
                 ))}

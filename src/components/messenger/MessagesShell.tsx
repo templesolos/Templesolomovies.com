@@ -556,8 +556,8 @@ export function MessagesShell({
   // If guest / not signed in
   if (!user) {
     return (
-      <section className="mx-auto w-full max-w-[440px] min-h-[calc(100dvh-130px)] sm:my-4 sm:rounded-3xl sm:border sm:border-[#27272A] bg-[#09090B] p-6 flex flex-col items-center justify-center text-center space-y-4">
-        <div className="flex h-16 w-16 items-center justify-center rounded-full bg-[#0084FF]/15 text-[#0084FF]">
+      <section className="mx-auto w-full max-w-3xl min-h-[calc(100dvh-130px)] sm:my-4 sm:rounded-3xl studio-glass border border-white/[0.1] bg-[#07070A] p-6 flex flex-col items-center justify-center text-center space-y-4">
+        <div className="flex h-16 w-16 items-center justify-center rounded-full border border-[#E6A93C]/35 bg-[#E6A93C]/15 text-[#F5C563]">
           <MessageCircle className="h-8 w-8" />
         </div>
         <h1 className="font-display text-xl font-bold text-[#FAFAFA]">Messages &amp; Friends</h1>
@@ -568,14 +568,14 @@ export function MessagesShell({
           <button
             type="button"
             onClick={onBack}
-            className="min-h-[44px] rounded-xl border border-[#27272A] px-4 py-2 text-xs font-semibold text-[#D4D4D8] cursor-pointer"
+            className="min-h-[44px] rounded-xl border border-white/[0.12] px-4 py-2 text-xs font-semibold text-[#D4D4D8] hover:border-white/25 cursor-pointer"
           >
             Back
           </button>
           <button
             type="button"
             onClick={onRequireAuth}
-            className="min-h-[44px] rounded-xl bg-[#0084FF] px-5 py-2 text-xs font-bold text-white hover:bg-[#0073E6] cursor-pointer"
+            className="studio-btn-gold min-h-[44px] rounded-xl px-5 py-2 text-xs font-bold cursor-pointer"
           >
             Sign in with Google
           </button>
@@ -987,7 +987,7 @@ export function MessagesShell({
   return (
     <section
       aria-label="Messages"
-      className="mx-auto w-full max-w-[440px] min-h-[calc(100dvh-124px)] sm:my-4 sm:h-[calc(100dvh-110px)] sm:rounded-3xl sm:border sm:border-[#27272A] bg-[#09090B] shadow-2xl overflow-hidden flex flex-col relative"
+      className="mx-auto w-full max-w-3xl min-h-[calc(100dvh-124px)] sm:my-4 sm:h-[calc(100dvh-110px)] sm:rounded-3xl studio-glass sm:border sm:border-white/[0.1] bg-[#07070A] shadow-2xl overflow-hidden flex flex-col relative"
     >
       {/* ================================================================
           CHAT SCREEN (WHEN A CONVERSATION IS OPEN)
@@ -995,7 +995,7 @@ export function MessagesShell({
       {selectedPartner ? (
         <div className="flex h-full flex-col flex-1 min-h-0">
           {/* Chat Header */}
-          <div className="flex items-center justify-between gap-2 border-b border-[#27272A] bg-[#09090B] px-2.5 py-2.5 shrink-0">
+          <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0B0B10]/90 backdrop-blur-md px-3 py-2.5 shrink-0">
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <button
                 type="button"
@@ -1004,7 +1004,7 @@ export function MessagesShell({
                   setReactionTargetId(null);
                 }}
                 aria-label="Back to messages"
-                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer shrink-0"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#F5C563] hover:bg-white/[0.06] cursor-pointer shrink-0"
               >
                 <ArrowLeft className="h-5 w-5" />
               </button>
@@ -1041,24 +1041,24 @@ export function MessagesShell({
               </button>
             </div>
 
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => void startOneToOneCall(selectedPartner, 'audio')}
                 aria-label="Audio call"
                 title="Voice Call"
-                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.04] text-[#F5C563] hover:border-[#E6A93C]/50 hover:bg-[#E6A93C]/12 transition-colors cursor-pointer"
               >
-                <Phone className="h-5 w-5" />
+                <Phone className="h-4.5 w-4.5" />
               </button>
               <button
                 type="button"
                 onClick={() => void startOneToOneCall(selectedPartner, 'video')}
                 aria-label="Video call"
                 title="Video Call"
-                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.04] text-[#F5C563] hover:border-[#E6A93C]/50 hover:bg-[#E6A93C]/12 transition-colors cursor-pointer"
               >
-                <Video className="h-5 w-5" />
+                <Video className="h-4.5 w-4.5" />
               </button>
             </div>
           </div>
@@ -1066,11 +1066,11 @@ export function MessagesShell({
           {/* Messages List */}
           <div
             onClick={() => setReactionTargetId(null)}
-            className="flex-1 overflow-y-auto px-3 py-3 space-y-2 bg-[#09090B]"
+            className="flex-1 overflow-y-auto px-3.5 sm:px-5 py-4 space-y-2.5 bg-[#07070A]"
           >
               {!partnerIsAcceptedFriend ? (
               <div className="py-16 text-center space-y-3 px-4">
-                <Users className="mx-auto h-8 w-8 text-[#0084FF]" />
+                <Users className="mx-auto h-8 w-8 text-[#F5C563]" />
                 <p className="text-sm font-bold text-[#FAFAFA]">Friends-Only Messaging</p>
                 <p className="text-xs text-[#A1A1AA]">
                   Only accepted friends can message each other on Temple Messenger.
@@ -1081,7 +1081,7 @@ export function MessagesShell({
                     onSelectPartner(null);
                     setTab('friends');
                   }}
-                  className="min-h-[48px] rounded-xl bg-[#0084FF] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                  className="studio-btn-gold min-h-[46px] rounded-xl px-5 py-2 text-xs font-bold cursor-pointer"
                 >
                   Open Friends
                 </button>
@@ -1095,7 +1095,7 @@ export function MessagesShell({
                 <button
                   type="button"
                   onClick={() => setMessagesRetryTick((t) => t + 1)}
-                  className="min-h-[48px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-[#09090B] text-xs font-semibold text-amber-300 hover:bg-amber-950/60 cursor-pointer shrink-0"
+                  className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-[#09090B] text-xs font-semibold text-amber-300 hover:bg-amber-950/60 cursor-pointer shrink-0"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   <span>Retry</span>
@@ -1103,9 +1103,9 @@ export function MessagesShell({
               </div>
             ) : loadingMessages ? (
               <div className="space-y-3 py-4 animate-pulse">
-                <div className="h-10 w-2/3 rounded-2xl bg-[#18181B]" />
-                <div className="ml-auto h-10 w-1/2 rounded-2xl bg-[#0084FF]/25" />
-                <div className="h-14 w-3/4 rounded-2xl bg-[#18181B]" />
+                <div className="h-10 w-2/3 rounded-2xl bg-[#13131C]" />
+                <div className="ml-auto h-10 w-1/2 rounded-2xl bg-[#282010]/70" />
+                <div className="h-14 w-3/4 rounded-2xl bg-[#13131C]" />
               </div>
             ) : renderedMessages.length === 0 ? (
               <div className="py-12 text-center space-y-2.5">
@@ -1202,20 +1202,20 @@ export function MessagesShell({
                             bigEmoji
                               ? 'px-1 py-0.5 text-4xl leading-none bg-transparent'
                               : isMine
-                                ? 'rounded-2xl rounded-br-md bg-[#0084FF] text-white px-3.5 py-2'
-                                : 'rounded-2xl rounded-bl-md bg-[#E4E6EB] text-[#09090B] px-3.5 py-2'
-                          } ${msg.optimistic ? 'opacity-75' : ''} space-y-2 shadow-xs`}
+                                ? 'rounded-2xl rounded-br-md bg-gradient-to-br from-[#282010] to-[#1A140A] border border-[#E6A93C]/45 text-[#FAFAFA] px-3.5 py-2'
+                                : 'rounded-2xl rounded-bl-md bg-[#13131C] border border-white/[0.09] text-[#FAFAFA] px-3.5 py-2'
+                          } ${msg.optimistic ? 'opacity-75' : ''} space-y-2 shadow-sm`}
                         >
                           {/* Quoted Status Reply */}
                           {msg.statusReplyRef && (
                             <div
-                              className={`rounded-xl px-2.5 py-1.5 text-[11px] ${
+                              className={`rounded-xl px-2.5 py-1.5 text-[11px] border-l-2 border-[#E6A93C] ${
                                 isMine
-                                  ? 'bg-black/20 text-white/90'
-                                  : 'bg-black/10 text-zinc-800'
+                                  ? 'bg-black/30 text-[#FAFAFA]/90'
+                                  : 'bg-white/[0.06] text-[#D4D4D8]'
                               }`}
                             >
-                              <p className="font-bold opacity-80">
+                              <p className="font-bold text-[#F5C563]">
                                 Replied to status
                               </p>
                               <p className="truncate">{msg.statusReplyRef.previewText}</p>
@@ -1252,8 +1252,8 @@ export function MessagesShell({
                             <button
                               type="button"
                               onClick={() => onOpenMovieById(msg.sharedMovie!.movieId)}
-                              className={`flex w-full items-center gap-2.5 rounded-xl p-2 text-left cursor-pointer ${
-                                isMine ? 'bg-black/20' : 'bg-white/75'
+                              className={`flex w-full items-center gap-2.5 rounded-xl p-2 text-left transition-colors cursor-pointer ${
+                                isMine ? 'bg-black/25 hover:bg-black/35' : 'bg-white/[0.06] hover:bg-white/[0.1]'
                               }`}
                             >
                               <img
@@ -1262,10 +1262,10 @@ export function MessagesShell({
                                 className="h-12 w-9 rounded object-cover shrink-0"
                               />
                               <div className="min-w-0">
-                                <p className="text-xs font-bold truncate">
+                                <p className="text-xs font-bold text-[#FAFAFA] truncate">
                                   {msg.sharedMovie.title}
                                 </p>
-                                <p className="text-[10px] opacity-80">
+                                <p className="text-[10px] text-[#A1A1AA]">
                                   {msg.sharedMovie.genre} · {msg.sharedMovie.year}
                                 </p>
                               </div>
@@ -1277,17 +1277,17 @@ export function MessagesShell({
                             <button
                               type="button"
                               onClick={() => onOpenReelId(msg.sharedReel!.reelId)}
-                              className={`flex w-full items-center gap-2 rounded-xl p-2 text-left cursor-pointer ${
-                                isMine ? 'bg-black/20' : 'bg-white/75'
+                              className={`flex w-full items-center gap-2 rounded-xl p-2 text-left transition-colors cursor-pointer ${
+                                isMine ? 'bg-black/25 hover:bg-black/35' : 'bg-white/[0.06] hover:bg-white/[0.1]'
                               }`}
                             >
-                              <Clapperboard className="h-4 w-4 shrink-0" />
+                              <Clapperboard className="h-4 w-4 text-[#F5C563] shrink-0" />
                               <div className="min-w-0">
-                                <p className="text-xs font-bold truncate">
+                                <p className="text-xs font-bold text-[#FAFAFA] truncate">
                                   Reel by {msg.sharedReel.authorName}
                                 </p>
                                 {msg.sharedReel.caption && (
-                                  <p className="text-[10px] opacity-80 truncate">
+                                  <p className="text-[10px] text-[#A1A1AA] truncate">
                                     {msg.sharedReel.caption}
                                   </p>
                                 )}
@@ -1326,19 +1326,19 @@ export function MessagesShell({
                               msg.callHistory?.status === 'declined' ||
                               msg.callHistory?.status === 'busy' ||
                               msg.callHistory?.status === 'cancelled' ? (
-                                <PhoneMissed className="h-4 w-4 text-red-400 shrink-0" />
+                                <PhoneMissed className="h-4 w-4 text-rose-400 shrink-0" />
                               ) : msg.callHistory?.mode === 'video' ? (
-                                <Video className="h-4 w-4 shrink-0" />
+                                <Video className="h-4 w-4 text-[#F5C563] shrink-0" />
                               ) : (
-                                <Phone className="h-4 w-4 shrink-0" />
+                                <Phone className="h-4 w-4 text-[#F5C563] shrink-0" />
                               )}
                               <div className="min-w-0">
-                                <p className="text-xs font-bold leading-snug">{msg.content}</p>
+                                <p className="text-xs font-bold leading-snug text-[#FAFAFA]">{msg.content}</p>
                                 {(msg.callHistory?.status === 'missed' ||
                                   msg.callHistory?.status === 'declined' ||
                                   msg.callHistory?.status === 'busy' ||
                                   msg.callHistory?.status === 'cancelled') && (
-                                  <p className="text-[10px] opacity-80">Tap to call back</p>
+                                  <p className="text-[10px] text-[#A1A1AA]">Tap to call back</p>
                                 )}
                               </div>
                             </button>
@@ -1346,7 +1346,7 @@ export function MessagesShell({
 
                           {/* Text */}
                           {msg.deleted ? (
-                            <p className={`italic text-xs ${isMine ? 'text-white/75' : 'text-[#52525B]'}`}>
+                            <p className={`italic text-xs ${isMine ? 'text-[#A1A1AA]' : 'text-[#71717A]'}`}>
                               [Message deleted]
                             </p>
                           ) : msg.content && msg.type !== 'call_log' && msg.type !== 'voice_note' ? (
@@ -1425,11 +1425,11 @@ export function MessagesShell({
                   avatarUrl={selectedPartner.avatarUrl}
                   size="xs"
                 />
-                <div className="rounded-2xl rounded-bl-md bg-[#E4E6EB] px-3.5 py-2.5 text-xs font-medium text-[#52525B] flex items-center gap-1">
-                  <span className="h-1.5 w-1.5 rounded-full bg-zinc-500 animate-bounce" />
-                  <span className="h-1.5 w-1.5 rounded-full bg-zinc-500 animate-bounce [animation-delay:120ms]" />
-                  <span className="h-1.5 w-1.5 rounded-full bg-zinc-500 animate-bounce [animation-delay:240ms]" />
-                  <span className="ml-1 text-[11px]">typing...</span>
+                <div className="rounded-2xl rounded-bl-md bg-[#13131C] border border-white/[0.09] px-3.5 py-2.5 text-xs font-medium text-[#D4D4D8] flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#E6A93C] animate-bounce" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#E6A93C] animate-bounce [animation-delay:120ms]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#E6A93C] animate-bounce [animation-delay:240ms]" />
+                  <span className="ml-1 text-[11px] text-[#A1A1AA]">typing...</span>
                 </div>
               </div>
             )}
@@ -1439,14 +1439,14 @@ export function MessagesShell({
 
           {/* Attachment upload progress */}
           {uploadingMediaPct !== null && (
-            <div className="border-t border-[#27272A] bg-[#111114] px-3 py-2 space-y-1">
+            <div className="border-t border-white/[0.08] bg-[#0B0B10] px-3 py-2 space-y-1">
               <div className="flex items-center justify-between text-[11px] text-[#A1A1AA]">
                 <span>Uploading attachment...</span>
                 <span className="font-mono">{uploadingMediaPct}%</span>
               </div>
               <div className="h-1 w-full rounded-full bg-[#27272A] overflow-hidden">
                 <div
-                  className="h-full bg-[#0084FF] transition-all"
+                  className="h-full bg-[#E6A93C] transition-all"
                   style={{ width: `${uploadingMediaPct}%` }}
                 />
               </div>
@@ -1455,13 +1455,13 @@ export function MessagesShell({
 
           {/* Emoji Picker Tray */}
           {emojiPickerOpen && (
-            <div className="border-t border-[#27272A] bg-[#111114] px-3 py-2 flex items-center justify-between gap-1 overflow-x-auto">
+            <div className="border-t border-white/[0.08] bg-[#0B0B10] px-3 py-2 flex items-center justify-between gap-1 overflow-x-auto">
               {COMPOSER_EMOJIS.map((emoji) => (
                 <button
                   key={emoji}
                   type="button"
                   onClick={() => handleTypingChange(`${composerText}${emoji}`)}
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full text-xl hover:bg-[#18181B] cursor-pointer"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full text-xl hover:bg-white/[0.08] cursor-pointer"
                 >
                   {emoji}
                 </button>
@@ -1471,13 +1471,13 @@ export function MessagesShell({
 
           {/* "+" Attachment Drawer */}
           {attachMenuOpen && (
-            <div className="border-t border-[#27272A] bg-[#111114] px-3 py-2.5 grid grid-cols-2 gap-2">
+            <div className="border-t border-white/[0.08] bg-[#0B0B10] px-3 py-2.5 grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => mediaInputRef.current?.click()}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#27272A] bg-[#09090B] text-xs font-semibold text-[#FAFAFA] hover:border-[#0084FF] cursor-pointer"
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.1] bg-[#07070A] text-xs font-semibold text-[#FAFAFA] hover:border-[#E6A93C] cursor-pointer"
               >
-                <ImagePlus className="h-4 w-4 text-[#0084FF]" />
+                <ImagePlus className="h-4 w-4 text-[#F5C563]" />
                 <span>Photo / Video</span>
               </button>
               <button
@@ -1486,9 +1486,9 @@ export function MessagesShell({
                   setAttachMenuOpen(false);
                   setMoviePickerOpen(true);
                 }}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#27272A] bg-[#09090B] text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.1] bg-[#07070A] text-xs font-semibold text-[#FAFAFA] hover:border-[#E6A93C] cursor-pointer"
               >
-                <Film className="h-4 w-4 text-[#E5A93B]" />
+                <Film className="h-4 w-4 text-[#F5C563]" />
                 <span>Share Movie</span>
               </button>
             </div>
@@ -1506,7 +1506,7 @@ export function MessagesShell({
           {partnerIsAcceptedFriend && (
             <form
               onSubmit={(e) => void handleSubmitChatText(e)}
-              className="flex items-center gap-1.5 border-t border-[#27272A] bg-[#09090B] px-2.5 py-2 shrink-0"
+              className="flex items-center gap-1.5 border-t border-white/[0.08] bg-[#0B0B10]/90 backdrop-blur-md px-2.5 py-2 shrink-0"
             >
               {!voiceRecordingActive && (
                 <>
@@ -1517,7 +1517,7 @@ export function MessagesShell({
                       setEmojiPickerOpen(false);
                     }}
                     aria-label="Attachments"
-                    className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full bg-[#0084FF] text-white hover:bg-[#0073E6] cursor-pointer shrink-0"
+                    className="studio-btn-gold min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full cursor-pointer shrink-0"
                   >
                     <Plus className={`h-5 w-5 transition-transform ${attachMenuOpen ? 'rotate-45' : ''}`} />
                   </button>
@@ -1530,7 +1530,7 @@ export function MessagesShell({
                       placeholder="Message"
                       ariaLabel="Message"
                       placement="top"
-                      className="w-full min-h-[48px] rounded-full border border-[#27272A] bg-[#18181B] pl-4 pr-10 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+                      className="w-full min-h-[48px] rounded-full border border-white/[0.1] bg-[#13131C] pl-4 pr-10 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                     />
                     <button
                       type="button"
@@ -1539,7 +1539,7 @@ export function MessagesShell({
                         setAttachMenuOpen(false);
                       }}
                       aria-label="Emoji"
-                      className="absolute right-1.5 h-8 w-8 inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#27272A]/60 cursor-pointer"
+                      className="absolute right-1.5 h-8 w-8 inline-flex items-center justify-center rounded-full text-[#F5C563] hover:bg-white/[0.08] cursor-pointer"
                     >
                       <Smile className="h-5 w-5" />
                     </button>
@@ -1552,7 +1552,7 @@ export function MessagesShell({
                   type="submit"
                   disabled={sending}
                   aria-label="Send message"
-                  className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer shrink-0"
+                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#F5C563] hover:bg-white/[0.08] cursor-pointer shrink-0"
                 >
                   {sending ? (
                     <Loader2 className="h-5 w-5 animate-spin" />
@@ -1577,7 +1577,7 @@ export function MessagesShell({
         ================================================================ */
         <div className="flex h-full flex-col flex-1 min-h-0">
           {/* Group Header */}
-          <div className="flex items-center justify-between gap-2 border-b border-[#27272A] bg-[#09090B] px-2.5 py-2.5 shrink-0">
+          <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0B0B10]/90 backdrop-blur-md px-3 py-2.5 shrink-0">
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <button
                 type="button"
@@ -1586,13 +1586,13 @@ export function MessagesShell({
                   setReactionTargetId(null);
                 }}
                 aria-label="Back to messages"
-                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer shrink-0"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#F5C563] hover:bg-white/[0.06] cursor-pointer shrink-0"
               >
                 <ArrowLeft className="h-5 w-5" />
               </button>
 
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                <div className="h-10 w-10 rounded-full bg-[#0084FF]/20 text-[#0084FF] flex items-center justify-center shrink-0">
+                <div className="h-10 w-10 rounded-full border border-[#E6A93C]/35 bg-[#E6A93C]/15 text-[#F5C563] flex items-center justify-center shrink-0">
                   <Users className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
@@ -1606,24 +1606,24 @@ export function MessagesShell({
               </div>
             </div>
 
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => void startGroupCall(selectedGroup, 'audio')}
                 aria-label="Group audio call"
                 title="Group Voice Call"
-                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.04] text-[#F5C563] hover:border-[#E6A93C]/50 hover:bg-[#E6A93C]/12 transition-colors cursor-pointer"
               >
-                <Phone className="h-5 w-5" />
+                <Phone className="h-4.5 w-4.5" />
               </button>
               <button
                 type="button"
                 onClick={() => void startGroupCall(selectedGroup, 'video')}
                 aria-label="Group video call"
                 title="Group Video Call"
-                className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.04] text-[#F5C563] hover:border-[#E6A93C]/50 hover:bg-[#E6A93C]/12 transition-colors cursor-pointer"
               >
-                <Video className="h-5 w-5" />
+                <Video className="h-4.5 w-4.5" />
               </button>
             </div>
           </div>
@@ -1631,7 +1631,7 @@ export function MessagesShell({
           {/* Group Messages List */}
           <div
             onClick={() => setReactionTargetId(null)}
-            className="flex-1 overflow-y-auto px-3 py-3 space-y-2 bg-[#09090B]"
+            className="flex-1 overflow-y-auto px-3.5 sm:px-5 py-4 space-y-2.5 bg-[#07070A]"
           >
             {groupMessagesError ? (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-200">
@@ -1642,7 +1642,7 @@ export function MessagesShell({
                 <button
                   type="button"
                   onClick={() => setGroupRetryTick((t) => t + 1)}
-                  className="min-h-[48px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-[#09090B] text-xs font-semibold text-amber-300 hover:bg-amber-950/60 cursor-pointer shrink-0"
+                  className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-[#09090B] text-xs font-semibold text-amber-300 hover:bg-amber-950/60 cursor-pointer shrink-0"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   <span>Retry</span>
@@ -1650,12 +1650,12 @@ export function MessagesShell({
               </div>
             ) : loadingGroupMessages ? (
               <div className="space-y-3 py-4 animate-pulse">
-                <div className="h-10 w-2/3 rounded-2xl bg-[#18181B]" />
-                <div className="ml-auto h-10 w-1/2 rounded-2xl bg-[#0084FF]/25" />
+                <div className="h-10 w-2/3 rounded-2xl bg-[#13131C]" />
+                <div className="ml-auto h-10 w-1/2 rounded-2xl bg-[#282010]/70" />
               </div>
             ) : renderedGroupMessages.length === 0 ? (
               <div className="py-12 text-center space-y-2">
-                <Users className="h-10 w-10 mx-auto text-[#0084FF]" />
+                <Users className="h-10 w-10 mx-auto text-[#F5C563]" />
                 <p className="font-display text-sm font-bold text-[#FAFAFA]">{selectedGroup.name}</p>
                 <p className="text-xs text-[#71717A] max-w-[240px] mx-auto">
                   Start chatting, send voice notes, or start a group voice or video call (up to 8 participants).
@@ -1742,9 +1742,9 @@ export function MessagesShell({
                             bigEmoji
                               ? 'px-1 py-0.5 text-4xl leading-none bg-transparent'
                               : isMine
-                                ? 'rounded-2xl rounded-br-md bg-[#0084FF] text-white px-3.5 py-2'
-                                : 'rounded-2xl rounded-bl-md bg-[#E4E6EB] text-[#09090B] px-3.5 py-2'
-                          } ${msg.optimistic ? 'opacity-75' : ''} space-y-2 shadow-xs`}
+                                ? 'rounded-2xl rounded-br-md bg-gradient-to-br from-[#282010] to-[#1A140A] border border-[#E6A93C]/45 text-[#FAFAFA] px-3.5 py-2'
+                                : 'rounded-2xl rounded-bl-md bg-[#13131C] border border-white/[0.09] text-[#FAFAFA] px-3.5 py-2'
+                          } ${msg.optimistic ? 'opacity-75' : ''} space-y-2 shadow-sm`}
                         >
                           {msg.type === 'image' && msg.mediaUrl && (
                             <button
@@ -1773,8 +1773,8 @@ export function MessagesShell({
                             <button
                               type="button"
                               onClick={() => onOpenMovieById(msg.sharedMovie!.movieId)}
-                              className={`flex w-full items-center gap-2.5 rounded-xl p-2 text-left cursor-pointer ${
-                                isMine ? 'bg-black/20' : 'bg-white/75'
+                              className={`flex w-full items-center gap-2.5 rounded-xl p-2 text-left transition-colors cursor-pointer ${
+                                isMine ? 'bg-black/25 hover:bg-black/35' : 'bg-white/[0.06] hover:bg-white/[0.1]'
                               }`}
                             >
                               <img
@@ -1783,8 +1783,8 @@ export function MessagesShell({
                                 className="h-12 w-9 rounded object-cover shrink-0"
                               />
                               <div className="min-w-0">
-                                <p className="text-xs font-bold truncate">{msg.sharedMovie.title}</p>
-                                <p className="text-[10px] opacity-80">
+                                <p className="text-xs font-bold text-[#FAFAFA] truncate">{msg.sharedMovie.title}</p>
+                                <p className="text-[10px] text-[#A1A1AA]">
                                   {msg.sharedMovie.genre} · {msg.sharedMovie.year}
                                 </p>
                               </div>
@@ -1820,24 +1820,24 @@ export function MessagesShell({
                               msg.callHistory?.status === 'declined' ||
                               msg.callHistory?.status === 'busy' ||
                               msg.callHistory?.status === 'cancelled' ? (
-                                <PhoneMissed className="h-4 w-4 text-red-400 shrink-0" />
+                                <PhoneMissed className="h-4 w-4 text-rose-400 shrink-0" />
                               ) : msg.callHistory?.mode === 'video' ? (
-                                <Video className="h-4 w-4 shrink-0" />
+                                <Video className="h-4 w-4 text-[#F5C563] shrink-0" />
                               ) : (
-                                <Phone className="h-4 w-4 shrink-0" />
+                                <Phone className="h-4 w-4 text-[#F5C563] shrink-0" />
                               )}
                               <div className="min-w-0">
-                                <p className="text-xs font-bold leading-snug">{msg.content}</p>
+                                <p className="text-xs font-bold leading-snug text-[#FAFAFA]">{msg.content}</p>
                                 {(msg.callHistory?.status === 'missed' ||
                                   msg.callHistory?.status === 'declined') && (
-                                  <p className="text-[10px] opacity-80">Tap to start call</p>
+                                  <p className="text-[10px] text-[#A1A1AA]">Tap to start call</p>
                                 )}
                               </div>
                             </button>
                           )}
 
                           {msg.deleted ? (
-                            <p className={`italic text-xs ${isMine ? 'text-white/75' : 'text-[#52525B]'}`}>
+                            <p className={`italic text-xs ${isMine ? 'text-[#A1A1AA]' : 'text-[#71717A]'}`}>
                               [Message deleted]
                             </p>
                           ) : msg.content && msg.type !== 'call_log' && msg.type !== 'voice_note' ? (
@@ -1890,25 +1890,25 @@ export function MessagesShell({
           </div>
 
           {uploadingMediaPct !== null && (
-            <div className="border-t border-[#27272A] bg-[#111114] px-3 py-2 space-y-1">
+            <div className="border-t border-white/[0.08] bg-[#0B0B10] px-3 py-2 space-y-1">
               <div className="flex items-center justify-between text-[11px] text-[#A1A1AA]">
                 <span>Uploading attachment...</span>
                 <span className="font-mono">{uploadingMediaPct}%</span>
               </div>
               <div className="h-1 w-full rounded-full bg-[#27272A] overflow-hidden">
-                <div className="h-full bg-[#0084FF] transition-all" style={{ width: `${uploadingMediaPct}%` }} />
+                <div className="h-full bg-[#E6A93C] transition-all" style={{ width: `${uploadingMediaPct}%` }} />
               </div>
             </div>
           )}
 
           {emojiPickerOpen && (
-            <div className="border-t border-[#27272A] bg-[#111114] px-3 py-2 flex items-center justify-between gap-1 overflow-x-auto">
+            <div className="border-t border-white/[0.08] bg-[#0B0B10] px-3 py-2 flex items-center justify-between gap-1 overflow-x-auto">
               {COMPOSER_EMOJIS.map((emoji) => (
                 <button
                   key={emoji}
                   type="button"
                   onClick={() => setComposerText((prev) => `${prev}${emoji}`)}
-                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full text-xl hover:bg-[#18181B] cursor-pointer"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full text-xl hover:bg-white/[0.08] cursor-pointer"
                 >
                   {emoji}
                 </button>
@@ -1917,13 +1917,13 @@ export function MessagesShell({
           )}
 
           {attachMenuOpen && (
-            <div className="border-t border-[#27272A] bg-[#111114] px-3 py-2.5 grid grid-cols-2 gap-2">
+            <div className="border-t border-white/[0.08] bg-[#0B0B10] px-3 py-2.5 grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => mediaInputRef.current?.click()}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#27272A] bg-[#09090B] text-xs font-semibold text-[#FAFAFA] hover:border-[#0084FF] cursor-pointer"
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.1] bg-[#07070A] text-xs font-semibold text-[#FAFAFA] hover:border-[#E6A93C] cursor-pointer"
               >
-                <ImagePlus className="h-4 w-4 text-[#0084FF]" />
+                <ImagePlus className="h-4 w-4 text-[#F5C563]" />
                 <span>Photo / Video</span>
               </button>
               <button
@@ -1932,9 +1932,9 @@ export function MessagesShell({
                   setAttachMenuOpen(false);
                   setMoviePickerOpen(true);
                 }}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#27272A] bg-[#09090B] text-xs font-semibold text-[#FAFAFA] hover:border-[#E5A93B] cursor-pointer"
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.1] bg-[#07070A] text-xs font-semibold text-[#FAFAFA] hover:border-[#E6A93C] cursor-pointer"
               >
-                <Film className="h-4 w-4 text-[#E5A93B]" />
+                <Film className="h-4 w-4 text-[#F5C563]" />
                 <span>Share Movie</span>
               </button>
             </div>
@@ -1951,7 +1951,7 @@ export function MessagesShell({
           {/* Group Composer */}
           <form
             onSubmit={(e) => void handleSubmitChatText(e)}
-            className="flex items-center gap-1.5 border-t border-[#27272A] bg-[#09090B] px-2.5 py-2 shrink-0"
+            className="flex items-center gap-1.5 border-t border-white/[0.08] bg-[#0B0B10]/90 backdrop-blur-md px-2.5 py-2 shrink-0"
           >
             {!voiceRecordingActive && (
               <>
@@ -1962,7 +1962,7 @@ export function MessagesShell({
                     setEmojiPickerOpen(false);
                   }}
                   aria-label="Attachments"
-                  className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full bg-[#0084FF] text-white hover:bg-[#0073E6] cursor-pointer shrink-0"
+                  className="studio-btn-gold min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full cursor-pointer shrink-0"
                 >
                   <Plus className={`h-5 w-5 transition-transform ${attachMenuOpen ? 'rotate-45' : ''}`} />
                 </button>
@@ -1975,7 +1975,7 @@ export function MessagesShell({
                     placeholder={`Message ${selectedGroup.name}`}
                     ariaLabel={`Message ${selectedGroup.name}`}
                     placement="top"
-                    className="w-full min-h-[48px] rounded-full border border-[#27272A] bg-[#18181B] pl-4 pr-10 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+                    className="w-full min-h-[48px] rounded-full border border-white/[0.1] bg-[#13131C] pl-4 pr-10 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                   />
                   <button
                     type="button"
@@ -1984,7 +1984,7 @@ export function MessagesShell({
                       setAttachMenuOpen(false);
                     }}
                     aria-label="Emoji"
-                    className="absolute right-1.5 h-8 w-8 inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#27272A]/60 cursor-pointer"
+                    className="absolute right-1.5 h-8 w-8 inline-flex items-center justify-center rounded-full text-[#F5C563] hover:bg-white/[0.08] cursor-pointer"
                   >
                     <Smile className="h-5 w-5" />
                   </button>
@@ -1997,7 +1997,7 @@ export function MessagesShell({
                 type="submit"
                 disabled={sending}
                 aria-label="Send message"
-                className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer shrink-0"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#F5C563] hover:bg-white/[0.08] cursor-pointer shrink-0"
               >
                 {sending ? (
                   <Loader2 className="h-5 w-5 animate-spin" />
@@ -2021,13 +2021,13 @@ export function MessagesShell({
         ================================================================ */
         <div className="flex h-full flex-col flex-1 min-h-0">
           {/* Top Bar */}
-          <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-[#27272A] bg-[#09090B] shrink-0">
+          <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-white/[0.08] bg-[#0B0B10]/90 backdrop-blur-md shrink-0">
             <div className="flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
                 onClick={tab === 'friends' ? () => setTab('inbox') : onBack}
                 aria-label="Back"
-                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#FAFAFA] hover:bg-[#18181B] cursor-pointer shrink-0"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#FAFAFA] hover:bg-white/[0.06] cursor-pointer shrink-0"
               >
                 <ArrowLeft className="h-5 w-5" />
               </button>
@@ -2036,16 +2036,16 @@ export function MessagesShell({
               </h1>
             </div>
 
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setTab((t) => (t === 'friends' ? 'inbox' : 'friends'))}
                 aria-label="Friends"
                 title="Friends & Requests"
-                className={`relative min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+                className={`relative min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                   tab === 'friends'
-                    ? 'bg-[#0084FF] text-white'
-                    : 'bg-[#18181B] text-[#FAFAFA] hover:bg-[#27272A]'
+                    ? 'bg-[#E6A93C] text-[#050507]'
+                    : 'bg-white/[0.06] text-[#FAFAFA] hover:bg-white/[0.12]'
                 }`}
               >
                 <Users className="h-4.5 w-4.5" />
@@ -2060,7 +2060,7 @@ export function MessagesShell({
                 type="button"
                 onClick={() => setSettingsOpen(true)}
                 aria-label="Messages settings"
-                className="relative min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full bg-[#18181B] text-[#FAFAFA] hover:bg-[#27272A] cursor-pointer"
+                className="relative min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full bg-white/[0.06] text-[#FAFAFA] hover:bg-white/[0.12] cursor-pointer"
               >
                 <Settings className="h-4.5 w-4.5" />
                 {gearBadgeCount > 0 && (
@@ -2084,10 +2084,10 @@ export function MessagesShell({
                   });
                 }}
                 aria-label="Search messages and friends"
-                className={`min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+                className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                   searchOpen
-                    ? 'bg-[#0084FF] text-white'
-                    : 'bg-[#18181B] text-[#FAFAFA] hover:bg-[#27272A]'
+                    ? 'bg-[#E6A93C] text-[#050507]'
+                    : 'bg-white/[0.06] text-[#FAFAFA] hover:bg-white/[0.12]'
                 }`}
               >
                 <Search className="h-4.5 w-4.5" />
@@ -2176,14 +2176,14 @@ export function MessagesShell({
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Search conversations and friends..."
-                      className="w-full rounded-full border border-[#27272A] bg-[#141418] py-2 pl-10 pr-4 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+                      className="w-full rounded-full border border-white/[0.1] bg-[#13131C] py-2 pl-10 pr-4 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                     />
                   </div>
                 </div>
               )}
 
               {/* Horizontal Scrolling Avatars Row: Your Note + Add Status + Friends & Pages */}
-              <div className="flex items-start gap-3 overflow-x-auto px-3.5 pt-5 pb-3 border-b border-[#27272A]/60 shrink-0">
+              <div className="flex items-start gap-3 overflow-x-auto px-3.5 pt-5 pb-3 border-b border-white/[0.06] shrink-0">
                 {/* Item 1: Your Note */}
                 <button
                   type="button"
@@ -2198,7 +2198,7 @@ export function MessagesShell({
                   </div>
                   <div
                     className={`rounded-full p-0.5 ${
-                      statusGroupIndexByUid.has(user.uid) ? 'ring-2 ring-[#0084FF]' : ''
+                      statusGroupIndexByUid.has(user.uid) ? 'ring-2 ring-[#E6A93C]' : ''
                     }`}
                   >
                     <UserAvatar
@@ -2218,7 +2218,7 @@ export function MessagesShell({
                   onClick={() => setStatusCreatorOpen(true)}
                   className="flex flex-col items-center gap-1.5 w-[68px] shrink-0 cursor-pointer group pt-2"
                 >
-                  <div className="h-14 w-14 rounded-full border-2 border-dashed border-[#0084FF] bg-[#0084FF]/10 flex items-center justify-center text-[#0084FF] group-hover:bg-[#0084FF]/20 transition-colors">
+                  <div className="h-14 w-14 rounded-full border-2 border-dashed border-[#E6A93C]/70 bg-[#E6A93C]/10 flex items-center justify-center text-[#F5C563] group-hover:bg-[#E6A93C]/20 transition-colors">
                     <Plus className="h-6 w-6" />
                   </div>
                   <span className="text-[11px] font-medium text-[#FAFAFA] truncate w-full text-center">
@@ -2233,20 +2233,20 @@ export function MessagesShell({
                     onClick={() => setStatusViewerGroupIdx(statusGroupIndexByUid.get(user.uid) ?? 0)}
                     className="flex flex-col items-center gap-1.5 w-[68px] shrink-0 cursor-pointer pt-2"
                   >
-                    <div className="rounded-full p-0.5 ring-2 ring-[#0084FF]">
+                    <div className="rounded-full p-0.5 ring-2 ring-[#E6A93C]">
                       <UserAvatar
                         name={currentUserInfo.displayName}
                         avatarUrl={currentUserInfo.avatarUrl}
                         size="lg"
                       />
                     </div>
-                    <span className="text-[11px] font-semibold text-[#60A5FA] truncate w-full text-center">
+                    <span className="text-[11px] font-semibold text-[#F5C563] truncate w-full text-center">
                       Your status
                     </span>
                   </button>
                 )}
 
-                {/* Accepted Friends Avatars (Blue Ring for Status, Green Dot for Online) */}
+                {/* Accepted Friends Avatars (Gold Ring for Status, Green Dot for Online) */}
                 {acceptedFriends.map((friend) => {
                   const statusIdx = statusGroupIndexByUid.get(friend.uid);
                   const hasStatus = statusIdx !== undefined;
@@ -2275,7 +2275,7 @@ export function MessagesShell({
                       <div className="relative">
                         <div
                           className={`rounded-full p-0.5 ${
-                            hasStatus ? 'ring-2 ring-[#0084FF]' : ''
+                            hasStatus ? 'ring-2 ring-[#E6A93C]' : ''
                           }`}
                         >
                           <UserAvatar name={friend.name} avatarUrl={friend.avatar} size="lg" />
@@ -2308,10 +2308,10 @@ export function MessagesShell({
               </div>
 
               {/* Conversation Rows */}
-              <div className="flex-1 divide-y divide-[#27272A]/40 pb-20">
+              <div className="flex-1 divide-y divide-white/[0.06] pb-20">
                 {visibleConversations.length === 0 && visibleGroups.length === 0 && matchingFriendsNotInList.length === 0 ? (
                   <div className="px-6 py-12 text-center space-y-3">
-                    <div className="mx-auto h-12 w-12 rounded-full bg-[#0084FF]/15 flex items-center justify-center text-[#0084FF]">
+                    <div className="mx-auto h-12 w-12 rounded-full border border-[#E6A93C]/35 bg-[#E6A93C]/15 flex items-center justify-center text-[#F5C563]">
                       <MessageCircle className="h-6 w-6" />
                     </div>
                     <p className="text-sm font-bold text-[#FAFAFA]">
@@ -2322,7 +2322,7 @@ export function MessagesShell({
                     <p className="text-xs text-[#71717A] max-w-[260px] mx-auto">
                       {acceptedFriends.length === 0
                         ? 'Only accepted friends can message each other and view statuses.'
-                        : 'Tap the blue + button below to message a friend or create a group chat.'}
+                        : 'Tap the + button below to message a friend or create a group chat.'}
                     </p>
                     <button
                       type="button"
@@ -2331,7 +2331,7 @@ export function MessagesShell({
                           ? setTab('friends')
                           : setNewChatPickerOpen(true)
                       }
-                      className="min-h-[42px] rounded-xl bg-[#0084FF] px-4 py-2 text-xs font-bold text-white hover:bg-[#0073E6] cursor-pointer"
+                      className="studio-btn-gold min-h-[44px] rounded-xl px-5 py-2 text-xs font-bold cursor-pointer"
                     >
                       {acceptedFriends.length === 0 ? 'Find Friends' : 'Start a Chat'}
                     </button>
@@ -2349,9 +2349,9 @@ export function MessagesShell({
                             onSelectPartner(null);
                             setSelectedGroupId(gRow.group.id);
                           }}
-                          className="flex w-full items-center gap-3 px-3.5 py-3 text-left hover:bg-[#111114] transition-colors cursor-pointer"
+                          className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-white/[0.04] transition-colors cursor-pointer"
                         >
-                          <div className="relative h-12 w-12 rounded-full bg-[#0084FF]/15 text-[#0084FF] flex items-center justify-center shrink-0">
+                          <div className="relative h-12 w-12 rounded-full border border-[#E6A93C]/35 bg-[#E6A93C]/15 text-[#F5C563] flex items-center justify-center shrink-0">
                             <Users className="h-5 w-5" />
                             <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-[#18181B] border border-[#27272A] px-1 text-[9px] font-bold text-[#FAFAFA]">
                               {gRow.group.participantUids.length}
@@ -2453,7 +2453,7 @@ export function MessagesShell({
                               </span>
                             ) : row.isMine && row.seen ? (
                               <CheckCircle2
-                                className="h-4 w-4 text-[#0084FF]"
+                                className="h-4 w-4 text-[#F5C563]"
                                 aria-label="Seen"
                               />
                             ) : null}
@@ -2474,7 +2474,7 @@ export function MessagesShell({
                             avatarUrl: friend.avatar,
                           })
                         }
-                        className="flex w-full items-center gap-3 px-3.5 py-3 text-left hover:bg-[#111114] transition-colors cursor-pointer"
+                        className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-white/[0.04] transition-colors cursor-pointer"
                       >
                         <div className="relative shrink-0">
                           <UserAvatar name={friend.name} avatarUrl={friend.avatar} size="lg" />
@@ -2486,7 +2486,7 @@ export function MessagesShell({
                           <p className="text-sm font-semibold text-[#FAFAFA] truncate">
                             {friend.name}
                           </p>
-                          <p className="text-xs text-[#0084FF]">Tap to start chatting</p>
+                          <p className="text-xs text-[#F5C563]">Tap to start chatting</p>
                         </div>
                       </button>
                     ))}
@@ -2494,13 +2494,13 @@ export function MessagesShell({
                 )}
               </div>
 
-              {/* Floating Blue "+" Button to Start New Chat */}
+              {/* Floating Gold "+" Button to Start New Chat */}
               <button
                 type="button"
                 onClick={() => setNewChatPickerOpen(true)}
                 aria-label="New message"
                 title="Start a new chat"
-                className="fixed bottom-20 lg:bottom-8 right-5 sm:absolute sm:bottom-5 sm:right-5 z-30 h-14 w-14 rounded-full bg-[#0084FF] text-white shadow-xl hover:bg-[#0073E6] active:scale-95 transition-all flex items-center justify-center cursor-pointer"
+                className="studio-btn-gold fixed bottom-20 lg:bottom-8 right-5 sm:absolute sm:bottom-5 sm:right-5 z-30 h-14 w-14 rounded-full shadow-[0_12px_32px_rgba(230,169,60,0.3)] active:scale-95 transition-all flex items-center justify-center cursor-pointer"
               >
                 <Plus className="h-6 w-6" />
               </button>
@@ -2544,7 +2544,7 @@ export function MessagesShell({
               onChange={(e) => setNoteDraft(e.target.value)}
               placeholder="Share a quick thought or movie mood..."
               autoFocus
-              className="w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3.5 py-2.5 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+              className="w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3.5 py-2.5 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
             />
             <div className="flex items-center justify-between text-[11px] text-[#71717A]">
               <span>Visible to friends above your avatar</span>
@@ -2567,7 +2567,7 @@ export function MessagesShell({
                       onNotify('Note cleared.');
                     });
                   }}
-                  className="min-h-[42px] rounded-xl border border-[#27272A] px-3 text-xs font-semibold text-[#A1A1AA] hover:text-red-400 cursor-pointer"
+                  className="min-h-[44px] rounded-xl border border-[#27272A] px-3 text-xs font-semibold text-[#A1A1AA] hover:text-red-400 cursor-pointer"
                 >
                   Clear
                 </button>
@@ -2575,7 +2575,7 @@ export function MessagesShell({
               <button
                 type="submit"
                 disabled={savingNote}
-                className="min-h-[42px] flex-1 rounded-xl bg-[#0084FF] text-xs font-bold text-white hover:bg-[#0073E6] disabled:opacity-50 cursor-pointer"
+                className="studio-btn-gold min-h-[44px] flex-1 rounded-xl text-xs font-bold disabled:opacity-50 cursor-pointer"
               >
                 {savingNote ? 'Saving...' : 'Share Note'}
               </button>
@@ -2598,9 +2598,9 @@ export function MessagesShell({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[440px] max-h-[82dvh] rounded-t-3xl sm:rounded-2xl border border-[#27272A] bg-[#111114] p-4 flex flex-col space-y-3"
+            className="w-full max-w-lg max-h-[82dvh] studio-glass rounded-t-3xl sm:rounded-2xl border border-white/[0.12] bg-[#0B0B10] p-4 flex flex-col space-y-3"
           >
-            <div className="flex items-center justify-between border-b border-[#27272A] pb-2.5">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-2.5">
               <h2 className="font-display text-sm font-bold text-[#FAFAFA]">
                 {newGroupMode ? 'New Group Chat (up to 8)' : 'New Message'}
               </h2>
@@ -2610,7 +2610,7 @@ export function MessagesShell({
                   setNewChatPickerOpen(false);
                   setNewGroupMode(false);
                 }}
-                className="h-9 w-9 inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:bg-[#18181B] cursor-pointer"
+                className="h-9 w-9 inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:bg-white/[0.08] cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2621,10 +2621,10 @@ export function MessagesShell({
                 <button
                   type="button"
                   onClick={() => setNewGroupMode(false)}
-                  className={`min-h-[38px] rounded-xl text-xs font-bold cursor-pointer ${
+                  className={`min-h-[40px] rounded-xl text-xs font-bold cursor-pointer ${
                     !newGroupMode
-                      ? 'bg-[#0084FF] text-white'
-                      : 'border border-[#27272A] bg-[#09090B] text-[#A1A1AA]'
+                      ? 'bg-[#E6A93C] text-[#050507]'
+                      : 'border border-white/[0.1] bg-[#07070A] text-[#A1A1AA]'
                   }`}
                 >
                   Direct Message
@@ -2632,10 +2632,10 @@ export function MessagesShell({
                 <button
                   type="button"
                   onClick={() => setNewGroupMode(true)}
-                  className={`min-h-[38px] rounded-xl text-xs font-bold cursor-pointer ${
+                  className={`min-h-[40px] rounded-xl text-xs font-bold cursor-pointer ${
                     newGroupMode
-                      ? 'bg-[#0084FF] text-white'
-                      : 'border border-[#27272A] bg-[#09090B] text-[#A1A1AA]'
+                      ? 'bg-[#E6A93C] text-[#050507]'
+                      : 'border border-white/[0.1] bg-[#07070A] text-[#A1A1AA]'
                   }`}
                 >
                   Group Chat (2–8)
@@ -2650,7 +2650,7 @@ export function MessagesShell({
                 value={newGroupName}
                 onChange={(e) => setNewGroupName(e.target.value)}
                 placeholder="Group name (optional)..."
-                className="w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+                className="w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
               />
             )}
 
@@ -2666,7 +2666,7 @@ export function MessagesShell({
                       setNewChatPickerOpen(false);
                       setTab('friends');
                     }}
-                    className="min-h-[42px] rounded-xl bg-[#0084FF] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                    className="studio-btn-gold min-h-[44px] rounded-xl px-4 py-2 text-xs font-bold cursor-pointer"
                   >
                     Find &amp; Add Friends
                   </button>
@@ -2700,7 +2700,7 @@ export function MessagesShell({
                         }
                       }}
                       className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors cursor-pointer ${
-                        newGroupMode && isPicked ? 'bg-[#0084FF]/15 border border-[#0084FF]/40' : 'hover:bg-[#18181B]'
+                        newGroupMode && isPicked ? 'bg-[#E6A93C]/15 border border-[#E6A93C]/45' : 'hover:bg-white/[0.05]'
                       }`}
                     >
                       <div className="relative shrink-0">
@@ -2723,7 +2723,7 @@ export function MessagesShell({
                         <span
                           className={`h-5 w-5 rounded-full border flex items-center justify-center text-[10px] font-bold ${
                             isPicked
-                              ? 'border-[#0084FF] bg-[#0084FF] text-white'
+                              ? 'border-[#E6A93C] bg-[#E6A93C] text-[#050507]'
                               : 'border-[#3F3F46]'
                           }`}
                         >
@@ -2741,7 +2741,7 @@ export function MessagesShell({
                 type="button"
                 disabled={creatingGroup || newGroupMemberUids.length === 0}
                 onClick={() => void handleCreateGroupSubmit()}
-                className="min-h-[44px] w-full rounded-xl bg-[#0084FF] text-xs font-bold text-white hover:bg-[#0073E6] disabled:opacity-50 cursor-pointer"
+                className="studio-btn-gold min-h-[44px] w-full rounded-xl text-xs font-bold disabled:opacity-50 cursor-pointer"
               >
                 {creatingGroup
                   ? 'Creating group...'
@@ -2763,14 +2763,14 @@ export function MessagesShell({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[440px] max-h-[75dvh] rounded-t-3xl sm:rounded-2xl border border-[#27272A] bg-[#111114] p-4 flex flex-col space-y-3"
+            className="w-full max-w-lg max-h-[75dvh] studio-glass rounded-t-3xl sm:rounded-2xl border border-white/[0.12] bg-[#0B0B10] p-4 flex flex-col space-y-3"
           >
-            <div className="flex items-center justify-between border-b border-[#27272A] pb-2.5">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-2.5">
               <h2 className="font-display text-sm font-bold text-[#FAFAFA]">Share a Movie</h2>
               <button
                 type="button"
                 onClick={() => setMoviePickerOpen(false)}
-                className="h-9 w-9 inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:bg-[#18181B] cursor-pointer"
+                className="h-9 w-9 inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:bg-white/[0.08] cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -2780,7 +2780,7 @@ export function MessagesShell({
               value={movieQuery}
               onChange={(e) => setMovieQuery(e.target.value)}
               placeholder="Search movies..."
-              className="w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-[#FAFAFA] focus:border-[#0084FF] focus:outline-none"
+              className="w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 py-2 text-xs text-[#FAFAFA] focus:border-[#E6A93C] focus:outline-none"
             />
             <div className="flex-1 overflow-y-auto space-y-1.5">
               {filteredCatalogMovies.map((m) => (

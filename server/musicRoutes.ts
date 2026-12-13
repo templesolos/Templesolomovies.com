@@ -515,6 +515,17 @@ export function attachMusicRoutes(app: express.Express) {
         avatarUrl: sessionRecord.avatarUrl || '',
       });
 
+      const redirectParams = new URLSearchParams({
+        spotifySid: sid,
+        spotifyConnected: '1',
+        spotifyPremium: sessionRecord.isPremium ? '1' : '0',
+      });
+      if (sessionRecord.displayName) {
+        redirectParams.set('spotifyName', sessionRecord.displayName);
+      }
+
+      const redirectUrlJson = JSON.stringify(`/?${redirectParams.toString()}`).replace(/</g, '\\u003c');
+
       res.send(`<!doctype html>
 <html>
   <head><meta charset="utf-8" /><title>Spotify Connected</title></head>
@@ -528,7 +539,7 @@ export function attachMusicRoutes(app: express.Express) {
           window.opener.postMessage(payload, '*');
           window.close();
         } else {
-          window.location.href = '/';
+          window.location.href = ${redirectUrlJson};
         }
       })();
     </script>

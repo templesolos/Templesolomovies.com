@@ -58,7 +58,7 @@ export const STATUS_REACTION_EMOJIS: StatusReactionEmoji[] = ['❤️', '😂', 
 export const CHAT_REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '👍', '🔥', '🎬'];
 
 export const STATUS_BG_PRESETS = [
-  { id: 'messenger', label: 'Blue', value: '#0084FF', gradient: 'linear-gradient(135deg, #0084FF 0%, #0052CC 100%)' },
+  { id: 'obsidian_gold', label: 'Obsidian Gold', value: '#B45309', gradient: 'linear-gradient(135deg, #18181B 0%, #92400E 55%, #E6A93C 100%)' },
   { id: 'midnight', label: 'Gold', value: '#92400E', gradient: 'linear-gradient(135deg, #18181B 0%, #78350F 100%)' },
   { id: 'crimson', label: 'Red', value: '#DC2626', gradient: 'linear-gradient(135deg, #DC2626 0%, #7F1D1D 100%)' },
   { id: 'emerald', label: 'Green', value: '#059669', gradient: 'linear-gradient(135deg, #059669 0%, #064E3B 100%)' },
@@ -67,6 +67,9 @@ export const STATUS_BG_PRESETS = [
 ] as const;
 
 export function resolveStatusBgStyle(bgColor?: string): string {
+  if (bgColor === '#0084FF' || bgColor === 'messenger') {
+    return 'linear-gradient(135deg, #1E293B 0%, #0F172A 100%)';
+  }
   const match = STATUS_BG_PRESETS.find((p) => p.value === bgColor || p.id === bgColor);
   if (match) return match.gradient;
   return bgColor && bgColor.trim() ? bgColor : STATUS_BG_PRESETS[0].gradient;

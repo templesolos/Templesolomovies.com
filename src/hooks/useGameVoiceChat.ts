@@ -55,6 +55,8 @@ export interface UseGameVoiceChatResult {
   /** True when game rules force microphone mute (e.g., Night Silence or Eliminated) */
   forceMuted: boolean;
   forceMuteReason?: string;
+  /** True if browser autoplay policy blocked remote audio until user tap */
+  audioAutoplayBlocked: boolean;
   /** Map of uid -> live speaking boolean for quick avatar ring lookups */
   speakingMap: Record<string, boolean>;
   toggleMute: () => Promise<void>;
@@ -68,6 +70,7 @@ export interface UseGameVoiceChatResult {
   setGlobalVoiceDisabled: (disabled: boolean) => void;
   blockRemotePlayer: (uid: string) => Promise<void>;
   retryVoice: () => Promise<void>;
+  resumeRemoteAudio: () => void;
   getParticipantByUid: (uid: string | null | undefined) => VoiceParticipant | undefined;
 }
 
@@ -86,6 +89,7 @@ const INITIAL_SNAPSHOT: VoiceManagerSnapshot = {
   myUid: null,
   myTeamId: null,
   localSpeaking: false,
+  audioAutoplayBlocked: false,
   participants: [],
   errorMessage: null,
 };
@@ -104,6 +108,7 @@ export function useGameVoiceChat(options: UseGameVoiceChatOptions): UseGameVoice
   const [friendUids, setFriendUids] = useState<Set<string>>(() => new Set());
   const [blockedUids, setBlockedUids] = useState<Set<string>>(() => new Set());
   const [strangerOptedInRoom, setStrangerOptedInRoom] = useState<string | null>(null);
+  const userMutedIntentRef = useRef<boolean>(false);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (fbUser) => {
@@ -171,55 +176,88 @@ export function useGameVoiceChat(options: UseGameVoiceChatOptions): UseGameVoice
     Boolean(normalizedRoomCode) &&
     !preferences.voiceDisabledGlobally;
 
+  const latestJoinMetaRef = useRef({
+    displayName: options.displayName,
+    teamId: options.teamId,
+    forceMuted: Boolean(options.forceMuted),
+    preferredMicMode: preferences.preferredMicMode,
+    strangerConsentGranted,
+    participantDirectory: options.participantDirectory,
+  });
+  latestJoinMetaRef.current = {
+    displayName: options.displayName,
+    teamId: options.teamId,
+    forceMuted: Boolean(options.forceMuted),
+    preferredMicMode: preferences.preferredMicMode,
+    strangerConsentGranted,
+    participantDirectory: options.participantDirectory,
+  };
+
   useEffect(() => {
     const mgr = managerRef.current;
     if (!mgr) return;
 
-    if (!shouldJoinRoom) {
+    if (!shouldJoinRoom || !authUid) {
       mgr.leaveRoom();
       return;
     }
 
+    const meta = latestJoinMetaRef.current;
     // If strangers are present and user hasn't explicitly enabled voice yet, stay muted & listen-only
-    const autoMutedForSafety = !strangerConsentGranted || Boolean(options.forceMuted);
+    const autoMutedForSafety =
+      !meta.strangerConsentGranted || meta.forceMuted || userMutedIntentRef.current;
 
     void mgr.joinRoom({
       gameType: options.gameType,
       roomCode: normalizedRoomCode,
       playerId: effectiveUid,
-      displayName: options.displayName || 'Player',
+      displayName: meta.displayName || 'Player',
       mode: options.mode,
-      teamId: options.teamId ?? null,
+      teamId: meta.teamId ?? null,
       channel: options.mode === 'team' ? 'team' : 'all',
       initialMuted: autoMutedForSafety,
-      micMode: preferences.preferredMicMode,
+      micMode: meta.preferredMicMode,
       requestMicImmediately: !autoMutedForSafety,
-      participantDirectory: options.participantDirectory,
+      participantDirectory: meta.participantDirectory,
     });
   }, [
+    authUid,
     effectiveUid,
     normalizedRoomCode,
-    options.displayName,
-    options.forceMuted,
     options.gameType,
     options.mode,
-    options.teamId,
-    preferences.preferredMicMode,
     shouldJoinRoom,
-    strangerConsentGranted,
   ]);
 
+  // Apply forceMuted (e.g., Temple Mafia Night/Eliminated) & restore cleanly on Day without rejoining Agora
   useEffect(() => {
     const mgr = managerRef.current;
-    if (!mgr || !shouldJoinRoom) return;
+    if (!mgr || !shouldJoinRoom || !authUid) return;
     if (options.forceMuted) {
       void mgr.setPttActive(false);
       void mgr.setMuted(true);
+    } else if (strangerConsentGranted && !userMutedIntentRef.current) {
+      void mgr.setMuted(false);
+    } else if (!strangerConsentGranted) {
+      void mgr.setMuted(true);
     }
-  }, [options.forceMuted, shouldJoinRoom]);
+  }, [authUid, options.forceMuted, shouldJoinRoom, strangerConsentGranted]);
 
-  // Reset per-room stranger opt-in when switching rooms
+  // Apply mic mode preference changes in-place without disconnecting Agora
   useEffect(() => {
+    const mgr = managerRef.current;
+    if (!mgr || !shouldJoinRoom || !authUid) return;
+    void mgr.setMicMode(preferences.preferredMicMode);
+  }, [authUid, preferences.preferredMicMode, shouldJoinRoom]);
+
+  // Update display name / team channel assignment in-place without dropping Agora
+  useEffect(() => {
+    managerRef.current?.updateSelfProfile(options.displayName, options.teamId ?? null);
+  }, [options.displayName, options.teamId]);
+
+  // Reset per-room stranger opt-in and user mute intent when switching rooms
+  useEffect(() => {
+    userMutedIntentRef.current = false;
     if (!normalizedRoomCode) {
       setStrangerOptedInRoom(null);
     }
@@ -277,10 +315,12 @@ export function useGameVoiceChat(options: UseGameVoiceChatOptions): UseGameVoice
     if (options.forceMuted) return;
     const mgr = managerRef.current;
     if (!mgr) return;
+    const nextMuted = !snapshot.muted;
+    userMutedIntentRef.current = nextMuted;
     if (!strangerConsentGranted && normalizedRoomCode) {
       setStrangerOptedInRoom(normalizedRoomCode);
     }
-    await mgr.setMuted(!snapshot.muted);
+    await mgr.setMuted(nextMuted);
   }, [normalizedRoomCode, options.forceMuted, snapshot.muted, strangerConsentGranted]);
 
   const toggleDeafen = useCallback(() => {
@@ -318,6 +358,7 @@ export function useGameVoiceChat(options: UseGameVoiceChatOptions): UseGameVoice
   }, []);
 
   const enableVoiceForStrangerRoom = useCallback(async () => {
+    userMutedIntentRef.current = false;
     if (normalizedRoomCode) {
       setStrangerOptedInRoom(normalizedRoomCode);
     }
@@ -353,6 +394,10 @@ export function useGameVoiceChat(options: UseGameVoiceChatOptions): UseGameVoice
     await managerRef.current?.retryJoin();
   }, []);
 
+  const resumeRemoteAudio = useCallback(() => {
+    managerRef.current?.resumeRemoteAudio();
+  }, []);
+
   const getParticipantByUid = useCallback(
     (uid: string | null | undefined) => {
       if (!uid) return undefined;
@@ -366,11 +411,12 @@ export function useGameVoiceChat(options: UseGameVoiceChatOptions): UseGameVoice
     preferences,
     hasStrangerInRoom,
     awaitingStrangerConsent:
-      shouldJoinRoom && !strangerConsentGranted && snapshot.muted && !options.forceMuted,
+      shouldJoinRoom && Boolean(authUid) && !strangerConsentGranted && snapshot.muted && !options.forceMuted,
     micDenied: snapshot.micPermission === 'denied',
     requiresSignIn: !authUid,
     forceMuted: Boolean(options.forceMuted),
     forceMuteReason: options.forceMuteReason,
+    audioAutoplayBlocked: snapshot.audioAutoplayBlocked,
     speakingMap,
     toggleMute,
     toggleDeafen,
@@ -383,6 +429,7 @@ export function useGameVoiceChat(options: UseGameVoiceChatOptions): UseGameVoice
     setGlobalVoiceDisabled,
     blockRemotePlayer,
     retryVoice,
+    resumeRemoteAudio,
     getParticipantByUid,
   };
 }

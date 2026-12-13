@@ -483,6 +483,7 @@ export type ServerWsEvent =
       toUid: string;
       muted: boolean;
       cameraOff: boolean;
+      mode?: CallMode;
     }
   | {
       type: 'call-timeout';
@@ -686,6 +687,7 @@ export type ClientWsEvent =
       toUid: string;
       muted: boolean;
       cameraOff: boolean;
+      mode?: CallMode;
     };
 
 export interface MemberProfile {

@@ -232,7 +232,7 @@ export function FriendsPanel({
           value={searchText}
           onChange={(e) => setSearchText(e.target.value)}
           placeholder="Search friends or find people to add..."
-          className="w-full rounded-full border border-[#27272A] bg-[#141418] py-2.5 pl-10 pr-4 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+          className="w-full rounded-full border border-[#27272A] bg-[#141418] py-2.5 pl-10 pr-4 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
         />
       </div>
 
@@ -262,7 +262,7 @@ export function FriendsPanel({
                   <UserAvatar name={friend.name} avatarUrl={friend.avatar} size="lg" />
                   <span className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full border-2 border-[#09090B] bg-emerald-500" />
                 </div>
-                <span className="text-[11px] font-medium text-[#FAFAFA] truncate w-full text-center group-hover:text-[#0084FF]">
+                <span className="text-[11px] font-medium text-[#FAFAFA] truncate w-full text-center group-hover:text-[#F5C563]">
                   {friend.name.split(' ')[0]}
                 </span>
               </button>
@@ -274,7 +274,7 @@ export function FriendsPanel({
       {/* Incoming Friend Requests */}
       {incomingRequests.length > 0 && (
         <section className="space-y-2.5">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-[#0084FF]">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-[#E6A93C]">
             Friend Requests ({incomingRequests.length})
           </h3>
           <div className="space-y-2">
@@ -303,7 +303,7 @@ export function FriendsPanel({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleAccept(req)}
-                      className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-[#0084FF] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0073E6] disabled:opacity-50 cursor-pointer"
+                      className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-[#E6A93C] px-3 py-1.5 text-xs font-bold text-[#050507] hover:bg-[#F5C563] disabled:opacity-50 cursor-pointer"
                     >
                       <Check className="h-3.5 w-3.5" />
                       <span>Accept</span>
@@ -334,7 +334,7 @@ export function FriendsPanel({
         </div>
         {acceptedFriends.length === 0 ? (
           <div className="rounded-2xl border border-[#27272A] bg-[#111114] p-5 text-center space-y-1.5">
-            <Users className="mx-auto h-6 w-6 text-[#0084FF]" />
+            <Users className="mx-auto h-6 w-6 text-[#E6A93C]" />
             <p className="text-xs font-semibold text-[#FAFAFA]">No accepted friends yet</p>
             <p className="text-[11px] text-[#71717A]">
               Add friends below so you can message, see active status, and share 24h statuses.
@@ -386,7 +386,7 @@ export function FriendsPanel({
                       })
                     }
                     aria-label={`Message ${friend.name}`}
-                    className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-full bg-[#0084FF]/15 text-[#0084FF] hover:bg-[#0084FF] hover:text-white transition-colors cursor-pointer"
+                    className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full bg-[#E6A93C]/15 text-[#F5C563] hover:bg-[#E6A93C] hover:text-[#050507] transition-colors cursor-pointer"
                   >
                     <MessageCircle className="h-4 w-4" />
                   </button>
@@ -456,7 +456,7 @@ export function FriendsPanel({
         </h3>
         {loadingDirectory && discoverPeople.length === 0 ? (
           <div className="py-6 flex justify-center">
-            <Loader2 className="h-5 w-5 animate-spin text-[#0084FF]" />
+            <Loader2 className="h-5 w-5 animate-spin text-[#E6A93C]" />
           </div>
         ) : discoverPeople.length === 0 ? (
           <p className="text-xs text-[#71717A] py-3">
@@ -498,13 +498,13 @@ export function FriendsPanel({
                       type="button"
                       disabled={busyId === rel.friendshipId}
                       onClick={() => void handleAccept(rel)}
-                      className="min-h-[36px] inline-flex items-center gap-1 rounded-xl bg-[#0084FF] px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                      className="min-h-[38px] inline-flex items-center gap-1 rounded-xl bg-[#E6A93C] px-3 py-1.5 text-xs font-bold text-[#050507] hover:bg-[#F5C563] cursor-pointer"
                     >
                       <UserCheck className="h-3.5 w-3.5" />
                       <span>Accept</span>
                     </button>
                   ) : isOutgoing ? (
-                    <span className="inline-flex items-center gap-1 rounded-xl border border-[#27272A] bg-[#18181B] px-3 py-1.5 text-[11px] font-semibold text-[#A1A1AA]">
+                    <span className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#A1A1AA]">
                       Pending
                     </span>
                   ) : (
@@ -512,7 +512,7 @@ export function FriendsPanel({
                       type="button"
                       disabled={busyId === member.uid}
                       onClick={() => void handleSendRequest(member)}
-                      className="min-h-[36px] inline-flex items-center gap-1.5 rounded-xl bg-[#0084FF]/15 px-3 py-1.5 text-xs font-bold text-[#60A5FA] hover:bg-[#0084FF] hover:text-white transition-colors cursor-pointer"
+                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#E6A93C]/15 border border-[#E6A93C]/40 px-3 py-1.5 text-xs font-bold text-[#F5C563] hover:bg-[#E6A93C] hover:text-[#050507] transition-colors cursor-pointer"
                     >
                       <UserPlus className="h-3.5 w-3.5" />
                       <span>Add</span>

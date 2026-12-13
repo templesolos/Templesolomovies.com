@@ -42,7 +42,6 @@ import {
   type GameRoomEventRecord,
 } from '../../services/gameRoomsService';
 import { attachWebRtcIceDiagnostics } from '../../utils/iceServers';
-import { attachWebRtcIceDiagnostics } from '../../utils/iceServers';
 import {
   fetchGameSettingsFromFirestore,
   fromWhotDifficulty,

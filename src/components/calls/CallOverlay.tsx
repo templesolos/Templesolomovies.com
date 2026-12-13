@@ -88,6 +88,16 @@ function StreamAudio({ stream }: { stream: MediaStream | null }) {
   return <audio ref={ref} autoPlay playsInline data-call-remote-media="true" className="hidden" />;
 }
 
+function ActiveSpeakerBars() {
+  return (
+    <span className="inline-flex h-3 items-end gap-[2px]" aria-hidden="true">
+      <span className="studio-eq-bar w-[2px] h-2 rounded-full bg-[#F5C563]" />
+      <span className="studio-eq-bar w-[2px] h-3 rounded-full bg-[#F5C563] [animation-delay:140ms]" />
+      <span className="studio-eq-bar w-[2px] h-2 rounded-full bg-[#F5C563] [animation-delay:280ms]" />
+    </span>
+  );
+}
+
 export function CallOverlay() {
   const { user } = useAuth();
   const {
@@ -102,6 +112,8 @@ export function CallOverlay() {
     elapsedSec,
     isLowDataActive,
     weakNetwork,
+    audioAutoplayBlocked,
+    speakingUids,
     permissionModal,
     reportTarget,
     setReportTarget,
@@ -117,6 +129,7 @@ export function CallOverlay() {
     flipCamera,
     switchToAudioOnly,
     dismissWeakNetwork,
+    resumeCallAudio,
   } = useCall();
 
   // Draggable PiP Self-View offset inside video mode
@@ -153,11 +166,11 @@ export function CallOverlay() {
   const callTypeBadge = callState
     ? callState.isGroup
       ? callState.mode === 'video'
-        ? 'Group video call'
-        : 'Group voice call'
+        ? 'Group Video Call'
+        : 'Group Voice Call'
       : callState.mode === 'video'
-        ? 'Video call'
-        : 'Voice call'
+        ? 'Video Call'
+        : 'Voice Call'
     : '';
 
   const gridClassForCount = (count: number): string => {
@@ -171,6 +184,29 @@ export function CallOverlay() {
   const hasLocalVideo = Boolean(
     localStream && localStream.getVideoTracks().some((t) => t.readyState === 'live') && !cameraOff
   );
+  const hasAnyRemoteVideo = remoteStreams.some(
+    (peer) =>
+      !peer.cameraOff &&
+      Boolean(peer.stream && peer.stream.getVideoTracks().some((t) => t.readyState === 'live'))
+  );
+  const isVideoStage = Boolean(callState && (callState.mode === 'video' || hasLocalVideo || hasAnyRemoteVideo));
+
+  const primaryRemoteUid = primaryRemote?.uid || callState?.participantUids.find((u) => u !== user?.uid) || '';
+  const isPrimarySpeaking = Boolean(primaryRemoteUid && speakingUids[primaryRemoteUid]);
+
+  const statusText = callState
+    ? callState.status === 'connected'
+      ? 'Live'
+      : callState.status === 'reconnecting'
+        ? 'Reconnecting'
+        : callState.status === 'failed'
+          ? 'Connection failed'
+          : callState.status === 'connecting'
+            ? 'Connecting'
+            : callState.ringingRemote
+              ? 'Ringing'
+              : 'Calling'
+    : '';
 
   return (
     <>
@@ -198,9 +234,9 @@ export function CallOverlay() {
         />
       )}
 
-      {/* Invisible remote audio playback even while minimized or in audio mode */}
+      {/* Invisible remote audio playback even while minimized or in audio stage */}
       {callState &&
-        (callState.mode === 'audio' || isMinimized) &&
+        (!isVideoStage || isMinimized) &&
         remoteStreams.map((r) => (
           <StreamAudio key={`audio_only_${r.uid}`} stream={r.stream} />
         ))}
@@ -210,42 +246,47 @@ export function CallOverlay() {
         <div
           role="region"
           aria-label="Active call minimized"
-          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-3 sm:bottom-6 sm:right-6 z-[92] rounded-2xl border border-[#27272A] bg-[#111114]/95 shadow-2xl backdrop-blur-md overflow-hidden max-w-[210px]"
+          className="studio-dock fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-3 sm:bottom-6 sm:right-6 z-[92] rounded-2xl overflow-hidden max-w-[240px]"
         >
-          {callState.mode === 'video' && primaryRemote?.stream ? (
+          {isVideoStage && primaryRemote?.stream ? (
             <button
               type="button"
               onClick={() => setIsMinimized(false)}
               aria-label="Return to full-screen video call"
-              className="relative block h-36 w-28 bg-black cursor-pointer"
+              className="relative block h-40 w-32 bg-[#050507] cursor-pointer"
             >
               <StreamVideo
                 stream={primaryRemote.stream}
                 muted
                 className="h-full w-full object-cover"
               />
-              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent px-2 py-1.5 text-left">
-                <p className="text-[10px] font-bold text-white truncate">{titleLabel}</p>
-                <p className="font-mono text-[10px] text-emerald-400">
-                  {callState.status === 'connected' ? formatCallTimer(elapsedSec) : 'Calling'}
+              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#050507] via-[#050507]/75 to-transparent px-2.5 py-2 text-left">
+                <p className="text-[11px] font-bold text-[#FAFAFA] truncate">{titleLabel}</p>
+                <p className="font-mono text-[10px] font-semibold tabular-nums text-[#F5C563]">
+                  {callState.status === 'connected' ? formatCallTimer(elapsedSec) : statusText}
                 </p>
               </div>
             </button>
           ) : (
-            <div className="flex items-center gap-2 p-2">
+            <div className="flex items-center gap-2.5 p-2.5">
               <button
                 type="button"
                 onClick={() => setIsMinimized(false)}
                 aria-label="Expand call"
-                className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
               >
-                <UserAvatar name={titleLabel} avatarUrl={displayAvatar} size="sm" />
+                <UserAvatar
+                  name={titleLabel}
+                  avatarUrl={displayAvatar}
+                  size="sm"
+                  className={isPrimarySpeaking ? 'ring-2 ring-[#F5C563]' : 'ring-1 ring-[#E6A93C]/40'}
+                />
                 <div className="min-w-0">
-                  <p className="text-[11px] font-bold text-[#FAFAFA] truncate max-w-[90px]">
+                  <p className="text-xs font-bold text-[#FAFAFA] truncate max-w-[96px]">
                     {titleLabel}
                   </p>
-                  <p className="font-mono text-[10px] text-emerald-400">
-                    {callState.status === 'connected' ? formatCallTimer(elapsedSec) : 'Ringing'}
+                  <p className="font-mono text-[10px] font-semibold tabular-nums text-[#F5C563]">
+                    {callState.status === 'connected' ? formatCallTimer(elapsedSec) : statusText}
                   </p>
                 </div>
               </button>
@@ -253,9 +294,9 @@ export function CallOverlay() {
                 type="button"
                 onClick={() => setIsMinimized(false)}
                 aria-label="Maximize call"
-                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full bg-[#18181B] text-[#FAFAFA] hover:bg-[#27272A] cursor-pointer shrink-0"
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#14141C] text-[#FAFAFA] hover:border-[#E6A93C]/50 cursor-pointer shrink-0"
               >
-                <Maximize2 className="h-3.5 w-3.5" />
+                <Maximize2 className="h-4 w-4" />
               </button>
               {callState.status === 'ringing_incoming' ? (
                 <>
@@ -263,17 +304,17 @@ export function CallOverlay() {
                     type="button"
                     onClick={() => void acceptIncomingCall()}
                     aria-label="Accept call"
-                    className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full bg-emerald-500 text-white hover:bg-emerald-400 cursor-pointer shrink-0"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-emerald-500 text-white hover:bg-emerald-400 cursor-pointer shrink-0"
                   >
-                    <Phone className="h-3.5 w-3.5" />
+                    <Phone className="h-4 w-4" />
                   </button>
                   <button
                     type="button"
                     onClick={() => void declineIncomingCall('declined')}
                     aria-label="Decline call"
-                    className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full bg-red-600 text-white hover:bg-red-500 cursor-pointer shrink-0"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-rose-600 text-white hover:bg-rose-500 cursor-pointer shrink-0"
                   >
-                    <PhoneOff className="h-3.5 w-3.5" />
+                    <PhoneOff className="h-4 w-4" />
                   </button>
                 </>
               ) : (
@@ -281,9 +322,9 @@ export function CallOverlay() {
                   type="button"
                   onClick={() => void endCurrentCall('hangup')}
                   aria-label="End call"
-                  className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full bg-red-600 text-white hover:bg-red-500 cursor-pointer shrink-0"
+                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-rose-600 text-white hover:bg-rose-500 cursor-pointer shrink-0"
                 >
-                  <PhoneOff className="h-3.5 w-3.5" />
+                  <PhoneOff className="h-4 w-4" />
                 </button>
               )}
             </div>
@@ -297,51 +338,67 @@ export function CallOverlay() {
           role="dialog"
           aria-modal="true"
           aria-label={callTypeBadge}
-          className="fixed inset-0 z-[95] h-[100dvh] w-full max-w-full overflow-hidden bg-[#09090B] text-[#FAFAFA] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+          className="fixed inset-0 z-[95] h-[100dvh] w-full max-w-full overflow-hidden bg-[#050507] studio-stage-aura text-[#FAFAFA] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
         >
+          {/* Specular Champagne Brass Top Edge */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#E6A93C]/65 to-transparent z-30"
+          />
+
           {/* INCOMING CALL SCREEN */}
           {callState.status === 'ringing_incoming' && (
-            <div className="flex flex-1 flex-col items-center justify-between px-6 pt-24 pb-10 text-center">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#27272A] bg-[#18181B] px-3 py-1 text-xs font-semibold text-[#0084FF]">
+            <div className="relative flex flex-1 flex-col items-center justify-between px-6 pt-16 pb-10 text-center">
+              <div className="flex w-full max-w-md items-center justify-between gap-3">
+                <div className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.2em] text-[#F5C563]">
                   {callState.mode === 'video' ? (
-                    <Video className="h-3.5 w-3.5" />
+                    <Video className="h-4 w-4 shrink-0" aria-hidden="true" />
                   ) : (
-                    <Phone className="h-3.5 w-3.5" />
+                    <Phone className="h-4 w-4 shrink-0" aria-hidden="true" />
                   )}
                   <span>{callTypeBadge}</span>
-                </span>
+                </div>
                 <button
                   type="button"
                   onClick={() => setIsMinimized(true)}
-                  aria-label="Minimize to incoming call bar"
-                  className="inline-flex items-center gap-1 rounded-full border border-[#27272A] bg-[#18181B] px-3 py-1 text-xs font-semibold text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
+                  aria-label="Minimize incoming call"
+                  className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#111118]/90 px-3.5 text-xs font-semibold text-[#D4D4D8] hover:border-[#E6A93C]/50 hover:text-[#FAFAFA] transition-colors cursor-pointer"
                 >
-                  <Minimize2 className="h-3.5 w-3.5" />
-                  <span>Minimize to Bar</span>
+                  <Minimize2 className="h-4 w-4 text-[#E6A93C]" aria-hidden="true" />
+                  <span>Minimize</span>
                 </button>
               </div>
 
-              <div className="space-y-4">
+              <div className="space-y-6 my-auto">
                 <div className="relative mx-auto inline-flex items-center justify-center">
-                  <span className="absolute -inset-3 rounded-full bg-[#0084FF]/20 animate-ping" />
+                  <span
+                    aria-hidden="true"
+                    className="studio-speaker-ring absolute -inset-6 rounded-full border border-[#E6A93C]/30"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="absolute -inset-2.5 rounded-full border border-[#F5C563]/45"
+                  />
                   <UserAvatar
                     name={titleLabel}
                     avatarUrl={callState.callerAvatar}
                     size="xl"
-                    className="h-28 w-28 text-3xl ring-4 ring-[#0084FF]/40 relative"
+                    className="h-32 w-32 text-4xl ring-2 ring-[#E6A93C]/70 relative shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
                   />
                 </div>
-                <div className="space-y-1">
-                  <h2 className="font-display text-2xl font-extrabold text-[#FAFAFA] max-w-[300px] truncate mx-auto">
+
+                <div className="space-y-1.5">
+                  <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-[#FAFAFA] max-w-[320px] truncate mx-auto">
                     {callState.isGroup ? callState.groupName || 'Group Call' : callState.callerName}
                   </h2>
                   {callState.isGroup && (
-                    <p className="text-xs text-[#A1A1AA]">
-                      {callState.callerName} is inviting {callState.participantUids.length} members
+                    <p className="font-mono text-xs text-[#D4D4D8] tabular-nums">
+                      {callState.callerName} · {callState.participantUids.length} members
                     </p>
                   )}
-                  <p className="text-sm text-[#A1A1AA]">Incoming Temple {callTypeBadge.toLowerCase()}...</p>
+                  <p className="text-sm text-[#A1A1AA]">
+                    Incoming Temple Cinema {callTypeBadge.toLowerCase()}
+                  </p>
                 </div>
               </div>
 
@@ -352,9 +409,9 @@ export function CallOverlay() {
                       type="button"
                       onClick={() => void declineIncomingCall('declined')}
                       aria-label="Decline call"
-                      className="min-h-[60px] min-w-[60px] rounded-full bg-red-600 text-white shadow-xl hover:bg-red-500 active:scale-95 transition flex items-center justify-center cursor-pointer"
+                      className="min-h-[64px] min-w-[64px] rounded-full bg-rose-600 text-white shadow-[0_12px_30px_rgba(225,29,72,0.4)] hover:bg-rose-500 active:scale-95 transition flex items-center justify-center cursor-pointer"
                     >
-                      <PhoneOff className="h-6 w-6" />
+                      <PhoneOff className="h-6 w-6" aria-hidden="true" />
                     </button>
                     <span className="text-xs font-semibold text-[#D4D4D8]">Decline</span>
                   </div>
@@ -364,26 +421,25 @@ export function CallOverlay() {
                       type="button"
                       onClick={() => void acceptIncomingCall()}
                       aria-label="Accept call"
-                      className="min-h-[60px] min-w-[60px] rounded-full bg-emerald-500 text-white shadow-xl hover:bg-emerald-400 active:scale-95 transition flex items-center justify-center cursor-pointer"
+                      className="min-h-[64px] min-w-[64px] rounded-full bg-emerald-500 text-[#050507] shadow-[0_12px_32px_rgba(16,185,129,0.42)] hover:bg-emerald-400 active:scale-95 transition flex items-center justify-center cursor-pointer"
                     >
                       {callState.mode === 'video' ? (
-                        <Video className="h-6 w-6" />
+                        <Video className="h-6 w-6" aria-hidden="true" />
                       ) : (
-                        <Phone className="h-6 w-6" />
+                        <Phone className="h-6 w-6" aria-hidden="true" />
                       )}
                     </button>
-                    <span className="text-xs font-semibold text-[#D4D4D8]">Accept</span>
+                    <span className="text-xs font-semibold text-[#FAFAFA]">Accept</span>
                   </div>
                 </div>
 
-                {/* Block & Report safety actions */}
-                <div className="flex items-center justify-center gap-4 pt-2 border-t border-[#27272A]/70">
+                <div className="flex items-center justify-center gap-4 pt-3 border-t border-white/[0.08]">
                   <button
                     type="button"
                     onClick={() => void blockAndDeclineIncoming()}
-                    className="min-h-[48px] px-3 inline-flex items-center gap-1.5 rounded-xl text-xs font-semibold text-red-400 hover:bg-red-500/10 cursor-pointer"
+                    className="min-h-[44px] px-3.5 inline-flex items-center gap-1.5 rounded-xl text-xs font-semibold text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                   >
-                    <ShieldBan className="h-4 w-4" />
+                    <ShieldBan className="h-4 w-4" aria-hidden="true" />
                     <span>Block</span>
                   </button>
                   <button
@@ -395,9 +451,9 @@ export function CallOverlay() {
                         callId: callState.callId,
                       })
                     }
-                    className="min-h-[48px] px-3 inline-flex items-center gap-1.5 rounded-xl text-xs font-semibold text-[#E5A93B] hover:bg-[#E5A93B]/10 cursor-pointer"
+                    className="min-h-[44px] px-3.5 inline-flex items-center gap-1.5 rounded-xl text-xs font-semibold text-[#F5C563] hover:bg-[#E6A93C]/10 transition-colors cursor-pointer"
                   >
-                    <AlertTriangle className="h-4 w-4" />
+                    <AlertTriangle className="h-4 w-4" aria-hidden="true" />
                     <span>Report</span>
                   </button>
                 </div>
@@ -408,117 +464,136 @@ export function CallOverlay() {
           {/* OUTGOING / CONNECTING / CONNECTED CALL SCREEN */}
           {callState.status !== 'ringing_incoming' && (
             <>
-              {/* Top Header Bar */}
-              <div className="flex items-center justify-between gap-2 px-3 py-2.5 bg-[#09090B]/85 backdrop-blur-md border-b border-[#27272A]/60 shrink-0 z-20">
-                <div className="flex items-center gap-2 min-w-0">
+              {/* Top Header Bar (Clean Obsidian Metadata, Zero Pill Slop) */}
+              <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-[#06060A]/90 backdrop-blur-md border-b border-white/[0.08] shrink-0 z-20">
+                <div className="flex items-center gap-3 min-w-0">
                   <button
                     type="button"
                     onClick={() => setIsMinimized(true)}
                     aria-label="Minimize call"
-                    className="min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full bg-[#18181B] text-[#FAFAFA] hover:bg-[#27272A] cursor-pointer shrink-0"
+                    className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-[#12121A] text-[#FAFAFA] hover:border-[#E6A93C]/50 cursor-pointer shrink-0"
                   >
-                    <Minimize2 className="h-5 w-5" />
+                    <Minimize2 className="h-4 w-4 text-[#E6A93C]" aria-hidden="true" />
                   </button>
 
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold text-emerald-400">
-                        {callState.mode === 'video' && !cameraOff ? (
-                          <Video className="h-3 w-3" />
+                    <div className="flex items-center gap-2 text-xs font-mono tabular-nums">
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-semibold ${
+                          callState.status === 'connected'
+                            ? 'text-emerald-400'
+                            : callState.status === 'failed'
+                              ? 'text-rose-400'
+                              : 'text-[#F5C563]'
+                        }`}
+                      >
+                        {isVideoStage && !cameraOff ? (
+                          <Video className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         ) : (
-                          <Mic className="h-3 w-3" />
+                          <Mic className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         )}
-                        <span>
-                          {callState.status === 'connected'
-                            ? 'Call in progress'
-                            : callState.status === 'reconnecting'
-                              ? 'Reconnecting (relay)...'
-                              : callState.status === 'failed'
-                                ? 'Connection failed'
-                                : callState.status === 'connecting'
-                                  ? 'Connecting'
-                                  : callState.ringingRemote
-                                    ? 'Ringing...'
-                                    : 'Calling...'}
-                        </span>
+                        <span>{statusText}</span>
                       </span>
                       {callState.status === 'connected' && (
-                        <span className="font-mono text-xs font-bold text-[#FAFAFA] tabular-nums">
-                          {formatCallTimer(elapsedSec)}
-                        </span>
+                        <>
+                          <span aria-hidden="true" className="text-white/25">·</span>
+                          <span className="font-bold text-[#F5C563]">
+                            {formatCallTimer(elapsedSec)}
+                          </span>
+                        </>
+                      )}
+                      {callState.isGroup && (
+                        <>
+                          <span aria-hidden="true" className="text-white/25">·</span>
+                          <span className="inline-flex items-center gap-1 text-[#A1A1AA]">
+                            <Users className="h-3 w-3 text-[#E6A93C]" aria-hidden="true" />
+                            <span>{Math.min(8, callState.participantUids.length)}</span>
+                          </span>
+                        </>
                       )}
                     </div>
-                    <p className="text-xs font-semibold text-[#A1A1AA] truncate max-w-[200px] mt-0.5">
+                    <p className="font-display text-sm font-bold text-[#FAFAFA] truncate max-w-[230px] sm:max-w-[360px]">
                       {titleLabel}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {isLowDataActive && (
-                    <span className="rounded-lg border border-[#E5A93B]/40 bg-[#E5A93B]/15 px-2 py-1 text-[10px] font-bold text-[#E5A93B]">
-                      Low Data
-                    </span>
-                  )}
-                  {callState.isGroup && (
-                    <span className="inline-flex items-center gap-1 rounded-lg border border-[#27272A] bg-[#18181B] px-2 py-1 text-[11px] font-semibold text-[#D4D4D8]">
-                      <Users className="h-3.5 w-3.5 text-[#0084FF]" />
-                      <span>{Math.min(8, callState.participantUids.length)}</span>
-                    </span>
-                  )}
-                </div>
+                {isLowDataActive && (
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#E6A93C] shrink-0">
+                    Low Data
+                  </span>
+                )}
               </div>
 
+              {/* Browser Autoplay Blocked Recovery Banner */}
+              {audioAutoplayBlocked && (
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#171209] border-b border-[#E6A93C]/50 px-4 py-2 text-xs z-20 shrink-0">
+                  <div className="flex items-center gap-2 min-w-0 text-[#FDE68A]">
+                    <Volume2 className="h-4 w-4 text-[#F5C563] shrink-0" aria-hidden="true" />
+                    <span className="truncate font-medium">
+                      Your browser paused call audio playback.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void resumeCallAudio()}
+                    className="studio-btn-gold min-h-[38px] rounded-xl px-3.5 text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    Tap to Enable Call Audio
+                  </button>
+                </div>
+              )}
+
               {/* Weak Network Alert Banner */}
-              {weakNetwork && callState.mode === 'video' && (
-                <div className="flex items-center justify-between gap-2 bg-[#18181B] border-b border-[#E5A93B]/40 px-3 py-2 text-xs z-20 shrink-0">
+              {weakNetwork && isVideoStage && (
+                <div className="flex items-center justify-between gap-2 bg-[#111118] border-b border-[#E6A93C]/35 px-4 py-2 text-xs z-20 shrink-0">
                   <div className="flex items-center gap-2 min-w-0">
-                    <WifiOff className="h-4 w-4 text-[#E5A93B] shrink-0" />
-                    <span className="text-[#FAFAFA] truncate">
-                      Weak network detected. Audio-only saves data.
+                    <WifiOff className="h-4 w-4 text-[#E6A93C] shrink-0" aria-hidden="true" />
+                    <span className="text-[#E4E4E7] truncate">
+                      Weak connection detected · Audio-only keeps voice clear.
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={switchToAudioOnly}
-                      className="min-h-[36px] rounded-lg bg-[#E5A93B] px-2.5 text-[11px] font-bold text-[#09090B] hover:bg-[#F5C563] cursor-pointer"
+                      className="studio-btn-gold min-h-[36px] rounded-lg px-3 text-[11px] font-bold cursor-pointer"
                     >
-                      Switch to audio only
+                      Audio Only
                     </button>
                     <button
                       type="button"
                       onClick={dismissWeakNetwork}
                       aria-label="Dismiss weak network notice"
-                      className="h-8 w-8 inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:text-white cursor-pointer"
+                      className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-[#A1A1AA] hover:text-white cursor-pointer"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <X className="h-4 w-4" />
                     </button>
                   </div>
                 </div>
               )}
 
               {/* Center Video Grid OR Audio Stage OR Failed Screen */}
-              <div className="relative flex-1 min-h-0 overflow-hidden bg-[#09090B] p-2">
+              <div className="relative flex-1 min-h-0 overflow-hidden p-3 sm:p-4">
                 {callState.status === 'failed' ? (
                   <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-                    <div className="w-full max-w-sm rounded-2xl border border-red-500/35 bg-[#111114] p-6 space-y-5 shadow-2xl">
-                      <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-red-500/15 text-red-400">
+                    <div className="studio-glass w-full max-w-sm rounded-2xl border-rose-500/35 p-6 space-y-5">
+                      <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-rose-500/35 bg-rose-500/15 text-rose-400">
                         <WifiOff className="h-7 w-7" aria-hidden="true" />
                       </div>
                       <div className="space-y-1.5">
                         <h3 className="font-display text-lg font-bold text-[#FAFAFA]">
                           {callState.errorMessage || "Couldn't connect. Check your network"}
                         </h3>
-                        <p className="text-xs text-[#A1A1AA]">
-                          Direct and relay TURN connections timed out after 15 seconds.
+                        <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                          Direct and relay connections timed out. Verify your connection and retry.
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center justify-center gap-3">
                         <button
                           type="button"
                           onClick={() => void retryCurrentCall()}
-                          className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] px-5 py-2.5 text-sm font-bold text-[#09090B] hover:bg-[#F5C563] cursor-pointer"
+                          className="studio-btn-gold min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold cursor-pointer"
                         >
                           <RotateCcw className="h-4 w-4" aria-hidden="true" />
                           <span>Retry</span>
@@ -526,7 +601,7 @@ export function CallOverlay() {
                         <button
                           type="button"
                           onClick={() => void endCurrentCall('failed')}
-                          className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-5 py-2.5 text-sm font-semibold text-red-200 hover:bg-red-500/25 cursor-pointer"
+                          className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/15 px-5 py-2.5 text-sm font-semibold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
                         >
                           <PhoneOff className="h-4 w-4" aria-hidden="true" />
                           <span>End Call</span>
@@ -534,23 +609,29 @@ export function CallOverlay() {
                       </div>
                     </div>
                   </div>
-                ) : callState.mode === 'video' ? (
+                ) : isVideoStage ? (
                   <div
-                    className={`grid h-full w-full gap-2 ${gridClassForCount(
+                    className={`grid h-full w-full gap-2.5 ${gridClassForCount(
                       Math.max(1, remoteStreams.length)
                     )}`}
                   >
                     {remoteStreams.length === 0 ? (
-                      <div className="relative flex flex-col items-center justify-center rounded-2xl border border-[#27272A] bg-[#111114] p-6 text-center">
-                        <UserAvatar
-                          name={titleLabel}
-                          avatarUrl={displayAvatar}
-                          size="xl"
-                          className="h-24 w-24 text-2xl mb-3"
-                        />
-                        <p className="font-display text-lg font-bold text-[#FAFAFA]">{titleLabel}</p>
-                        <p className="text-xs text-[#A1A1AA] mt-1">
-                          {callState.ringingRemote ? 'Ringing...' : 'Calling...'}
+                      <div className="studio-card relative flex flex-col items-center justify-center rounded-2xl p-6 text-center">
+                        <div className="relative mb-4">
+                          <span
+                            aria-hidden="true"
+                            className="studio-speaker-ring absolute -inset-3 rounded-full border border-[#E6A93C]/35"
+                          />
+                          <UserAvatar
+                            name={titleLabel}
+                            avatarUrl={displayAvatar}
+                            size="xl"
+                            className="relative h-24 w-24 text-2xl ring-2 ring-[#E6A93C]/50"
+                          />
+                        </div>
+                        <p className="font-display text-xl font-bold text-[#FAFAFA]">{titleLabel}</p>
+                        <p className="font-mono text-xs text-[#F5C563] mt-1">
+                          {statusText}...
                         </p>
                       </div>
                     ) : (
@@ -560,10 +641,15 @@ export function CallOverlay() {
                             peer.stream.getVideoTracks().some((t) => t.readyState === 'live') &&
                             !peer.cameraOff
                         );
+                        const peerSpeaking = Boolean(speakingUids[peer.uid]);
                         return (
                           <div
                             key={peer.uid}
-                            className="relative h-full w-full overflow-hidden rounded-2xl border border-[#27272A] bg-[#111114] flex items-center justify-center"
+                            className={`relative h-full w-full overflow-hidden rounded-2xl border bg-[#0B0B11] flex items-center justify-center transition-all duration-200 ${
+                              peerSpeaking && !peer.muted
+                                ? 'border-[#F5C563] ring-1 ring-[#F5C563]/45 shadow-[0_0_28px_rgba(245,197,99,0.22)]'
+                                : 'border-white/[0.09]'
+                            }`}
                           >
                             {peerHasVideo ? (
                               <StreamVideo
@@ -574,25 +660,37 @@ export function CallOverlay() {
                             ) : (
                               <>
                                 <StreamAudio stream={peer.stream} />
-                                <div className="flex flex-col items-center justify-center gap-2 p-4 text-center">
-                                  <UserAvatar
-                                    name={peer.name}
-                                    avatarUrl={peer.avatar}
-                                    size="xl"
-                                    className="h-20 w-20 text-xl"
-                                  />
-                                  <p className="text-sm font-bold text-[#FAFAFA] truncate max-w-[160px]">
+                                <div className="flex flex-col items-center justify-center gap-2.5 p-4 text-center">
+                                  <div className="relative">
+                                    {peerSpeaking && !peer.muted && (
+                                      <span
+                                        aria-hidden="true"
+                                        className="studio-speaker-ring absolute -inset-2.5 rounded-full border border-[#F5C563]/60"
+                                      />
+                                    )}
+                                    <UserAvatar
+                                      name={peer.name}
+                                      avatarUrl={peer.avatar}
+                                      size="xl"
+                                      className="relative h-20 w-20 text-xl ring-1 ring-white/[0.14]"
+                                    />
+                                  </div>
+                                  <p className="font-display text-sm font-bold text-[#FAFAFA] truncate max-w-[180px]">
                                     {peer.name}
                                   </p>
-                                  <p className="text-[11px] text-[#71717A]">
-                                    {peer.stream ? 'Camera off' : 'Connecting...'}
+                                  <p className="font-mono text-[11px] text-[#A1A1AA]">
+                                    {peer.stream ? 'Camera off' : 'Connecting'}
                                   </p>
                                 </div>
                               </>
                             )}
-                            <div className="absolute bottom-2 left-2 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-semibold text-white">
-                              <span className="truncate max-w-[120px]">{peer.name}</span>
-                              {peer.muted && <MicOff className="h-3 w-3 text-red-400" />}
+                            <div className="absolute bottom-2.5 left-2.5 flex items-center gap-2 rounded-lg border border-white/[0.1] bg-[#050507]/82 backdrop-blur-md px-2.5 py-1 text-[11px] font-semibold text-[#FAFAFA]">
+                              <span className="truncate max-w-[140px]">{peer.name}</span>
+                              {peer.muted ? (
+                                <MicOff className="h-3 w-3 text-rose-400 shrink-0" aria-hidden="true" />
+                              ) : peerSpeaking ? (
+                                <ActiveSpeakerBars />
+                              ) : null}
                             </div>
                           </div>
                         );
@@ -630,7 +728,7 @@ export function CallOverlay() {
                         onPointerUp={() => {
                           dragStartRef.current = null;
                         }}
-                        className="absolute bottom-3 right-3 z-10 h-36 w-24 sm:h-44 sm:w-32 overflow-hidden rounded-2xl border-2 border-white/25 bg-[#18181B] shadow-2xl cursor-grab active:cursor-grabbing touch-none"
+                        className="absolute bottom-4 right-4 z-10 h-40 w-28 sm:h-48 sm:w-32 overflow-hidden rounded-2xl border border-[#E6A93C]/60 bg-[#0B0B11] shadow-[0_18px_40px_rgba(0,0,0,0.75)] cursor-grab active:cursor-grabbing touch-none"
                       >
                         <StreamVideo
                           stream={localStream}
@@ -638,27 +736,26 @@ export function CallOverlay() {
                           mirrored={facingMode === 'user'}
                           className="h-full w-full object-cover"
                         />
-                        <span className="absolute bottom-1 left-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        <span className="absolute bottom-1.5 left-1.5 rounded-md bg-[#050507]/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#F5C563]">
                           You
                         </span>
                       </div>
                     )}
                   </div>
                 ) : (
-                  /* AUDIO CALL MODE */
+                  /* AUDIO CALL STAGE */
                   <div className="flex h-full flex-col items-center justify-center px-4 text-center">
                     {callState.isGroup ? (
-                      <div className="w-full max-w-md space-y-5">
-                        <div className="space-y-1">
-                          <h2 className="font-display text-xl font-extrabold text-[#FAFAFA]">
+                      <div className="w-full max-w-lg space-y-6">
+                        <div className="space-y-1.5">
+                          <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#E6A93C]">
+                            Group Voice Room
+                          </p>
+                          <h2 className="font-display text-2xl font-extrabold text-[#FAFAFA]">
                             {callState.groupName || 'Group Voice Call'}
                           </h2>
-                          <p className="font-mono text-sm font-bold text-[#0084FF]">
-                            {callState.status === 'connected'
-                              ? formatCallTimer(elapsedSec)
-                              : callState.ringingRemote
-                                ? 'Ringing...'
-                                : 'Calling...'}
+                          <p className="font-mono text-sm font-bold tabular-nums text-[#F5C563]">
+                            {callState.status === 'connected' ? formatCallTimer(elapsedSec) : `${statusText}...`}
                           </p>
                         </div>
 
@@ -667,6 +764,7 @@ export function CallOverlay() {
                             const remote = remoteStreams.find((r) => r.uid === pUid);
                             const isSelf = pUid === user?.uid;
                             const isMuted = isSelf ? muted : Boolean(remote?.muted);
+                            const isSpeaking = !isMuted && Boolean(speakingUids[pUid]);
                             const name =
                               callState.participantNames[pUid] || remote?.name || 'Member';
                             const avatar =
@@ -674,49 +772,74 @@ export function CallOverlay() {
                             return (
                               <div
                                 key={pUid}
-                                className="flex flex-col items-center gap-2 rounded-2xl border border-[#27272A] bg-[#111114] p-3"
+                                className={`studio-card flex flex-col items-center gap-2.5 rounded-2xl p-3.5 transition-all ${
+                                  isSpeaking
+                                    ? 'border-[#F5C563] shadow-[0_0_24px_rgba(245,197,99,0.2)]'
+                                    : ''
+                                }`}
                               >
                                 <div className="relative">
-                                  <UserAvatar name={name} avatarUrl={avatar} size="lg" />
+                                  {isSpeaking && (
+                                    <span
+                                      aria-hidden="true"
+                                      className="studio-speaker-ring absolute -inset-2 rounded-full border border-[#F5C563]/65"
+                                    />
+                                  )}
+                                  <UserAvatar name={name} avatarUrl={avatar} size="lg" className="relative" />
                                   {isMuted && (
-                                    <span className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-red-600 text-white flex items-center justify-center">
-                                      <MicOff className="h-3 w-3" />
+                                    <span className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-rose-600 text-white flex items-center justify-center shadow">
+                                      <MicOff className="h-3 w-3" aria-hidden="true" />
                                     </span>
                                   )}
                                 </div>
-                                <p className="text-xs font-semibold text-[#FAFAFA] truncate max-w-full">
-                                  {isSelf ? 'You' : name}
-                                </p>
+                                <div className="flex items-center justify-center gap-1.5 max-w-full">
+                                  <p className="text-xs font-semibold text-[#FAFAFA] truncate">
+                                    {isSelf ? 'You' : name}
+                                  </p>
+                                  {isSpeaking && <ActiveSpeakerBars />}
+                                </div>
                               </div>
                             );
                           })}
                         </div>
                       </div>
                     ) : (
-                      <div className="space-y-4">
-                        <UserAvatar
-                          name={titleLabel}
-                          avatarUrl={displayAvatar}
-                          size="xl"
-                          className="h-32 w-32 text-4xl mx-auto ring-4 ring-[#27272A]"
-                        />
-                        <div className="space-y-1">
-                          <h2 className="font-display text-2xl font-extrabold text-[#FAFAFA] truncate max-w-[300px] mx-auto">
+                      <div className="space-y-5">
+                        <div className="relative mx-auto inline-flex items-center justify-center">
+                          {(isPrimarySpeaking || callState.status !== 'connected') && (
+                            <span
+                              aria-hidden="true"
+                              className="studio-speaker-ring absolute -inset-5 rounded-full border border-[#E6A93C]/35"
+                            />
+                          )}
+                          <span
+                            aria-hidden="true"
+                            className={`absolute -inset-2 rounded-full border transition-colors ${
+                              isPrimarySpeaking ? 'border-[#F5C563]' : 'border-white/[0.08]'
+                            }`}
+                          />
+                          <UserAvatar
+                            name={titleLabel}
+                            avatarUrl={displayAvatar}
+                            size="xl"
+                            className="relative h-32 w-32 text-4xl ring-2 ring-[#E6A93C]/50 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-[#FAFAFA] truncate max-w-[300px] mx-auto">
                             {titleLabel}
                           </h2>
-                          <p className="font-mono text-base font-bold text-[#0084FF] tabular-nums">
-                            {callState.status === 'connected'
-                              ? formatCallTimer(elapsedSec)
-                              : callState.status === 'reconnecting'
-                                ? 'Reconnecting (relay)...'
-                                : callState.status === 'connecting'
-                                  ? 'Connecting...'
-                                  : callState.ringingRemote
-                                    ? 'Ringing...'
-                                    : 'Calling...'}
-                          </p>
+                          <div className="flex items-center justify-center gap-2 font-mono text-base font-bold text-[#F5C563] tabular-nums">
+                            {isPrimarySpeaking && <ActiveSpeakerBars />}
+                            <span>
+                              {callState.status === 'connected'
+                                ? formatCallTimer(elapsedSec)
+                                : `${statusText}...`}
+                            </span>
+                          </div>
                           {callState.audioOnlyFallback && (
-                            <p className="text-[11px] font-medium text-[#E5A93B]">
+                            <p className="text-xs font-medium text-[#E6A93C]">
                               Switched to audio only
                             </p>
                           )}
@@ -727,17 +850,17 @@ export function CallOverlay() {
                 )}
               </div>
 
-              {/* Bottom Controls Bar (min 48x48 touch targets) */}
-              <div className="shrink-0 border-t border-[#27272A]/80 bg-[#111114]/95 px-3 py-3">
-                <div className="mx-auto flex max-w-md flex-wrap items-center justify-center gap-3">
+              {/* Bottom Obsidian Controls Dock */}
+              <div className="shrink-0 px-4 pb-4 pt-1 flex justify-center">
+                <div className="studio-dock rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
                   <button
                     type="button"
                     onClick={toggleMute}
                     aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
-                    className={`min-h-[52px] min-w-[52px] rounded-full flex items-center justify-center transition cursor-pointer ${
+                    className={`min-h-[52px] min-w-[52px] rounded-xl flex items-center justify-center transition cursor-pointer ${
                       muted
-                        ? 'bg-white text-[#09090B]'
-                        : 'bg-[#18181B] text-[#FAFAFA] border border-[#27272A] hover:bg-[#27272A]'
+                        ? 'bg-[#FAFAFA] text-[#050507] shadow'
+                        : 'bg-[#14141D] text-[#FAFAFA] border border-white/[0.1] hover:border-[#E6A93C]/50'
                     }`}
                   >
                     {muted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
@@ -747,10 +870,10 @@ export function CallOverlay() {
                     type="button"
                     onClick={() => void toggleSpeaker()}
                     aria-label={speakerOn ? 'Turn speaker off' : 'Turn speaker on'}
-                    className={`min-h-[52px] min-w-[52px] rounded-full flex items-center justify-center transition cursor-pointer ${
+                    className={`min-h-[52px] min-w-[52px] rounded-xl flex items-center justify-center transition cursor-pointer ${
                       speakerOn
-                        ? 'bg-[#0084FF]/20 text-[#0084FF] border border-[#0084FF]/40'
-                        : 'bg-[#18181B] text-[#FAFAFA] border border-[#27272A] hover:bg-[#27272A]'
+                        ? 'bg-[#E6A93C]/18 text-[#F5C563] border border-[#E6A93C]/60'
+                        : 'bg-[#14141D] text-[#FAFAFA] border border-white/[0.1] hover:border-[#E6A93C]/50'
                     }`}
                   >
                     {speakerOn ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
@@ -760,21 +883,21 @@ export function CallOverlay() {
                     type="button"
                     onClick={() => void toggleCamera()}
                     aria-label={cameraOff ? 'Turn camera on' : 'Turn camera off'}
-                    className={`min-h-[52px] min-w-[52px] rounded-full flex items-center justify-center transition cursor-pointer ${
+                    className={`min-h-[52px] min-w-[52px] rounded-xl flex items-center justify-center transition cursor-pointer ${
                       cameraOff
-                        ? 'bg-[#18181B] text-[#A1A1AA] border border-[#27272A] hover:text-white'
-                        : 'bg-white text-[#09090B]'
+                        ? 'bg-[#14141D] text-[#A1A1AA] border border-white/[0.1] hover:text-[#FAFAFA] hover:border-[#E6A93C]/50'
+                        : 'bg-[#FAFAFA] text-[#050507] shadow'
                     }`}
                   >
                     {cameraOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
                   </button>
 
-                  {callState.mode === 'video' && !cameraOff && (
+                  {isVideoStage && !cameraOff && (
                     <button
                       type="button"
                       onClick={() => void flipCamera()}
                       aria-label="Flip camera"
-                      className="min-h-[52px] min-w-[52px] rounded-full bg-[#18181B] text-[#FAFAFA] border border-[#27272A] hover:bg-[#27272A] flex items-center justify-center transition cursor-pointer"
+                      className="min-h-[52px] min-w-[52px] rounded-xl bg-[#14141D] text-[#FAFAFA] border border-white/[0.1] hover:border-[#E6A93C]/50 flex items-center justify-center transition cursor-pointer"
                     >
                       <SwitchCamera className="h-5 w-5" />
                     </button>
@@ -784,7 +907,7 @@ export function CallOverlay() {
                     type="button"
                     onClick={() => void endCurrentCall('hangup')}
                     aria-label="End call"
-                    className="min-h-[52px] min-w-[64px] px-5 rounded-full bg-red-600 text-white hover:bg-red-500 active:scale-95 flex items-center justify-center transition cursor-pointer shadow-lg"
+                    className="min-h-[52px] min-w-[68px] px-5 rounded-xl bg-rose-600 text-white hover:bg-rose-500 active:scale-95 flex items-center justify-center transition cursor-pointer shadow-[0_8px_22px_rgba(225,29,72,0.38)]"
                   >
                     <PhoneOff className="h-5 w-5" />
                   </button>

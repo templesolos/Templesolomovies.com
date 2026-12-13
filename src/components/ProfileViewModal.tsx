@@ -676,10 +676,10 @@ export function ProfileViewModal({
                         friendshipDoc?.status === 'accepted'
                           ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                           : friendshipDoc?.status === 'pending' && friendshipDoc.friendId === user?.uid
-                            ? 'bg-[#0084FF] text-white'
+                            ? 'bg-[#E5A93B] text-[#050507] hover:bg-[#F5C563]'
                             : friendshipDoc?.status === 'pending'
                               ? 'border border-[#27272A] bg-[#18181B] text-[#A1A1AA]'
-                              : 'bg-[#0084FF]/15 border border-[#0084FF]/40 text-[#60A5FA] hover:bg-[#0084FF] hover:text-white'
+                              : 'bg-[#E6A93C]/15 border border-[#E6A93C]/45 text-[#F5C563] hover:bg-[#E6A93C] hover:text-[#050507]'
                       }`}
                     >
                       {friendshipDoc?.status === 'accepted' ? (

@@ -82,7 +82,7 @@ function renderInlineMarkdown(text: string, keyPrefix: string, isDark: boolean):
         <code
           key={key}
           className={`rounded px-1.5 py-0.5 font-mono text-[12px] ${
-            isDark ? 'bg-white/10 text-[#F5C563]' : 'bg-black/10 text-[#1D4ED8]'
+            isDark ? 'bg-white/10 text-[#F5C563]' : 'bg-black/10 text-amber-800'
           }`}
         >
           {token.slice(1, -1)}
@@ -98,7 +98,7 @@ function renderInlineMarkdown(text: string, keyPrefix: string, isDark: boolean):
             target="_blank"
             rel="noopener noreferrer"
             className={`font-semibold underline ${
-              isDark ? 'text-[#F5C563] hover:text-[#E6A93C]' : 'text-[#0084FF] hover:text-[#0066CC]'
+              isDark ? 'text-[#F5C563] hover:text-[#E6A93C]' : 'text-amber-700 hover:text-amber-800'
             }`}
           >
             {linkMatch[1]}
@@ -438,7 +438,7 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
     >
       <section
         aria-label="Gemini AI Movie Assistant"
-        className={`w-full max-w-[680px] min-h-[calc(100dvh-64px)] sm:my-4 sm:min-h-0 sm:h-[calc(100dvh-108px)] sm:rounded-3xl sm:border sm:shadow-xl flex flex-col overflow-hidden ${
+        className={`w-full max-w-3xl min-h-[calc(100dvh-64px)] sm:my-4 sm:min-h-0 sm:h-[calc(100dvh-108px)] sm:rounded-3xl sm:border sm:shadow-xl flex flex-col overflow-hidden ${
           isDark
             ? 'bg-[#0B0B10] sm:border-white/[0.08] text-[#FAFAFA]'
             : 'bg-[#F0F2F5] sm:border-black/10 text-[#050505]'
@@ -544,7 +544,7 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
                     isUser
                       ? isDark
                         ? 'rounded-br-md bg-[#E6A93C] text-[#050507] font-medium'
-                        : 'rounded-br-md bg-[#0084FF] text-white'
+                        : 'rounded-br-md bg-amber-600 text-white'
                       : msg.error
                         ? isDark
                           ? 'rounded-bl-md bg-red-950/60 border border-red-500/35 text-red-200 space-y-2'
@@ -613,7 +613,7 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
                     }`}
                   >
                     {idx % 2 === 0 ? (
-                      <Film className={`h-4 w-4 shrink-0 ${isDark ? 'text-[#E6A93C]' : 'text-[#0084FF]'}`} />
+                      <Film className={`h-4 w-4 shrink-0 ${isDark ? 'text-[#E6A93C]' : 'text-amber-700'}`} />
                     ) : idx === 1 ? (
                       <Sparkles className="h-4 w-4 text-[#9B72CB] shrink-0" />
                     ) : (
@@ -678,7 +678,7 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
               className={`flex-1 min-h-[48px] rounded-full px-4 py-2 text-sm focus:outline-none focus:ring-2 ${
                 isDark
                   ? 'bg-[#181822] text-[#FAFAFA] placeholder:text-[#8E8E98] border border-white/[0.08] focus:ring-[#E6A93C]'
-                  : 'bg-[#F0F2F5] text-[#050505] placeholder:text-[#65676B] focus:ring-[#0084FF]'
+                  : 'bg-[#F0F2F5] text-[#050505] placeholder:text-[#65676B] focus:ring-amber-600'
               }`}
             />
             <button
@@ -688,7 +688,7 @@ export function GeminiAIChatView({ onBack }: GeminiAIChatViewProps) {
               className={`min-h-[48px] min-w-[48px] inline-flex items-center justify-center rounded-full active:scale-95 disabled:opacity-45 transition-all cursor-pointer shrink-0 ${
                 isDark
                   ? 'bg-[#E6A93C] text-[#050507] hover:bg-[#F5C563]'
-                  : 'bg-[#0084FF] text-white hover:bg-[#0073E6]'
+                  : 'bg-amber-600 text-white hover:bg-amber-700'
               }`}
             >
               <Send className="h-4.5 w-4.5" />

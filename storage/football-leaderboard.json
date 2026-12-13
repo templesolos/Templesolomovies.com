@@ -43,6 +43,28 @@
       "saves": 0,
       "bestFreeKickScore": 0,
       "updatedAt": "2026-11-19T20:56:36.953Z"
+    },
+    "fb_u1": {
+      "playerId": "fb_u1",
+      "name": "Striker",
+      "avatarId": "crown-gold",
+      "wins": 0,
+      "losses": 0,
+      "goals": 0,
+      "saves": 0,
+      "bestFreeKickScore": 0,
+      "updatedAt": "2026-12-13T00:12:27.598Z"
+    },
+    "fb_u2": {
+      "playerId": "fb_u2",
+      "name": "Keeper",
+      "avatarId": "crown-gold",
+      "wins": 0,
+      "losses": 0,
+      "goals": 0,
+      "saves": 0,
+      "bestFreeKickScore": 0,
+      "updatedAt": "2026-12-13T00:12:27.599Z"
     }
   }
 }

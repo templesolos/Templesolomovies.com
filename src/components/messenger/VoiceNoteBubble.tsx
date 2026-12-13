@@ -63,14 +63,14 @@ export function VoiceNoteBubble({
           onClick={onRetryUpload}
           aria-label="Retry voice note upload"
           title="Tap to retry upload"
-          className="relative h-9 w-9 shrink-0 rounded-full bg-red-500/20 text-red-200 flex items-center justify-center hover:bg-red-500/35 cursor-pointer"
+          className="relative h-10 w-10 shrink-0 rounded-full bg-rose-500/20 text-rose-200 flex items-center justify-center hover:bg-rose-500/35 cursor-pointer"
         >
           <RotateCcw className="h-4 w-4" />
         </button>
       ) : isUploading ? (
         <div
           aria-label={`Uploading voice note ${ringPct}%`}
-          className="relative h-9 w-9 shrink-0 flex items-center justify-center"
+          className="relative h-10 w-10 shrink-0 flex items-center justify-center"
         >
           <svg className="h-9 w-9 -rotate-90" viewBox="0 0 36 36">
             <circle
@@ -78,7 +78,7 @@ export function VoiceNoteBubble({
               cy="18"
               r={ringRadius}
               fill="none"
-              stroke={isMine ? 'rgba(255,255,255,0.25)' : 'rgba(0,0,0,0.15)'}
+              stroke="rgba(255,255,255,0.18)"
               strokeWidth="3"
             />
             <circle
@@ -86,14 +86,14 @@ export function VoiceNoteBubble({
               cy="18"
               r={ringRadius}
               fill="none"
-              stroke={isMine ? '#FFFFFF' : '#0084FF'}
+              stroke="#E6A93C"
               strokeWidth="3"
               strokeDasharray={ringCirc}
               strokeDashoffset={ringOffset}
               strokeLinecap="round"
             />
           </svg>
-          <span className="absolute text-[9px] font-mono font-bold">
+          <span className="absolute text-[9px] font-mono font-bold text-[#F5C563]">
             {ringPct}%
           </span>
         </div>
@@ -106,10 +106,10 @@ export function VoiceNoteBubble({
             void voiceNotePlayer.togglePlay(messageId, mediaUrl, durationSec);
           }}
           aria-label={isThisPlaying ? 'Pause voice note' : 'Play voice note'}
-          className={`h-9 w-9 shrink-0 rounded-full flex items-center justify-center transition cursor-pointer ${
+          className={`h-10 w-10 shrink-0 rounded-full flex items-center justify-center transition cursor-pointer ${
             isMine
-              ? 'bg-white text-[#0084FF] hover:bg-white/90'
-              : 'bg-[#0084FF] text-white hover:bg-[#0073E6]'
+              ? 'bg-[#E6A93C] text-[#050507] hover:bg-[#F5C563]'
+              : 'border border-white/[0.15] bg-white/[0.08] text-[#F5C563] hover:border-[#E6A93C]/60'
           }`}
         >
           {isThisPlaying ? (
@@ -153,11 +153,9 @@ export function VoiceNoteBubble({
                 className={`flex-1 rounded-full transition-colors ${
                   active
                     ? isMine
-                      ? 'bg-white'
-                      : 'bg-[#0084FF]'
-                    : isMine
-                      ? 'bg-white/40'
-                      : 'bg-zinc-400'
+                      ? 'bg-[#F5C563]'
+                      : 'bg-[#E6A93C]'
+                    : 'bg-white/25'
                 }`}
               />
             );
@@ -165,7 +163,7 @@ export function VoiceNoteBubble({
         </div>
 
         <div className="flex items-center justify-between gap-2 text-[10px]">
-          <span className={`font-mono tabular-nums ${isMine ? 'text-white/85' : 'text-zinc-600'}`}>
+          <span className="font-mono tabular-nums text-[#D4D4D8]">
             {uploadFailed
               ? 'Upload failed — tap retry'
               : isThisActive && (isThisPlaying || snap.currentTimeSec > 0)
@@ -182,11 +180,7 @@ export function VoiceNoteBubble({
                   voiceNotePlayer.cycleSpeed();
                 }}
                 aria-label="Change playback speed"
-                className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold cursor-pointer ${
-                  isMine
-                    ? 'bg-black/20 text-white hover:bg-black/30'
-                    : 'bg-black/10 text-zinc-800 hover:bg-black/15'
-                }`}
+                className="rounded-md border border-white/[0.12] bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#F5C563] hover:bg-white/[0.12] cursor-pointer"
               >
                 {snap.playbackRate}x
               </button>
@@ -194,9 +188,9 @@ export function VoiceNoteBubble({
 
             {isMine && !optimistic && !uploadFailed && (
               seen ? (
-                <CheckCheck className="h-3.5 w-3.5 text-white" aria-label="Seen" />
+                <CheckCheck className="h-3.5 w-3.5 text-[#F5C563]" aria-label="Seen" />
               ) : (
-                <Check className="h-3.5 w-3.5 text-white/75" aria-label="Sent" />
+                <Check className="h-3.5 w-3.5 text-[#A1A1AA]" aria-label="Sent" />
               )
             )}
           </div>

@@ -118,18 +118,18 @@ export function ImageCropModal({
       aria-label={isAvatar ? 'Crop profile photo' : 'Crop cover photo'}
       className="fixed inset-0 z-[95] flex items-center justify-center bg-black/85 p-3 sm:p-4 backdrop-blur-sm"
     >
-      <div className="w-full max-w-[420px] rounded-3xl bg-white text-[#050505] shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-black/10">
+      <div className="w-full max-w-md rounded-3xl border border-white/[0.1] bg-[#0B0B10] text-[#FAFAFA] shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-white/[0.08]">
           <button
             type="button"
             onClick={onCancel}
             disabled={saving}
             aria-label="Cancel crop"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full hover:bg-[#F0F2F5] text-[#050505] cursor-pointer"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full hover:bg-white/10 text-[#FAFAFA] cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
-          <h2 className="font-display text-base font-extrabold">
+          <h2 className="font-display text-base font-extrabold text-[#FAFAFA]">
             {isAvatar ? 'Preview & crop profile photo' : 'Preview & crop cover photo'}
           </h2>
           <button
@@ -140,7 +140,7 @@ export function ImageCropModal({
             }}
             aria-label="Reset crop"
             title="Reset position & zoom"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full hover:bg-[#F0F2F5] text-[#65676B] cursor-pointer"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full hover:bg-white/10 text-[#A1A1AA] hover:text-[#FAFAFA] cursor-pointer"
           >
             <RotateCcw className="h-4.5 w-4.5" />
           </button>
@@ -201,7 +201,7 @@ export function ImageCropModal({
 
         <div className="p-4 space-y-4">
           <div className="flex items-center gap-3">
-            <ZoomOut className="h-4 w-4 text-[#65676B] shrink-0" />
+            <ZoomOut className="h-4 w-4 text-[#A1A1AA] shrink-0" />
             <input
               type="range"
               min={1}
@@ -214,9 +214,9 @@ export function ImageCropModal({
                 setOffset((prev) => clampOffset(prev.x, prev.y, nextZoom));
               }}
               aria-label="Zoom image"
-              className="flex-1 accent-[#1877F2] cursor-pointer"
+              className="flex-1 accent-[#E6A93C] cursor-pointer"
             />
-            <ZoomIn className="h-4 w-4 text-[#65676B] shrink-0" />
+            <ZoomIn className="h-4 w-4 text-[#A1A1AA] shrink-0" />
           </div>
 
           <div className="flex items-center gap-2.5">
@@ -224,7 +224,7 @@ export function ImageCropModal({
               type="button"
               onClick={onCancel}
               disabled={saving}
-              className="flex-1 min-h-[44px] rounded-xl bg-[#E4E6EB] text-sm font-bold text-[#050505] hover:bg-[#D8DADF] active:scale-[0.98] transition-all cursor-pointer"
+              className="flex-1 min-h-[44px] rounded-xl border border-white/[0.1] bg-[#16161F] text-sm font-bold text-[#FAFAFA] hover:bg-[#1E1E2A] active:scale-[0.98] transition-all cursor-pointer"
             >
               Cancel
             </button>
@@ -232,7 +232,7 @@ export function ImageCropModal({
               type="button"
               onClick={() => void handleConfirm()}
               disabled={saving || !naturalSize}
-              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1877F2] text-sm font-bold text-white hover:bg-[#166FE5] active:scale-[0.98] disabled:opacity-50 transition-all cursor-pointer"
+              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#E6A93C] to-[#F5C563] text-sm font-bold text-[#050507] hover:brightness-105 active:scale-[0.98] disabled:opacity-50 transition-all cursor-pointer"
             >
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
               <span>{saving ? 'Saving...' : 'Save photo'}</span>

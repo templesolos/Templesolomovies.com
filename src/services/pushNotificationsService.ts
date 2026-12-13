@@ -465,61 +465,64 @@ export async function registerPushSubscriptionForUser(params: {
     });
   }
 
-  // 2) Register VAPID Web Push subscription alongside FCM
-  const registration = await getPushRegistration();
-  const publicKey = await fetchVapidPublicKey();
-  if (registration && 'pushManager' in registration && publicKey) {
-    try {
-      let subscription = await registration.pushManager.getSubscription();
-      if (!subscription) {
-        subscription = await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(publicKey),
-        });
-      }
-      const jsonSub = subscription.toJSON();
-      const endpoint = typeof jsonSub.endpoint === 'string' ? jsonSub.endpoint.slice(0, 1200) : '';
-      const p256dh = typeof jsonSub.keys?.p256dh === 'string' ? jsonSub.keys.p256dh.slice(0, 500) : '';
-      const auth = typeof jsonSub.keys?.auth === 'string' ? jsonSub.keys.auth.slice(0, 500) : '';
-
-      if (endpoint) {
-        const tokenId = `wp_${uid.slice(0, 20)}_${stableTokenHash(endpoint)}`.replace(
-          /[^a-zA-Z0-9_-]/g,
-          '_'
-        );
-        await persistPushTokenDoc({
-          tokenId,
-          uid,
-          role,
-          kind: 'webpush',
-          token: endpoint,
-          endpoint,
-          p256dh,
-          auth,
-        });
-
-        const idToken = await getIdToken();
-        if (idToken) {
-          void fetch('/api/push/register', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({
-              tokenId,
-              role,
-              subscription: jsonSub,
-            }),
-          }).catch((err) => {
-            console.warn('[Push] /api/push/register failed:', getFirebaseErrorCode(err));
+  // 2) Optional Web Push fallback ONLY when FCM is unavailable or unconfigured
+  const hasFcmPublicKey = Boolean((import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim());
+  if (!fcmRegistered && !hasFcmPublicKey) {
+    const registration = await getPushRegistration();
+    const publicKey = await fetchVapidPublicKey();
+    if (registration && 'pushManager' in registration && publicKey) {
+      try {
+        let subscription = await registration.pushManager.getSubscription();
+        if (!subscription) {
+          subscription = await registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(publicKey),
           });
         }
-        webPushRegistered = true;
-        updatePushDiagnostics({ webPushSubscribed: true });
+        const jsonSub = subscription.toJSON();
+        const endpoint = typeof jsonSub.endpoint === 'string' ? jsonSub.endpoint.slice(0, 1200) : '';
+        const p256dh = typeof jsonSub.keys?.p256dh === 'string' ? jsonSub.keys.p256dh.slice(0, 500) : '';
+        const auth = typeof jsonSub.keys?.auth === 'string' ? jsonSub.keys.auth.slice(0, 500) : '';
+
+        if (endpoint) {
+          const tokenId = `wp_${uid.slice(0, 20)}_${stableTokenHash(endpoint)}`.replace(
+            /[^a-zA-Z0-9_-]/g,
+            '_'
+          );
+          await persistPushTokenDoc({
+            tokenId,
+            uid,
+            role,
+            kind: 'webpush',
+            token: endpoint,
+            endpoint,
+            p256dh,
+            auth,
+          });
+
+          const idToken = await getIdToken();
+          if (idToken) {
+            void fetch('/api/push/register', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({
+                tokenId,
+                role,
+                subscription: jsonSub,
+              }),
+            }).catch((err) => {
+              console.warn('[Push] /api/push/register failed:', getFirebaseErrorCode(err));
+            });
+          }
+          webPushRegistered = true;
+          updatePushDiagnostics({ webPushSubscribed: true });
+        }
+      } catch (err) {
+        console.warn('[Push] Web Push subscription failed:', getFirebaseErrorCode(err), err);
       }
-    } catch (err) {
-      console.warn('[Push] Web Push subscription failed:', getFirebaseErrorCode(err), err);
     }
   }
 

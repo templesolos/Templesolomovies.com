@@ -56,7 +56,7 @@ function renderCaptionWithHashtags(
           key={`${part}_${idx}`}
           type="button"
           onClick={() => onHashtagClick?.(part)}
-          className="font-semibold text-[#1877F2] hover:underline cursor-pointer"
+          className="font-semibold text-[#F5C563] hover:underline cursor-pointer"
         >
           {part}
         </button>
@@ -100,7 +100,7 @@ export function PostCard({
   const canModify = Boolean(currentUid && post.authorId === currentUid && !post.isSample);
 
   return (
-    <article className="bg-white text-[#050505] pt-3 pb-1.5">
+    <article className="rounded-2xl border border-white/[0.08] bg-[#0B0B10] text-[#FAFAFA] pt-3 pb-2">
       {/* Header */}
       <div className="flex items-start justify-between gap-2 px-3.5 pb-2.5">
         <div className="flex items-start gap-2.5 min-w-0">
@@ -111,12 +111,12 @@ export function PostCard({
           >
             <UserAvatar name={post.authorName} avatarUrl={post.authorAvatar} size="md" />
             {isAuthorActive && (
-              <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white bg-emerald-500" />
+              <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#0B0B10] bg-emerald-500" />
             )}
           </button>
 
           <div className="min-w-0">
-            <p className="text-[14.5px] leading-snug text-[#050505]">
+            <p className="text-[14.5px] leading-snug text-[#FAFAFA]">
               <button
                 type="button"
                 onClick={() => onOpenAuthor(post.authorId)}
@@ -125,19 +125,19 @@ export function PostCard({
                 {post.authorName}
               </button>
               {post.feeling && (
-                <span className="font-normal text-[#65676B]"> is feeling {post.feeling}</span>
+                <span className="font-normal text-[#A1A1AA]"> is feeling {post.feeling}</span>
               )}
               {post.taggedFriends && post.taggedFriends.length > 0 && (
-                <span className="font-normal text-[#65676B]">
+                <span className="font-normal text-[#A1A1AA]">
                   {' '}
                   with{' '}
-                  <strong className="font-semibold text-[#050505]">
+                  <strong className="font-semibold text-[#FAFAFA]">
                     {post.taggedFriends.join(', ')}
                   </strong>
                 </span>
               )}
             </p>
-            <div className="flex items-center gap-1.5 text-xs text-[#65676B]">
+            <div className="flex items-center gap-1.5 text-xs text-[#A1A1AA]">
               <span>{formatPostDateLabel(post.createdAtMs)}</span>
               <span aria-hidden="true">·</span>
               <AudienceIcon className="h-3.5 w-3.5" aria-label={post.audience} />
@@ -151,7 +151,7 @@ export function PostCard({
             type="button"
             onClick={() => setMenuOpen((v) => !v)}
             aria-label="Post options"
-            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-full text-[#65676B] hover:bg-[#F0F2F5] cursor-pointer"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-full text-[#A1A1AA] hover:bg-white/10 hover:text-white cursor-pointer"
           >
             <MoreHorizontal className="h-5 w-5" />
           </button>
@@ -159,7 +159,7 @@ export function PostCard({
           {menuOpen && (
             <div
               onMouseLeave={() => setMenuOpen(false)}
-              className="absolute right-0 top-10 z-20 w-44 rounded-xl border border-black/10 bg-white py-1.5 shadow-xl"
+              className="absolute right-0 top-10 z-20 w-44 rounded-xl border border-white/[0.1] bg-[#13131C] py-1.5 shadow-2xl"
             >
               {(canModify || (isOwnProfile && post.isSample)) && (
                 <>
@@ -170,9 +170,9 @@ export function PostCard({
                         setMenuOpen(false);
                         onEditPost(post);
                       }}
-                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] cursor-pointer"
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-[#FAFAFA] hover:bg-white/[0.08] cursor-pointer"
                     >
-                      <Pencil className="h-3.5 w-3.5" />
+                      <Pencil className="h-3.5 w-3.5 text-[#E6A93C]" />
                       Edit post
                     </button>
                   )}
@@ -182,7 +182,7 @@ export function PostCard({
                       setMenuOpen(false);
                       onDeletePost(post);
                     }}
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-rose-400 hover:bg-rose-500/15 cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     Delete post
@@ -195,9 +195,9 @@ export function PostCard({
                   setMenuOpen(false);
                   onToggleSavePost(post);
                 }}
-                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] cursor-pointer"
+                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-[#FAFAFA] hover:bg-white/[0.08] cursor-pointer"
               >
-                <Bookmark className={`h-3.5 w-3.5 ${isSaved ? 'fill-[#1877F2] text-[#1877F2]' : ''}`} />
+                <Bookmark className={`h-3.5 w-3.5 ${isSaved ? 'fill-[#E6A93C] text-[#E6A93C]' : ''}`} />
                 {isSaved ? 'Unsave post' : 'Save post'}
               </button>
               <button
@@ -206,7 +206,7 @@ export function PostCard({
                   setMenuOpen(false);
                   onReportPost(post);
                 }}
-                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-[#050505] hover:bg-[#F0F2F5] cursor-pointer"
+                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-semibold text-[#FAFAFA] hover:bg-white/[0.08] cursor-pointer"
               >
                 <Flag className="h-3.5 w-3.5" />
                 Report post
@@ -218,13 +218,13 @@ export function PostCard({
 
       {/* Caption Text */}
       {post.text && (
-        <div className="px-3.5 pb-2.5 text-[14.5px] leading-relaxed text-[#050505] whitespace-pre-wrap break-words">
+        <div className="px-3.5 pb-2.5 text-[14.5px] leading-relaxed text-[#E4E4E7] whitespace-pre-wrap break-words">
           {renderCaptionWithHashtags(visibleText, onHashtagClick)}
           {isLongText && !expanded && (
             <button
               type="button"
               onClick={() => setExpanded(true)}
-              className="ml-1 font-semibold text-[#65676B] hover:underline cursor-pointer"
+              className="ml-1 font-semibold text-[#F5C563] hover:underline cursor-pointer"
             >
               …see more
             </button>
@@ -282,24 +282,24 @@ export function PostCard({
 
       {/* Shared Post Nested Card */}
       {post.sharedSnapshot && (
-        <div className="mx-3.5 mb-2 overflow-hidden rounded-2xl border border-black/15 bg-white">
-          <div className="flex items-center gap-2.5 px-3 py-2.5 bg-[#FAFAFA] border-b border-black/5">
+        <div className="mx-3.5 mb-2 overflow-hidden rounded-2xl border border-white/[0.1] bg-[#14141C]">
+          <div className="flex items-center gap-2.5 px-3 py-2.5 bg-[#181822] border-b border-white/[0.06]">
             <UserAvatar
               name={post.sharedSnapshot.authorName}
               avatarUrl={post.sharedSnapshot.authorAvatar}
               size="sm"
             />
             <div className="min-w-0">
-              <p className="text-xs font-bold text-[#050505] truncate">
+              <p className="text-xs font-bold text-[#FAFAFA] truncate">
                 {post.sharedSnapshot.authorName}
               </p>
-              <p className="text-[11px] text-[#65676B]">
+              <p className="text-[11px] text-[#A1A1AA]">
                 {formatPostDateLabel(post.sharedSnapshot.createdAtMs)}
               </p>
             </div>
           </div>
           {post.sharedSnapshot.text && (
-            <p className="px-3 py-2 text-[13px] leading-snug text-[#1C1E21]">
+            <p className="px-3 py-2 text-[13px] leading-snug text-[#E4E4E7]">
               {renderCaptionWithHashtags(post.sharedSnapshot.text, onHashtagClick)}
             </p>
           )}
@@ -324,12 +324,12 @@ export function PostCard({
 
       {/* Reaction & Comment Count Bar */}
       {(likesCount > 0 || totalComments > 0) && (
-        <div className="flex items-center justify-between px-3.5 py-2 text-xs text-[#65676B]">
+        <div className="flex items-center justify-between px-3.5 py-2 text-xs text-[#A1A1AA]">
           <div>
             {likesCount > 0 && (
               <span className="inline-flex items-center gap-1.5">
-                <span className="flex h-4.5 w-4.5 items-center justify-center rounded-full bg-[#1877F2] text-white">
-                  <ThumbsUp className="h-2.5 w-2.5 fill-white" />
+                <span className="flex h-4.5 w-4.5 items-center justify-center rounded-full bg-[#E6A93C] text-[#050507]">
+                  <ThumbsUp className="h-2.5 w-2.5 fill-[#050507]" />
                 </span>
                 <span>{likesCount}</span>
               </span>
@@ -347,25 +347,25 @@ export function PostCard({
         </div>
       )}
 
-      {/* Action Bar: 3 Equal Pill Buttons */}
-      <div className="mx-3.5 border-t border-black/10 pt-1 grid grid-cols-3 gap-1">
+      {/* Action Bar: 3 Equal Action Buttons */}
+      <div className="mx-3.5 border-t border-white/[0.08] pt-1.5 grid grid-cols-3 gap-1">
         <button
           type="button"
           onClick={() => onToggleLike(post)}
-          className={`min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-full text-xs font-bold active:scale-95 transition-all cursor-pointer ${
+          className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-full text-xs font-bold active:scale-95 transition-all cursor-pointer ${
             isLiked
-              ? 'text-[#1877F2] bg-[#E7F3FF]/60'
-              : 'text-[#65676B] hover:bg-[#F0F2F5]'
+              ? 'text-[#F5C563] bg-[#E6A93C]/15'
+              : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-white'
           }`}
         >
-          <ThumbsUp className={`h-4 w-4 ${isLiked ? 'fill-[#1877F2]' : ''}`} />
+          <ThumbsUp className={`h-4 w-4 ${isLiked ? 'fill-[#F5C563]' : ''}`} />
           <span>Like</span>
         </button>
 
         <button
           type="button"
           onClick={() => onOpenComments(post)}
-          className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-full text-xs font-bold text-[#65676B] hover:bg-[#F0F2F5] active:scale-95 transition-all cursor-pointer"
+          className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-full text-xs font-bold text-[#A1A1AA] hover:bg-white/[0.06] hover:text-white active:scale-95 transition-all cursor-pointer"
         >
           <MessageCircle className="h-4 w-4" />
           <span>Comment</span>
@@ -374,7 +374,7 @@ export function PostCard({
         <button
           type="button"
           onClick={() => onOpenShare(post)}
-          className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-full text-xs font-bold text-[#65676B] hover:bg-[#F0F2F5] active:scale-95 transition-all cursor-pointer"
+          className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-full text-xs font-bold text-[#A1A1AA] hover:bg-white/[0.06] hover:text-white active:scale-95 transition-all cursor-pointer"
         >
           <Share2 className="h-4 w-4" />
           <span>Share</span>

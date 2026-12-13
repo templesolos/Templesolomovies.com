@@ -8,7 +8,9 @@ import AgoraRTC, {
   type UID,
 } from 'agora-rtc-sdk-ng';
 import { getFreshIdToken } from '../lib/firebase';
+import { subscribeAgoraAudioAutoplayFailed } from '../utils/agoraAutoplay';
 import { isLowDataModeActive } from '../utils/lowDataMode';
+import { getGameServerUrl, resolveApiUrl } from './cloudinary';
 
 if (typeof window !== 'undefined') {
   AgoraRTC.setLogLevel(3); // ERRORS only — keeps console clean during gameplay
@@ -74,6 +76,7 @@ export interface VoiceManagerSnapshot {
   myUid: string | null;
   myTeamId: string | null;
   localSpeaking: boolean;
+  audioAutoplayBlocked: boolean;
   participants: VoiceParticipant[];
   errorMessage: string | null;
 }
@@ -152,15 +155,57 @@ export class VoiceChatManager {
   private pttActive = false;
   private localSpeaking = false;
   private localSpeakingUntil = 0;
+  private audioAutoplayBlocked = false;
   private errorMessage: string | null = null;
 
   private destroyed = false;
+  private unsubAutoplay: (() => void) | null = null;
   private speakDecayTimer: number | null = null;
   private tokenRefreshTimer: number | null = null;
   private refreshRetryTimer: number | null = null;
   private refreshInFlight: Promise<void> | null = null;
   private lastJoinEpoch = 0;
   private joinedAtSelf = Date.now();
+
+  constructor() {
+    this.unsubAutoplay = subscribeAgoraAudioAutoplayFailed(() => {
+      if (this.destroyed || this.connectionState === 'idle') return;
+      if (!this.audioAutoplayBlocked) {
+        this.audioAutoplayBlocked = true;
+        this.emitSnapshot();
+      }
+    });
+  }
+
+  public resumeRemoteAudio(): void {
+    this.audioAutoplayBlocked = false;
+    for (const rec of this.remoteUsers.values()) {
+      try {
+        rec.user?.audioTrack?.play();
+        this.applyRemoteAudioVolume(rec);
+      } catch {
+        // Ignore playback resume errors
+      }
+    }
+    this.emitSnapshot();
+  }
+
+  public updateSelfProfile(displayName?: string, teamId?: string | null): void {
+    let changed = false;
+    const nextName = (displayName || '').trim() || 'Player';
+    if (displayName !== undefined && nextName !== this.myDisplayName) {
+      this.myDisplayName = nextName;
+      changed = true;
+    }
+    if (teamId !== undefined && (teamId ?? null) !== this.myTeamId) {
+      this.myTeamId = teamId ?? null;
+      this.reapplyAllRemoteAudioVolumes();
+      changed = true;
+    }
+    if (changed) {
+      this.emitSnapshot();
+    }
+  }
 
   public subscribe(listener: (snap: VoiceManagerSnapshot) => void): () => void {
     this.listeners.add(listener);
@@ -251,6 +296,7 @@ export class VoiceChatManager {
       myUid: this.myUid,
       myTeamId: this.myTeamId,
       localSpeaking: this.localSpeaking,
+      audioAutoplayBlocked: this.audioAutoplayBlocked,
       participants,
       errorMessage: this.errorMessage,
     };
@@ -418,22 +464,40 @@ export class VoiceChatManager {
       throw new Error('Please log in to your Temple Cinema account to join voice chat.');
     }
 
+    const primaryEndpoint = resolveApiUrl('/api/agora-token');
+    const gameServerBase = getGameServerUrl();
+    const requestPayload = JSON.stringify({
+      channelName: opts.roomCode,
+      roomId: opts.roomCode,
+      roomCode: opts.roomCode,
+      gameType: opts.gameType,
+      userId: opts.playerId,
+    });
+
     let res: Response;
     try {
-      res = await fetch('/api/agora-token', {
+      res = await fetch(primaryEndpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({
-          channelName: opts.roomCode,
-          roomId: opts.roomCode,
-          roomCode: opts.roomCode,
-          gameType: opts.gameType,
-          userId: opts.playerId,
-        }),
+        body: requestPayload,
       });
+      if (
+        res.status === 404 &&
+        gameServerBase &&
+        !primaryEndpoint.startsWith(gameServerBase)
+      ) {
+        res = await fetch(`${gameServerBase}/api/agora-token`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: requestPayload,
+        });
+      }
     } catch {
       throw new Error(
         'Network error while requesting voice token. Check your connection and tap Retry.'
@@ -481,6 +545,7 @@ export class VoiceChatManager {
     this.muted = Boolean(opts.initialMuted);
     this.micMode = opts.micMode || 'open';
     this.connectionState = 'connecting';
+    this.audioAutoplayBlocked = false;
     this.errorMessage = null;
     this.joinedAtSelf = Date.now();
     this.updateParticipantDirectory(opts.participantDirectory);
@@ -838,6 +903,7 @@ export class VoiceChatManager {
     this.connectionState = 'idle';
     this.localSpeaking = false;
     this.localSpeakingUntil = 0;
+    this.audioAutoplayBlocked = false;
     this.pttActive = false;
     this.errorMessage = null;
     this.emitSnapshot();
@@ -845,6 +911,8 @@ export class VoiceChatManager {
 
   public destroy(): void {
     this.destroyed = true;
+    this.unsubAutoplay?.();
+    this.unsubAutoplay = null;
     this.leaveRoom();
     if (this.speakDecayTimer !== null) {
       window.clearInterval(this.speakDecayTimer);

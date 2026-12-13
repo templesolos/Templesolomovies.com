@@ -750,10 +750,6 @@ export class GameWebRtcPeer {
       pc,
       `${this.gameId}-${this.roomCode}-${this.isHost ? 'host' : 'guest'}`
     );
-    attachWebRtcIceDiagnostics(
-      pc,
-      `${this.gameId}-${this.roomCode}-${this.isHost ? 'host' : 'guest'}`
-    );
 
     pc.onicecandidate = (ev) => {
       if (!ev.candidate || this.closed) return;

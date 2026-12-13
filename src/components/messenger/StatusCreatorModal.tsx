@@ -127,7 +127,7 @@ export function StatusCreatorModal({
       aria-label="Create Status"
       className="fixed inset-0 z-[75] flex items-center justify-center bg-black/90 p-3 sm:p-4 backdrop-blur-sm"
     >
-      <div className="w-full max-w-[420px] rounded-2xl border border-[#27272A] bg-[#111114] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
+      <div className="w-full max-w-lg rounded-2xl border border-white/[0.1] bg-[#0B0B10] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
         <div className="flex items-center justify-between border-b border-[#27272A] px-4 py-3">
           <div>
             <h2 className="font-display text-sm font-bold text-[#FAFAFA]">Add to Status</h2>
@@ -153,7 +153,7 @@ export function StatusCreatorModal({
               onClick={() => setMode('text')}
               className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
                 mode === 'text'
-                  ? 'border-[#0084FF] bg-[#0084FF]/15 text-[#60A5FA]'
+                  ? 'border-[#E6A93C] bg-[#E6A93C]/15 text-[#F5C563]'
                   : 'border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:text-[#FAFAFA]'
               }`}
             >
@@ -165,7 +165,7 @@ export function StatusCreatorModal({
               onClick={() => fileInputRef.current?.click()}
               className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
                 mode === 'media'
-                  ? 'border-[#0084FF] bg-[#0084FF]/15 text-[#60A5FA]'
+                  ? 'border-[#E6A93C] bg-[#E6A93C]/15 text-[#F5C563]'
                   : 'border-[#27272A] bg-[#09090B] text-[#A1A1AA] hover:text-[#FAFAFA]'
               }`}
             >
@@ -247,9 +247,9 @@ export function StatusCreatorModal({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex min-h-[220px] w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[#3F3F46] bg-[#09090B] p-6 text-center hover:border-[#0084FF] cursor-pointer"
+                  className="flex min-h-[220px] w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[#3F3F46] bg-[#09090B] p-6 text-center hover:border-[#E6A93C] cursor-pointer"
                 >
-                  <div className="flex items-center gap-2 text-[#0084FF]">
+                  <div className="flex items-center gap-2 text-[#E6A93C]">
                     <ImagePlus className="h-6 w-6" />
                     <Video className="h-6 w-6" />
                   </div>
@@ -266,7 +266,7 @@ export function StatusCreatorModal({
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 placeholder="Add a caption (optional)..."
-                className="w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3.5 py-2.5 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+                className="w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3.5 py-2.5 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
               />
             </div>
           )}
@@ -279,7 +279,7 @@ export function StatusCreatorModal({
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#27272A]">
                 <div
-                  className="h-full bg-[#0084FF] transition-all"
+                  className="h-full bg-[#E6A93C] transition-all"
                   style={{ width: `${uploadPct}%` }}
                 />
               </div>
@@ -295,7 +295,7 @@ export function StatusCreatorModal({
           <button
             type="submit"
             disabled={submitting}
-            className="min-h-[46px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0084FF] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#0073E6] disabled:opacity-50 cursor-pointer"
+            className="min-h-[46px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#E6A93C] to-[#F5C563] px-4 py-2.5 text-sm font-bold text-[#050507] hover:brightness-105 disabled:opacity-50 cursor-pointer"
           >
             {submitting ? (
               <>

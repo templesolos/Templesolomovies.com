@@ -109,7 +109,7 @@ export function MessagesSettingsModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[440px] rounded-t-3xl sm:rounded-2xl border border-[#27272A] bg-[#111114] p-5 shadow-2xl space-y-4"
+        className="w-full max-w-md studio-glass rounded-t-3xl sm:rounded-2xl border border-white/[0.12] bg-[#0B0B10] p-5 shadow-2xl space-y-4"
       >
         <div className="flex items-center justify-between border-b border-[#27272A] pb-3">
           <h2 className="font-display text-base font-bold text-[#FAFAFA]">
@@ -143,7 +143,7 @@ export function MessagesSettingsModal({
             disabled={updatingActive}
             onClick={() => void handleToggleShowActive()}
             className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-              showActive ? 'bg-[#0084FF]' : 'bg-[#27272A]'
+              showActive ? 'bg-[#E6A93C]' : 'bg-[#27272A]'
             }`}
           >
             <span
@@ -157,7 +157,7 @@ export function MessagesSettingsModal({
         {/* Chat Notifications Toggle */}
         <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#27272A] bg-[#09090B] px-4 py-3">
           <div className="flex items-start gap-3">
-            <Bell className="h-5 w-5 text-[#0084FF] shrink-0 mt-0.5" />
+            <Bell className="h-5 w-5 text-[#F5C563] shrink-0 mt-0.5" />
             <div>
               <p className="text-xs font-bold text-[#FAFAFA]">Chat notifications</p>
               <p className="text-[11px] text-[#71717A]">
@@ -171,7 +171,7 @@ export function MessagesSettingsModal({
             aria-checked={notificationsEnabled}
             onClick={() => onToggleNotifications(!notificationsEnabled)}
             className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-              notificationsEnabled ? 'bg-[#0084FF]' : 'bg-[#27272A]'
+              notificationsEnabled ? 'bg-[#E6A93C]' : 'bg-[#27272A]'
             }`}
           >
             <span
@@ -189,10 +189,10 @@ export function MessagesSettingsModal({
             onClose();
             onOpenFriends();
           }}
-          className="min-h-[48px] w-full flex items-center justify-between rounded-2xl border border-[#27272A] bg-[#09090B] px-4 py-3 text-left hover:border-[#0084FF] cursor-pointer"
+          className="min-h-[48px] w-full flex items-center justify-between rounded-2xl border border-[#27272A] bg-[#09090B] px-4 py-3 text-left hover:border-[#E6A93C]/60 cursor-pointer"
         >
           <span className="inline-flex items-center gap-3">
-            <UserPlus className="h-5 w-5 text-[#0084FF]" />
+            <UserPlus className="h-5 w-5 text-[#F5C563]" />
             <span className="text-xs font-bold text-[#FAFAFA]">
               Friend Requests &amp; Friends
             </span>
@@ -207,7 +207,7 @@ export function MessagesSettingsModal({
         {/* Who Can Call Me Privacy */}
         <div className="rounded-2xl border border-[#27272A] bg-[#09090B] px-4 py-3 space-y-2.5">
           <div className="flex items-start gap-3">
-            <Phone className="h-5 w-5 text-[#0084FF] shrink-0 mt-0.5" />
+            <Phone className="h-5 w-5 text-[#F5C563] shrink-0 mt-0.5" />
             <div>
               <p className="text-xs font-bold text-[#FAFAFA]">Who can call me</p>
               <p className="text-[11px] text-[#71717A]">
@@ -230,9 +230,9 @@ export function MessagesSettingsModal({
                   type="button"
                   disabled={updatingCallPrivacy}
                   onClick={() => void handleChangeCallPrivacy(opt.value)}
-                  className={`min-h-[38px] rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`min-h-[40px] rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
                     selected
-                      ? 'border-[#0084FF] bg-[#0084FF]/15 text-[#0084FF]'
+                      ? 'border-[#E6A93C]/70 bg-[#E6A93C]/15 text-[#F5C563]'
                       : 'border-[#27272A] bg-[#111114] text-[#A1A1AA] hover:text-[#FAFAFA]'
                   }`}
                 >
@@ -297,7 +297,7 @@ export function MessagesSettingsModal({
                     type="button"
                     disabled={unblockingUid === bUid}
                     onClick={() => void handleUnblock(bUid)}
-                    className="text-xs font-semibold text-[#0084FF] hover:underline cursor-pointer"
+                    className="text-xs font-semibold text-[#F5C563] hover:underline cursor-pointer"
                   >
                     {unblockingUid === bUid ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />

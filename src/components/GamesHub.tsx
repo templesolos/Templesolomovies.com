@@ -457,7 +457,7 @@ export function GamesHub({
                   className={`group relative overflow-hidden rounded-2xl aspect-[16/9] text-left transition-all duration-300 cursor-pointer border ${
                     isSelected
                       ? 'border-[#E6A93C] ring-1 ring-[#E6A93C]/50 shadow-[0_14px_34px_rgba(230,169,60,0.18)]'
-                      : 'border-white/[0.08] hover:border-[#E6A93C]/45 opacity-85 hover:opacity-100'
+                      : 'border-white/[0.1] hover:border-[#E6A93C]/55 opacity-95 hover:opacity-100'
                   }`}
                 >
                   <ShowcaseArtwork
@@ -499,7 +499,7 @@ export function GamesHub({
             <button
               type="button"
               onClick={onOpenChessLounge}
-              className="group relative overflow-hidden rounded-2xl aspect-[16/9] text-left transition-all duration-300 cursor-pointer border border-white/[0.08] hover:border-[#E6A93C]/55 opacity-90 hover:opacity-100"
+              className="group relative overflow-hidden rounded-2xl aspect-[16/9] text-left transition-all duration-300 cursor-pointer border border-white/[0.1] hover:border-[#E6A93C]/55 opacity-95 hover:opacity-100"
             >
               <ShowcaseArtwork
                 src={chessKeyArt}

@@ -189,6 +189,49 @@ async function verifyFirestoreCallMembership(
   }
 }
 
+async function verifyRemoteGameServerMembership(
+  roomCode: string,
+  callerIdToken: string,
+  gameType?: string | null
+): Promise<{ found: boolean; isMember: boolean }> {
+  const rawBase = String(
+    process.env.GAME_SERVER_URL || process.env.VITE_GAME_SERVER_URL || ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  if (!rawBase || !callerIdToken) {
+    return { found: false, isMember: false };
+  }
+  if (!/^https:\/\//i.test(rawBase) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(rawBase)) {
+    return { found: false, isMember: false };
+  }
+
+  try {
+    const qs = new URLSearchParams({ roomCode });
+    if (gameType) qs.set('gameType', gameType);
+    const resp = await fetch(`${rawBase}/api/game-rooms/membership?${qs.toString()}`, {
+      headers: {
+        Authorization: `Bearer ${callerIdToken}`,
+      },
+      cache: 'no-store',
+    });
+    if (!resp.ok) {
+      return { found: false, isMember: false };
+    }
+    const payload = (await resp.json().catch(() => ({}))) as {
+      found?: boolean;
+      isMember?: boolean;
+    };
+    return {
+      found: Boolean(payload.found),
+      isMember: Boolean(payload.isMember),
+    };
+  } catch (err) {
+    console.warn('[AgoraToken] Remote game server membership check failed:', getErrorCode(err));
+    return { found: false, isMember: false };
+  }
+}
+
 async function verifyFirestoreRoomMembership(
   roomCode: string,
   uid: string,
@@ -503,6 +546,14 @@ export async function handleAgoraTokenRequest(params: {
 
   let authorizedInRoom = inMemoryCheck.isMember;
   let roomFound = inMemoryCheck.found;
+
+  if (!authorizedInRoom) {
+    const remoteCheck = await verifyRemoteGameServerMembership(roomLookupId, rawToken, gameType);
+    if (remoteCheck.found) {
+      roomFound = true;
+      authorizedInRoom = remoteCheck.isMember;
+    }
+  }
 
   if (!authorizedInRoom) {
     const firestoreCheck = await verifyFirestoreRoomMembership(

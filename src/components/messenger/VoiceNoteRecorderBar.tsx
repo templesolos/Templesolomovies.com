@@ -348,7 +348,7 @@ export function VoiceNoteRecorderBar({
             onClick={() => finishRecording(true)}
             aria-label="Send voice note"
             title="Send"
-            className="min-h-[38px] px-3 inline-flex items-center justify-center gap-1 rounded-full bg-[#0084FF] text-xs font-bold text-white hover:bg-[#0073E6] cursor-pointer"
+            className="studio-btn-gold min-h-[40px] px-3.5 inline-flex items-center justify-center gap-1 rounded-full text-xs font-bold cursor-pointer"
           >
             <Send className="h-3.5 w-3.5 fill-current" />
             <span>Send</span>
@@ -360,9 +360,9 @@ export function VoiceNoteRecorderBar({
 
   if (phase === 'holding') {
     return (
-      <div className="flex flex-1 items-center justify-between gap-2 rounded-full border border-red-500/40 bg-[#18181B] px-3.5 py-1.5 min-h-[44px] select-none touch-none">
+      <div className="flex flex-1 items-center justify-between gap-2 rounded-full border border-rose-500/45 bg-[#14141C] px-3.5 py-1.5 min-h-[44px] select-none touch-none">
         <div className="flex items-center gap-2 shrink-0">
-          <span className="h-2.5 w-2.5 rounded-full bg-red-500 animate-pulse" />
+          <span className="h-2.5 w-2.5 rounded-full bg-rose-500 animate-pulse" />
           <span className="font-mono text-xs font-bold text-[#FAFAFA] tabular-nums">
             {formatVoiceDuration(elapsedSec)}
           </span>
@@ -375,7 +375,7 @@ export function VoiceNoteRecorderBar({
           &larr; Slide left to cancel · &uarr; Lock
         </span>
 
-        <span className="h-9 w-9 inline-flex items-center justify-center rounded-full bg-red-500 text-white shrink-0 shadow-lg scale-110">
+        <span className="h-9 w-9 inline-flex items-center justify-center rounded-full bg-rose-600 text-white shrink-0 shadow-lg scale-110">
           <Mic className="h-4.5 w-4.5" />
         </span>
       </div>
@@ -403,7 +403,7 @@ export function VoiceNoteRecorderBar({
       }}
       aria-label="Hold to record voice note"
       title="Hold to record voice note"
-      className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full text-[#0084FF] hover:bg-[#18181B] cursor-pointer shrink-0 touch-none select-none"
+      className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl text-[#E6A93C] hover:bg-white/[0.06] hover:text-[#F5C563] cursor-pointer shrink-0 touch-none select-none"
     >
       <Mic className="h-5 w-5" />
     </button>

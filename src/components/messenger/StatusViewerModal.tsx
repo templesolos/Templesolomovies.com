@@ -262,7 +262,7 @@ export function StatusViewerModal({
       aria-label={`${activeStatus.userName}'s Status`}
       className="fixed inset-0 z-[80] flex items-center justify-center bg-black"
     >
-      <div className="relative h-full w-full max-w-[440px] sm:h-[92dvh] sm:rounded-3xl overflow-hidden bg-[#09090B] border border-[#27272A]/80 flex flex-col">
+      <div className="relative h-full w-full max-w-lg sm:h-[92dvh] sm:rounded-3xl overflow-hidden bg-[#09090B] border border-white/[0.1] flex flex-col">
         {/* Progress Bars */}
         <div className="absolute left-0 right-0 top-0 z-30 px-3 pt-3 pb-6 bg-gradient-to-b from-black/80 via-black/40 to-transparent pointer-events-none">
           <div className="flex items-center gap-1.5 mb-3">
@@ -399,7 +399,7 @@ export function StatusViewerModal({
               className="min-h-[44px] w-full flex items-center justify-between rounded-xl bg-white/10 px-4 py-2.5 text-xs font-semibold text-white hover:bg-white/15 cursor-pointer"
             >
               <span className="inline-flex items-center gap-2">
-                <Eye className="h-4 w-4 text-[#0084FF]" />
+                <Eye className="h-4 w-4 text-[#E6A93C]" />
                 <span>Viewed by {viewerList.length}</span>
               </span>
               <ChevronUp className="h-4 w-4 text-white/70" />
@@ -416,7 +416,7 @@ export function StatusViewerModal({
                       type="button"
                       onClick={() => void handleReact(emoji)}
                       className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full text-xl transition-transform hover:scale-125 cursor-pointer ${
-                        selected ? 'bg-[#0084FF]/30 ring-2 ring-[#0084FF] scale-110' : 'hover:bg-white/10'
+                        selected ? 'bg-[#E6A93C]/30 ring-2 ring-[#E6A93C] scale-110' : 'hover:bg-white/10'
                       }`}
                     >
                       {emoji}
@@ -437,13 +437,13 @@ export function StatusViewerModal({
                   }}
                   onChange={(e) => setReplyText(e.target.value)}
                   placeholder={`Reply to ${activeStatus.userName}...`}
-                  className="flex-1 min-h-[42px] rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs text-white placeholder:text-white/60 focus:border-[#0084FF] focus:outline-none"
+                  className="flex-1 min-h-[44px] rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs text-white placeholder:text-white/60 focus:border-[#E6A93C] focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={!replyText.trim() || sendingReply}
                   aria-label="Send reply"
-                  className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full bg-[#0084FF] text-white hover:bg-[#0073E6] disabled:opacity-40 cursor-pointer"
+                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full bg-[#E6A93C] text-[#050507] hover:bg-[#F5C563] disabled:opacity-40 cursor-pointer"
                 >
                   {sendingReply ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -468,7 +468,7 @@ export function StatusViewerModal({
             >
               <div className="flex items-center justify-between border-b border-[#27272A] pb-3 mb-3">
                 <div className="flex items-center gap-2">
-                  <Eye className="h-4 w-4 text-[#0084FF]" />
+                  <Eye className="h-4 w-4 text-[#E6A93C]" />
                   <h3 className="font-display text-sm font-bold text-[#FAFAFA]">
                     Viewed by ({viewerList.length})
                   </h3>

@@ -225,22 +225,22 @@ export function CreatePostScreen({
       role="dialog"
       aria-modal="true"
       aria-label={editingPost ? 'Edit post' : 'Create post'}
-      className="fixed inset-0 z-[85] bg-[#F0F2F5] flex justify-center overflow-y-auto"
+      className="fixed inset-0 z-[85] bg-black/85 backdrop-blur-sm flex justify-center overflow-y-auto sm:py-6"
     >
-      <div className="w-full max-w-[440px] min-h-full bg-white text-[#050505] shadow-2xl flex flex-col">
+      <div className="w-full max-w-2xl min-h-full sm:min-h-0 sm:rounded-3xl border border-white/[0.08] bg-[#0B0B10] text-[#FAFAFA] shadow-2xl flex flex-col overflow-hidden">
         {/* Top Bar */}
-        <header className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-white px-3 py-2.5 border-b border-black/10">
+        <header className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-[#101016]/95 backdrop-blur-md px-3.5 py-2.5 border-b border-white/[0.08]">
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
               disabled={submitting}
               aria-label="Close"
-              className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-full hover:bg-[#F0F2F5] active:scale-95 transition-all cursor-pointer"
+              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-full text-[#FAFAFA] hover:bg-white/10 active:scale-95 transition-all cursor-pointer"
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
-            <h1 className="font-display text-lg font-extrabold">
+            <h1 className="font-display text-lg font-extrabold text-[#FAFAFA]">
               {editingPost ? 'Edit post' : 'Create post'}
             </h1>
           </div>
@@ -248,7 +248,7 @@ export function CreatePostScreen({
             type="button"
             disabled={!canSubmit || submitting}
             onClick={() => void handleSubmit()}
-            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#1877F2] px-4 text-xs font-bold text-white hover:bg-[#166FE5] active:scale-95 disabled:bg-[#E4E6EB] disabled:text-[#8A8D91] transition-all cursor-pointer"
+            className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#E6A93C] to-[#F5C563] px-5 text-xs font-bold text-[#050507] hover:brightness-105 active:scale-95 disabled:bg-[#1C1C26] disabled:from-[#1C1C26] disabled:to-[#1C1C26] disabled:text-[#71717A] transition-all cursor-pointer"
           >
             {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             <span>{submitting ? 'Posting...' : editingPost ? 'Save' : 'Post'}</span>
@@ -256,30 +256,30 @@ export function CreatePostScreen({
         </header>
 
         {/* Author + Audience + Chips */}
-        <div className="flex-1 p-4 space-y-3 overflow-y-auto">
+        <div className="flex-1 p-4 sm:p-5 space-y-3 overflow-y-auto">
           <div className="flex items-start gap-3">
             <UserAvatar name={author.name} avatarUrl={author.avatar} size="md" />
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="text-sm font-bold text-[#050505] leading-snug">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <p className="text-sm font-bold text-[#FAFAFA] leading-snug">
                 {author.name}
                 {feeling && (
-                  <span className="font-normal text-[#65676B]"> is feeling {feeling}</span>
+                  <span className="font-normal text-[#A1A1AA]"> is feeling {feeling}</span>
                 )}
                 {taggedFriends.length > 0 && (
-                  <span className="font-normal text-[#65676B]">
+                  <span className="font-normal text-[#A1A1AA]">
                     {' '}
-                    with <strong className="text-[#050505]">{taggedFriends.join(', ')}</strong>
+                    with <strong className="text-[#FAFAFA]">{taggedFriends.join(', ')}</strong>
                   </span>
                 )}
               </p>
               <button
                 type="button"
                 onClick={() => setAudienceSheetOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#E4E6EB] px-2.5 py-1 text-xs font-bold text-[#050505] hover:bg-[#D8DADF] cursor-pointer"
+                className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#16161F] px-3 py-1 text-xs font-bold text-[#FAFAFA] hover:border-[#E6A93C]/50 cursor-pointer"
               >
-                <AudienceIcon className="h-3.5 w-3.5" />
+                <AudienceIcon className="h-3.5 w-3.5 text-[#E6A93C]" />
                 <span>{currentAudienceMeta.label}</span>
-                <ChevronDown className="h-3.5 w-3.5" />
+                <ChevronDown className="h-3.5 w-3.5 text-[#A1A1AA]" />
               </button>
             </div>
           </div>
@@ -291,18 +291,18 @@ export function CreatePostScreen({
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder={`What's on your mind, ${author.name.split(' ')[0]}?`}
-            className="w-full pt-2 text-[16px] leading-relaxed text-[#050505] placeholder:text-[#65676B] focus:outline-none resize-none"
+            className="w-full pt-2 bg-transparent text-[16px] leading-relaxed text-[#FAFAFA] placeholder:text-[#71717A] focus:outline-none resize-none"
           />
 
           {/* Selected Media Preview */}
           {mediaPreviewUrl && (
-            <div className="relative overflow-hidden rounded-2xl border border-black/10 bg-black">
+            <div className="relative overflow-hidden rounded-2xl border border-white/[0.1] bg-black">
               {!editingPost && (
                 <button
                   type="button"
                   onClick={handleClearMedia}
                   aria-label="Remove media"
-                  className="absolute right-2.5 top-2.5 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-black/75 text-white hover:bg-black cursor-pointer"
+                  className="absolute right-2.5 top-2.5 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/75 text-white hover:bg-black cursor-pointer"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -325,14 +325,14 @@ export function CreatePostScreen({
           )}
 
           {uploadPct !== null && (
-            <div className="rounded-xl bg-[#E7F3FF] px-3 py-2 text-xs font-bold text-[#1877F2]">
+            <div className="rounded-xl border border-[#E6A93C]/30 bg-[#E6A93C]/10 px-3 py-2 text-xs font-bold text-[#F5C563]">
               Uploading media... {uploadPct}%
             </div>
           )}
         </div>
 
         {/* Bottom Composer Actions */}
-        <div className="border-t border-black/10 bg-white p-3 space-y-1.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+        <div className="border-t border-white/[0.08] bg-[#101016] p-3 space-y-1.5 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
           <input
             ref={mediaInputRef}
             type="file"
@@ -349,30 +349,30 @@ export function CreatePostScreen({
             <button
               type="button"
               onClick={() => mediaInputRef.current?.click()}
-              className="w-full min-h-[44px] flex items-center gap-3 rounded-xl px-3 py-2 hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer text-left"
+              className="w-full min-h-[44px] flex items-center gap-3 rounded-xl px-3 py-2 hover:bg-white/[0.06] active:scale-[0.98] transition-all cursor-pointer text-left"
             >
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-400">
                 <ImagePlus className="h-4.5 w-4.5" />
               </span>
-              <span className="text-sm font-semibold text-[#050505]">Photo / Video</span>
-              <Video className="ml-auto h-4 w-4 text-[#65676B]" />
+              <span className="text-sm font-semibold text-[#FAFAFA]">Photo / Video</span>
+              <Video className="ml-auto h-4 w-4 text-[#A1A1AA]" />
             </button>
           )}
 
           <button
             type="button"
             onClick={() => setTagSheetOpen(true)}
-            className="w-full min-h-[44px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer text-left"
+            className="w-full min-h-[44px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 hover:bg-white/[0.06] active:scale-[0.98] transition-all cursor-pointer text-left"
           >
             <span className="inline-flex items-center gap-3">
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-50 text-[#1877F2]">
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#E6A93C]/15 text-[#E6A93C]">
                 <UserPlus className="h-4.5 w-4.5" />
               </span>
-              <span className="text-sm font-semibold text-[#050505]">Tag friends</span>
+              <span className="text-sm font-semibold text-[#FAFAFA]">Tag friends</span>
             </span>
             {taggedFriends.length > 0 && (
-              <span className="rounded-full bg-[#E7F3FF] px-2.5 py-0.5 text-[11px] font-bold text-[#1877F2]">
-                {taggedFriends.length}
+              <span className="text-xs font-bold text-[#F5C563]">
+                {taggedFriends.length} tagged
               </span>
             )}
           </button>
@@ -380,16 +380,16 @@ export function CreatePostScreen({
           <button
             type="button"
             onClick={() => setFeelingSheetOpen(true)}
-            className="w-full min-h-[44px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer text-left"
+            className="w-full min-h-[44px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 hover:bg-white/[0.06] active:scale-[0.98] transition-all cursor-pointer text-left"
           >
             <span className="inline-flex items-center gap-3">
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-50 text-amber-500">
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-500/15 text-amber-400">
                 <Smile className="h-4.5 w-4.5" />
               </span>
-              <span className="text-sm font-semibold text-[#050505]">Feeling / Activity</span>
+              <span className="text-sm font-semibold text-[#FAFAFA]">Feeling / Activity</span>
             </span>
             {feeling && (
-              <span className="text-xs font-semibold text-[#65676B]">{feeling}</span>
+              <span className="text-xs font-semibold text-[#A1A1AA]">{feeling}</span>
             )}
           </button>
 
@@ -398,15 +398,15 @@ export function CreatePostScreen({
             onClick={() => {
               setFeeling((prev) => (prev === '✨ Life event' ? '' : '✨ Life event'));
             }}
-            className="w-full min-h-[44px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 hover:bg-[#F0F2F5] active:scale-[0.98] transition-all cursor-pointer text-left"
+            className="w-full min-h-[44px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 hover:bg-white/[0.06] active:scale-[0.98] transition-all cursor-pointer text-left"
           >
             <span className="inline-flex items-center gap-3">
-              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-cyan-50 text-cyan-600">
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-cyan-500/15 text-cyan-400">
                 <Sparkles className="h-4.5 w-4.5" />
               </span>
-              <span className="text-sm font-semibold text-[#050505]">Life event</span>
+              <span className="text-sm font-semibold text-[#FAFAFA]">Life event</span>
             </span>
-            {feeling === '✨ Life event' && <Check className="h-4 w-4 text-[#1877F2]" />}
+            {feeling === '✨ Life event' && <Check className="h-4 w-4 text-[#E6A93C]" />}
           </button>
         </div>
       </div>
@@ -415,18 +415,18 @@ export function CreatePostScreen({
       {audienceSheetOpen && (
         <div
           onClick={() => setAudienceSheetOpen(false)}
-          className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs"
+          className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[440px] rounded-t-3xl sm:rounded-2xl bg-white p-4 text-[#050505] shadow-2xl space-y-2"
+            className="w-full max-w-md rounded-t-3xl sm:rounded-2xl border border-white/[0.1] bg-[#0E0E14] p-4 text-[#FAFAFA] shadow-2xl space-y-2"
           >
-            <div className="flex items-center justify-between pb-2 border-b border-black/10">
+            <div className="flex items-center justify-between pb-2 border-b border-white/[0.08]">
               <h2 className="font-display text-base font-extrabold">Who can see your post?</h2>
               <button
                 type="button"
                 onClick={() => setAudienceSheetOpen(false)}
-                className="h-9 w-9 inline-flex items-center justify-center rounded-full bg-[#F0F2F5] cursor-pointer"
+                className="h-9 w-9 inline-flex items-center justify-center rounded-full bg-[#171722] text-[#A1A1AA] hover:text-white cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -443,19 +443,19 @@ export function CreatePostScreen({
                     setAudienceSheetOpen(false);
                   }}
                   className={`w-full flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left cursor-pointer ${
-                    selected ? 'bg-[#E7F3FF]' : 'hover:bg-[#F0F2F5]'
+                    selected ? 'bg-[#E6A93C]/15 border border-[#E6A93C]/35' : 'hover:bg-white/[0.05]'
                   }`}
                 >
                   <div className="flex items-center gap-3">
-                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#E4E6EB]">
-                      <Icon className="h-4.5 w-4.5 text-[#050505]" />
+                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#191924]">
+                      <Icon className={`h-4.5 w-4.5 ${selected ? 'text-[#E6A93C]' : 'text-[#FAFAFA]'}`} />
                     </span>
                     <div>
-                      <p className="text-sm font-bold text-[#050505]">{opt.label}</p>
-                      <p className="text-xs text-[#65676B]">{opt.desc}</p>
+                      <p className="text-sm font-bold text-[#FAFAFA]">{opt.label}</p>
+                      <p className="text-xs text-[#A1A1AA]">{opt.desc}</p>
                     </div>
                   </div>
-                  {selected && <Check className="h-4.5 w-4.5 text-[#1877F2]" />}
+                  {selected && <Check className="h-4.5 w-4.5 text-[#E6A93C]" />}
                 </button>
               );
             })}
@@ -467,18 +467,18 @@ export function CreatePostScreen({
       {feelingSheetOpen && (
         <div
           onClick={() => setFeelingSheetOpen(false)}
-          className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs"
+          className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[440px] rounded-t-3xl sm:rounded-2xl bg-white p-4 text-[#050505] shadow-2xl space-y-3"
+            className="w-full max-w-md rounded-t-3xl sm:rounded-2xl border border-white/[0.1] bg-[#0E0E14] p-4 text-[#FAFAFA] shadow-2xl space-y-3"
           >
-            <div className="flex items-center justify-between pb-2 border-b border-black/10">
+            <div className="flex items-center justify-between pb-2 border-b border-white/[0.08]">
               <h2 className="font-display text-base font-extrabold">How are you feeling?</h2>
               <button
                 type="button"
                 onClick={() => setFeelingSheetOpen(false)}
-                className="h-9 w-9 inline-flex items-center justify-center rounded-full bg-[#F0F2F5] cursor-pointer"
+                className="h-9 w-9 inline-flex items-center justify-center rounded-full bg-[#171722] text-[#A1A1AA] hover:text-white cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -494,10 +494,10 @@ export function CreatePostScreen({
                       setFeeling(selected ? '' : item);
                       setFeelingSheetOpen(false);
                     }}
-                    className={`min-h-[42px] rounded-xl border px-3 text-left text-xs font-bold cursor-pointer ${
+                    className={`min-h-[44px] rounded-xl border px-3 text-left text-xs font-bold cursor-pointer ${
                       selected
-                        ? 'border-[#1877F2] bg-[#E7F3FF] text-[#1877F2]'
-                        : 'border-black/10 bg-[#F7F8FA] text-[#050505] hover:bg-[#E4E6EB]'
+                        ? 'border-[#E6A93C] bg-[#E6A93C]/15 text-[#F5C563]'
+                        : 'border-white/[0.08] bg-[#15151E] text-[#FAFAFA] hover:border-white/20'
                     }`}
                   >
                     {item}
@@ -513,18 +513,18 @@ export function CreatePostScreen({
       {tagSheetOpen && (
         <div
           onClick={() => setTagSheetOpen(false)}
-          className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs"
+          className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[440px] rounded-t-3xl sm:rounded-2xl bg-white p-4 text-[#050505] shadow-2xl space-y-3"
+            className="w-full max-w-md rounded-t-3xl sm:rounded-2xl border border-white/[0.1] bg-[#0E0E14] p-4 text-[#FAFAFA] shadow-2xl space-y-3"
           >
-            <div className="flex items-center justify-between pb-2 border-b border-black/10">
+            <div className="flex items-center justify-between pb-2 border-b border-white/[0.08]">
               <h2 className="font-display text-base font-extrabold">Tag friends</h2>
               <button
                 type="button"
                 onClick={() => setTagSheetOpen(false)}
-                className="min-h-[36px] rounded-full bg-[#1877F2] px-3 text-xs font-bold text-white cursor-pointer"
+                className="min-h-[38px] rounded-full bg-[#E6A93C] px-4 text-xs font-bold text-[#050507] hover:bg-[#F5C563] cursor-pointer"
               >
                 Done
               </button>
@@ -538,14 +538,14 @@ export function CreatePostScreen({
                     type="button"
                     onClick={() => toggleTaggedFriend(f.name)}
                     className={`w-full flex items-center justify-between gap-2.5 rounded-xl px-3 py-2 cursor-pointer ${
-                      tagged ? 'bg-[#E7F3FF]' : 'hover:bg-[#F0F2F5]'
+                      tagged ? 'bg-[#E6A93C]/15 border border-[#E6A93C]/35' : 'hover:bg-white/[0.05]'
                     }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <UserAvatar name={f.name} avatarUrl={f.avatar} size="sm" />
                       <span className="text-sm font-semibold truncate">{f.name}</span>
                     </span>
-                    {tagged && <Check className="h-4 w-4 text-[#1877F2]" />}
+                    {tagged && <Check className="h-4 w-4 text-[#E6A93C]" />}
                   </button>
                 );
               })}

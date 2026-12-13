@@ -36,7 +36,8 @@ import {
 import { db, getFreshIdToken } from '../lib/firebase';
 import { useAuth } from './AuthContext';
 import { useMusicPlayer } from './MusicPlayerContext';
-import { resolveWsUrl } from '../services/cloudinary';
+import { resolveApiUrl, resolveWsUrl } from '../services/cloudinary';
+import { subscribeAgoraAudioAutoplayFailed } from '../utils/agoraAutoplay';
 import {
   closeIncomingCallNotificationInSw,
   getFcmTokenSavedStatus,
@@ -159,6 +160,8 @@ interface CallContextValue {
   elapsedSec: number;
   isLowDataActive: boolean;
   weakNetwork: boolean;
+  audioAutoplayBlocked: boolean;
+  speakingUids: Record<string, boolean>;
   permissionModal: PermissionPromptState | null;
   reportTarget: { uid: string; name: string; callId: string } | null;
   callDebugInfo: CallDebugInfo;
@@ -180,6 +183,7 @@ interface CallContextValue {
   flipCamera: () => Promise<void>;
   switchToAudioOnly: () => void;
   dismissWeakNetwork: () => void;
+  resumeCallAudio: () => void;
   syncSocialSnapshot: (snapshot: SocialContextSnapshot) => void;
   handleRootRingingSnapshot: (snap: QuerySnapshot<DocumentData>) => void;
   setRootCallListenerStatus: (active: boolean, errorCode: string | null) => void;
@@ -233,6 +237,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [weakNetwork, setWeakNetwork] = useState(false);
   const [weakNetworkDismissed, setWeakNetworkDismissed] = useState(false);
+  const [audioAutoplayBlocked, setAudioAutoplayBlocked] = useState(false);
+  const [speakingUids, setSpeakingUids] = useState<Record<string, boolean>>({});
   const [permissionModal, setPermissionModal] = useState<PermissionPromptState | null>(null);
   const [reportTarget, setReportTarget] = useState<{ uid: string; name: string; callId: string } | null>(null);
 
@@ -288,6 +294,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const localVideoTrackRef = useRef<ICameraVideoTrack | null>(null);
   const remoteAudioTracksRef = useRef<Map<string, IRemoteAudioTrack>>(new Map());
   const remoteVideoTracksRef = useRef<Map<string, IRemoteVideoTrack>>(new Map());
+  const speakingUntilRef = useRef<Map<string, number>>(new Map());
   const agoraEpochRef = useRef<number>(0);
   const joinedChannelRef = useRef<string | null>(null);
   const joinPromiseRef = useRef<Promise<void> | null>(null);
@@ -443,6 +450,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('touchstart', handleGestureUnlock, true);
       window.removeEventListener('temple:unlock-call-audio', handleExplicitUnlock);
     };
+  }, [unlockCallAudio]);
+
+  useEffect(() => {
+    return subscribeAgoraAudioAutoplayFailed(() => {
+      if (callStateRef.current) {
+        setAudioAutoplayBlocked(true);
+        appendCallLog('autoplay-blocked', 'Browser blocked remote call audio; awaiting tap', 'warn');
+      }
+    });
+  }, [appendCallLog]);
+
+  const resumeCallAudio = useCallback(() => {
+    unlockCallAudio();
+    setAudioAutoplayBlocked(false);
+    remoteAudioTracksRef.current.forEach((track) => {
+      try {
+        track.play();
+        track.setVolume(speakerOnRef.current ? 100 : 45);
+      } catch {
+        // Ignore replay error
+      }
+    });
   }, [unlockCallAudio]);
 
   const syncSocialSnapshot = useCallback((snapshot: SocialContextSnapshot) => {
@@ -904,6 +933,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
     localStreamRef.current = null;
     endedRemotesRef.current.clear();
+    speakingUntilRef.current.clear();
+    setSpeakingUids({});
+    setAudioAutoplayBlocked(false);
+    setPermissionModal(null);
     setLocalStream(null);
     setRemoteMediaMap({});
     setIsMinimized(false);
@@ -1078,7 +1111,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       appendCallLog('agora-token-req', `Requesting token for channel ${channelName}`);
       let res: Response;
       try {
-        res = await fetch('/api/agora-token', {
+        res = await fetch(resolveApiUrl('/api/agora-token'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1277,6 +1310,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
                   ? {
                       ...prev,
                       status: 'connected',
+                      mode: mediaType === 'video' ? 'video' : prev.mode,
+                      audioOnlyFallback: mediaType === 'video' ? false : prev.audioOnlyFallback,
                       errorMessage: undefined,
                       startedAtMs: prev.startedAtMs || Date.now(),
                     }
@@ -1381,12 +1416,43 @@ export function CallProvider({ children }: { children: ReactNode }) {
               });
           });
 
+          client.on('volume-indicator', (volumes: Array<{ level: number; uid: string | number }>) => {
+            if (isStale()) return;
+            const now = Date.now();
+            const meUid = myIdentityRef.current.uid;
+            let changed = false;
+
+            for (const entry of volumes) {
+              const rawUid = String(entry.uid);
+              const normalizedUid =
+                entry.uid === 0 || rawUid === '0' || (meUid && rawUid === meUid)
+                  ? meUid
+                  : rawUid;
+              if (!normalizedUid) continue;
+              if (entry.level > 6) {
+                const prevUntil = speakingUntilRef.current.get(normalizedUid) || 0;
+                if (now >= prevUntil) changed = true;
+                speakingUntilRef.current.set(normalizedUid, now + 450);
+              }
+            }
+
+            if (changed) {
+              const nextMap: Record<string, boolean> = {};
+              for (const [uidKey, until] of speakingUntilRef.current.entries()) {
+                if (now < until) nextMap[uidKey] = true;
+                else speakingUntilRef.current.delete(uidKey);
+              }
+              setSpeakingUids(nextMap);
+            }
+          });
+
           await client.join(tokenRes.appId, tokenRes.channelName, tokenRes.token, tokenRes.uid);
           if (epoch !== agoraEpochRef.current) {
             await client.leave().catch(() => {});
             return;
           }
 
+          client.enableAudioVolumeIndicator();
           joinedChannelRef.current = tokenRes.channelName;
           setAgoraConnectionState('connected');
           appendCallLog('agora-joined', `Joined channel ${tokenRes.channelName}`);
@@ -1538,6 +1604,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
 
       if (ev.type === 'call-state' && ev.fromUid) {
+        if (ev.mode === 'video' || ev.mode === 'audio') {
+          setCallState((prev) =>
+            prev && prev.callId === ev.callId && !prev.audioOnlyFallback
+              ? { ...prev, mode: ev.mode! }
+              : prev
+          );
+        }
         setRemoteMediaMap((prev) => {
           const existing = prev[ev.fromUid!];
           if (!existing) return prev;
@@ -1977,7 +2050,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     stopRingToneAndVibrate,
   ]);
 
-  // Running call timer (MM:SS) during active connected call
+  // Running call timer (MM:SS) + speaker ring decay during active connected call
   useEffect(() => {
     if (!callState || callState.status !== 'connected' || !callState.startedAtMs) {
       setElapsedSec(0);
@@ -1985,9 +2058,25 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
     const updateElapsed = () => {
       setElapsedSec(Math.max(0, Math.floor((Date.now() - (callState.startedAtMs || Date.now())) / 1000)));
+      const now = Date.now();
+      if (speakingUntilRef.current.size > 0) {
+        let expiredAny = false;
+        const nextMap: Record<string, boolean> = {};
+        for (const [uidKey, until] of speakingUntilRef.current.entries()) {
+          if (now < until) {
+            nextMap[uidKey] = true;
+          } else {
+            speakingUntilRef.current.delete(uidKey);
+            expiredAny = true;
+          }
+        }
+        if (expiredAny) {
+          setSpeakingUids(nextMap);
+        }
+      }
     };
     updateElapsed();
-    const id = window.setInterval(updateElapsed, 1000);
+    const id = window.setInterval(updateElapsed, 400);
     return () => window.clearInterval(id);
   }, [callState?.status, callState?.startedAtMs]);
 
@@ -2501,7 +2590,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [appendCallLog, joinAgoraChannelForCall]);
 
   const broadcastMediaState = useCallback(
-    (nextMuted: boolean, nextCameraOff: boolean) => {
+    (nextMuted: boolean, nextCameraOff: boolean, nextMode?: CallMode) => {
       const current = callStateRef.current;
       const me = myIdentityRef.current;
       if (!current || !me.uid) return;
@@ -2515,6 +2604,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
             toUid,
             muted: nextMuted,
             cameraOff: nextCameraOff,
+            ...(nextMode ? { mode: nextMode } : {}),
           });
         });
     },
@@ -2562,8 +2652,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
       try {
         await localVideoTrackRef.current.setEnabled(!nextOff);
         setCameraOff(nextOff);
+        if (!nextOff) {
+          setCallState((prev) => (prev ? { ...prev, mode: 'video', audioOnlyFallback: false } : prev));
+        }
         syncLocalMediaStreamState();
-        broadcastMediaState(muted, nextOff);
+        broadcastMediaState(muted, nextOff, !nextOff ? 'video' : undefined);
       } catch {
         socialRef.current.onNotify('Could not toggle camera.');
       }
@@ -2584,7 +2677,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         setCameraOff(false);
         setCallState((prev) => (prev ? { ...prev, mode: 'video', audioOnlyFallback: false } : prev));
         syncLocalMediaStreamState();
-        broadcastMediaState(muted, false);
+        broadcastMediaState(muted, false, 'video');
       } catch {
         socialRef.current.onNotify('Could not turn on camera.');
       }
@@ -2642,7 +2735,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setWeakNetwork(false);
     setWeakNetworkDismissed(true);
     setCallState((prev) => (prev ? { ...prev, mode: 'audio', audioOnlyFallback: true } : prev));
-    broadcastMediaState(muted, true);
+    broadcastMediaState(muted, true, 'audio');
     socialRef.current.onNotify('Switched to audio-only call.');
   }, [broadcastMediaState, muted, syncLocalMediaStreamState]);
 
@@ -2891,6 +2984,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       elapsedSec,
       isLowDataActive,
       weakNetwork,
+      audioAutoplayBlocked,
+      speakingUids,
       permissionModal,
       reportTarget,
       callDebugInfo,
@@ -2909,6 +3004,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       flipCamera,
       switchToAudioOnly,
       dismissWeakNetwork,
+      resumeCallAudio,
       syncSocialSnapshot,
       handleRootRingingSnapshot,
       setRootCallListenerStatus,
@@ -2929,6 +3025,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       elapsedSec,
       isLowDataActive,
       weakNetwork,
+      audioAutoplayBlocked,
+      speakingUids,
       permissionModal,
       reportTarget,
       callDebugInfo,
@@ -2945,6 +3043,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       flipCamera,
       switchToAudioOnly,
       dismissWeakNetwork,
+      resumeCallAudio,
       syncSocialSnapshot,
       handleRootRingingSnapshot,
       setRootCallListenerStatus,

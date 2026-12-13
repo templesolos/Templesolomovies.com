@@ -15,7 +15,11 @@ import { attachVoiceServer } from './server/voiceSocket.ts';
 import { attachTempleTurnGamesServer } from './server/templeTurnGamesSocket.ts';
 import { attachTemplePartyGamesServer } from './server/templePartyGamesSocket.ts';
 import { handleAgoraTokenRequest } from './server/agoraToken.ts';
-import { registerGameRoomMembers, unregisterGameRoom } from './server/gameRoomRegistry.ts';
+import {
+  checkRegisteredRoomMembership,
+  registerGameRoomMembers,
+  unregisterGameRoom,
+} from './server/gameRoomRegistry.ts';
 import { attachMusicRoutes } from './server/musicRoutes.ts';
 import {
   handleTurnCredentialsRequest,
@@ -257,7 +261,7 @@ function getServerBuildInfo(): ServerBuildInfo {
     process.env.NODE_ENV === 'production' ||
     (process.env.npm_lifecycle_event === 'start' && hasDistBuild);
 
-  let cacheVersion = 'v17';
+  let cacheVersion = 'v18';
   const publicVersionPath = path.join(PUBLIC_DIR, 'version.json');
   try {
     if (fs.existsSync(publicVersionPath)) {
@@ -2847,6 +2851,7 @@ async function startServer() {
             toUid,
             muted: Boolean(data.muted),
             cameraOff: Boolean(data.cameraOff),
+            ...(data.mode === 'video' || data.mode === 'audio' ? { mode: data.mode } : {}),
           });
         }
       } catch (err) {
@@ -4826,21 +4831,30 @@ async function startServer() {
       res.status(500).json({ error: 'Internal server error', code });
     }
   });
-  app.get('/api/turn-credentials', async (req, res) => {
-    try {
-      const result = await handleTurnCredentialsRequest({
-        authHeader: req.headers.authorization,
-      });
-      res.setHeader('Cache-Control', 'no-store');
-      res.status(result.status).json(result.body);
-    } catch (err) {
-      const code = getErrorCode(err);
-      console.error('[Express turn-credentials] Unexpected error:', code);
-      res.status(500).json({ error: 'Internal server error', code });
-    }
-  });
   app.get('/api/ice-servers', handleGetIceServers);
   app.get('/api/calls/ice-servers', handleGetIceServers);
+
+  app.get('/api/game-rooms/membership', async (req, res) => {
+    const verifiedUser = await verifyFirebaseIdToken(req.headers.authorization).catch(() => null);
+    if (!verifiedUser?.uid) {
+      res.status(401).json({ error: 'Authentication required to verify room membership.' });
+      return;
+    }
+    const roomCode = String(req.query.roomCode || '').trim().toUpperCase();
+    const gameType = String(req.query.gameType || '').trim().toLowerCase() || null;
+    if (!roomCode) {
+      res.status(400).json({ error: 'roomCode query parameter is required.' });
+      return;
+    }
+    const check = checkRegisteredRoomMembership(roomCode, verifiedUser.uid, gameType);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      found: check.found,
+      isMember: check.isMember,
+      roomCode,
+      uid: verifiedUser.uid,
+    });
+  });
 
   app.post('/api/agora-token', async (req, res) => {
     try {

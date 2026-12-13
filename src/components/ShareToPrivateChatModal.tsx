@@ -182,14 +182,14 @@ export function ShareToPrivateChatModal({
             value={queryText}
             onChange={(e) => setQueryText(e.target.value)}
             placeholder="Search friends..."
-            className="w-full rounded-xl border border-[#27272A] bg-[#09090B] py-2 pl-9 pr-3 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#0084FF] focus:outline-none"
+            className="w-full rounded-xl border border-[#27272A] bg-[#09090B] py-2 pl-9 pr-3 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
           />
         </div>
 
         <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
           {candidates.length === 0 ? (
             <div className="py-8 text-center space-y-3">
-              <Users className="mx-auto h-6 w-6 text-[#0084FF]" />
+              <Users className="mx-auto h-6 w-6 text-[#E6A93C]" />
               <p className="text-xs text-[#A1A1AA]">
                 No accepted friends to send this to yet.
               </p>
@@ -200,7 +200,7 @@ export function ShareToPrivateChatModal({
                     onClose();
                     onOpenFriends();
                   }}
-                  className="min-h-[38px] rounded-xl bg-[#0084FF] px-4 py-1.5 text-xs font-bold text-white cursor-pointer"
+                  className="studio-btn-gold min-h-[44px] rounded-xl px-4 py-2 text-xs font-bold cursor-pointer"
                 >
                   Find Friends
                 </button>
@@ -232,7 +232,7 @@ export function ShareToPrivateChatModal({
                   type="button"
                   disabled={sendingUid === c.uid}
                   onClick={() => void handleSendToRecipient(c)}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#0084FF] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0073E6] disabled:opacity-50 cursor-pointer shrink-0"
+                  className="studio-btn-gold min-h-[44px] inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold disabled:opacity-50 cursor-pointer shrink-0"
                 >
                   {sendingUid === c.uid ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />

@@ -284,6 +284,13 @@ function saveCachedGenreTracks(genreKey: string, list: MusicTrack[]) {
 function getStoredSpotifySid(): string {
   if (typeof window === 'undefined') return '';
   try {
+    const params = new URLSearchParams(window.location.search);
+    const urlSid = params.get('spotifySid');
+    if (urlSid && urlSid.trim()) {
+      const cleanSid = urlSid.trim();
+      window.sessionStorage.setItem(SPOTIFY_SID_STORAGE_KEY, cleanSid);
+      return cleanSid;
+    }
     return window.sessionStorage.getItem(SPOTIFY_SID_STORAGE_KEY) || '';
   } catch {
     return '';
@@ -943,7 +950,40 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [fetchSpotifyStatus, searchTracks, initialCachedTracks.length]);
 
-  // Listen for OAuth popup completion
+  // Consume URL params returned from same-tab Spotify OAuth redirect
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      const urlSid = url.searchParams.get('spotifySid');
+      const connected = url.searchParams.get('spotifyConnected');
+      const isPremiumParam = url.searchParams.get('spotifyPremium') === '1';
+      const displayName = url.searchParams.get('spotifyName') || '';
+      if (!urlSid && !connected) return;
+      if (urlSid) {
+        storeSpotifySid(urlSid);
+        spotifySidRef.current = urlSid;
+        setSpotifySid(urlSid);
+      }
+      url.searchParams.delete('spotifySid');
+      url.searchParams.delete('spotifyConnected');
+      url.searchParams.delete('spotifyPremium');
+      url.searchParams.delete('spotifyName');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      void fetchSpotifyStatus().then(() => searchTracks(searchQuery || 'Afrobeats'));
+      if (connected === '1') {
+        showNotice(
+          isPremiumParam
+            ? `Spotify Premium connected (${displayName || 'User'}) — full songs ready when you press Play.`
+            : 'Spotify Free connected — 30-second previews active. Use Open in Spotify for full tracks.'
+        );
+      }
+    } catch {
+      // Ignore malformed URL
+    }
+  }, [fetchSpotifyStatus, searchTracks, searchQuery, showNotice]);
+
+  // Listen for OAuth completion messages when launched via external window
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       const origin = event.origin;
@@ -1897,14 +1937,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
         );
         return;
       }
-      const popup = window.open(
-        data.url,
-        'spotify_oauth_popup',
-        'width=540,height=720,menubar=no,toolbar=no'
-      );
-      if (!popup) {
-        showNotice('Allow popups in your browser to log in with Spotify.');
-      }
+      window.location.assign(data.url);
     } catch {
       showNotice('Could not start Spotify login.');
     }

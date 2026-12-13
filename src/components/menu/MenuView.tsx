@@ -152,7 +152,7 @@ const SHORTCUT_DEFS: ShortcutDef[] = [
     id: 'messages',
     label: 'Messages',
     renderIcon: () => (
-      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#0084FF] to-[#00C6FF] text-white shrink-0">
+      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#F5C563] to-[#CC8C24] text-[#050507] shrink-0">
         <MessageCircle className="h-5 w-5 fill-current" />
       </span>
     ),
@@ -198,7 +198,7 @@ const SHORTCUT_DEFS: ShortcutDef[] = [
     label: 'Groups',
     comingSoonCopy: 'Join fan clubs, genre circles, and filmmaker watch groups right inside Temple Cinema.',
     renderIcon: () => (
-      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#1877F2]/15 text-[#1877F2] shrink-0">
+      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6A93C]/15 text-[#E6A93C] shrink-0">
         <UsersRound className="h-5 w-5" />
       </span>
     ),
@@ -207,7 +207,7 @@ const SHORTCUT_DEFS: ShortcutDef[] = [
     id: 'friends',
     label: 'Friends',
     renderIcon: () => (
-      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#1877F2]/15 text-[#1877F2] shrink-0">
+      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6A93C]/15 text-[#E6A93C] shrink-0">
         <Users className="h-5 w-5" />
       </span>
     ),
@@ -265,7 +265,7 @@ const SHORTCUT_DEFS: ShortcutDef[] = [
     label: 'Memories',
     comingSoonCopy: 'Revisit the movies, reels, and watch-party moments you loved on this day.',
     renderIcon: () => (
-      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#1877F2]/15 text-[#1877F2] shrink-0">
+      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6A93C]/15 text-[#E6A93C] shrink-0">
         <Clock className="h-5 w-5" />
       </span>
     ),
@@ -275,7 +275,7 @@ const SHORTCUT_DEFS: ShortcutDef[] = [
     label: 'Birthdays',
     comingSoonCopy: 'Celebrate your friends with movie gifts, notes, and special birthday wishes.',
     renderIcon: () => (
-      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#1877F2]/15 text-[#1877F2] shrink-0">
+      <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6A93C]/15 text-[#E6A93C] shrink-0">
         <Gift className="h-5 w-5" />
       </span>
     ),
@@ -662,13 +662,13 @@ export function MenuView({
               {comingSoonFeature.renderIcon()}
             </div>
             <div className="space-y-1.5">
-              <span
-                className={`inline-block rounded-full px-3 py-1 text-[11px] font-bold uppercase tracking-wider ${
-                  isDark ? 'bg-[#E6A93C]/20 text-[#F5C563]' : 'bg-[#E7F3FF] text-[#1877F2]'
+              <p
+                className={`text-[11px] font-bold uppercase tracking-wider ${
+                  isDark ? 'text-[#F5C563]' : 'text-amber-700'
                 }`}
               >
                 Coming soon
-              </span>
+              </p>
               <h2 className={`font-display text-xl font-extrabold ${headingText}`}>
                 {comingSoonFeature.label} is on the way
               </h2>
@@ -688,7 +688,7 @@ export function MenuView({
                     ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35'
                     : isDark
                       ? 'bg-[#E6A93C] text-[#050507] hover:bg-[#F5C563]'
-                      : 'bg-[#1877F2] text-white hover:bg-[#166FE5]'
+                      : 'bg-amber-600 text-white hover:bg-amber-700'
                 }`}
               >
                 {isNotified ? 'Notification Enabled ✓' : 'Notify me when available'}
@@ -711,7 +711,7 @@ export function MenuView({
     <div className={`min-h-[calc(100dvh-64px)] w-full ${pageBg} flex justify-center transition-colors`}>
       <section
         aria-label="Menu"
-        className={`w-full max-w-[460px] md:max-w-[780px] px-3.5 sm:px-6 pt-3 pb-24 lg:pb-12 space-y-3.5 ${headingText}`}
+        className={`w-full max-w-5xl px-3.5 sm:px-6 pt-3 pb-24 lg:pb-12 space-y-3.5 ${headingText}`}
       >
         {/* Top Bar */}
         <div className="flex items-center justify-between gap-2 py-1">
@@ -760,7 +760,7 @@ export function MenuView({
                 sortMode !== 'default'
                   ? isDark
                     ? 'bg-[#E6A93C] text-[#050507]'
-                    : 'bg-[#1877F2] text-white'
+                    : 'bg-amber-600 text-white'
                   : iconButtonBg
               }`}
             >
@@ -779,7 +779,7 @@ export function MenuView({
                 searchOpen
                   ? isDark
                     ? 'bg-[#E6A93C] text-[#050507]'
-                    : 'bg-[#1877F2] text-white'
+                    : 'bg-amber-600 text-white'
                   : iconButtonBg
               }`}
             >
@@ -801,7 +801,7 @@ export function MenuView({
               className={`w-full rounded-full border py-2.5 pl-10 pr-4 text-sm shadow-xs focus:outline-none focus:ring-2 ${
                 isDark
                   ? 'bg-[#12121A] border-white/[0.1] text-[#FAFAFA] placeholder:text-[#8E8E98] focus:ring-[#E6A93C]'
-                  : 'bg-white border-black/10 text-[#050505] placeholder:text-[#65676B] focus:ring-[#1877F2]'
+                  : 'bg-white border-black/10 text-[#050505] placeholder:text-[#65676B] focus:ring-amber-600'
               }`}
             />
           </div>
@@ -810,7 +810,7 @@ export function MenuView({
         {sortMode !== 'default' && (
           <div
             className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold ${
-              isDark ? 'bg-[#E6A93C]/15 text-[#F5C563] border border-[#E6A93C]/30' : 'bg-[#E7F3FF] text-[#1877F2]'
+              isDark ? 'bg-[#E6A93C]/15 text-[#F5C563] border border-[#E6A93C]/30' : 'bg-amber-50 text-amber-800 border border-amber-200'
             }`}
           >
             <span>
@@ -933,8 +933,8 @@ export function MenuView({
                           </div>
                           {isCurrent ? (
                             <span
-                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                isDark ? 'bg-[#E6A93C]/20 text-[#F5C563]' : 'bg-[#E7F3FF] text-[#1877F2]'
+                              className={`inline-flex items-center gap-1 text-[11px] font-bold ${
+                                isDark ? 'text-[#F5C563]' : 'text-amber-700'
                               }`}
                             >
                               <Check className="h-3 w-3" />
@@ -943,7 +943,7 @@ export function MenuView({
                           ) : (
                             <span
                               className={`text-[11px] font-semibold ${
-                                isDark ? 'text-[#F5C563]' : 'text-[#1877F2]'
+                                isDark ? 'text-[#F5C563]' : 'text-amber-700'
                               }`}
                             >
                               Switch
@@ -959,7 +959,7 @@ export function MenuView({
                     className={`w-full min-h-[38px] flex items-center justify-center gap-1.5 rounded-xl text-xs font-bold active:scale-[0.98] transition-all cursor-pointer ${
                       isDark
                         ? 'bg-[#E6A93C]/15 text-[#F5C563] hover:bg-[#E6A93C]/25'
-                        : 'bg-[#E7F3FF] text-[#1877F2] hover:bg-[#DBEAFE]'
+                        : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
                     }`}
                   >
                     <UserPlus className="h-3.5 w-3.5" />
@@ -1020,26 +1020,22 @@ export function MenuView({
               className={`w-full flex items-center justify-between gap-3 rounded-2xl p-3.5 active:scale-[0.98] transition-all cursor-pointer text-left ${cardSurface} ${cardHover}`}
             >
               <div className="flex items-center gap-3 min-w-0">
-                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#E7F3FF] text-[#1877F2] shrink-0">
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#E6A93C]/15 text-[#E6A93C] shrink-0">
                   <Upload className="h-4 w-4" />
                 </span>
                 <div className="min-w-0">
                   <p className={`text-sm font-semibold truncate ${headingText}`}>My submissions</p>
                   <p className={`text-xs truncate ${secondaryText}`}>
                     Music &amp; movie requests
+                    {myPendingSubmissionsCount > 0
+                      ? ` · ${myPendingSubmissionsCount} pending`
+                      : mySubmissionsCount > 0
+                        ? ` · ${mySubmissionsCount} total`
+                        : ''}
                   </p>
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                {myPendingSubmissionsCount > 0 ? (
-                  <span className="inline-flex items-center rounded-full bg-[#E5A93B]/20 px-2 py-0.5 text-[11px] font-bold text-[#B45309]">
-                    {myPendingSubmissionsCount} pending
-                  </span>
-                ) : mySubmissionsCount > 0 ? (
-                  <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${subSurface} ${secondaryText}`}>
-                    {mySubmissionsCount}
-                  </span>
-                ) : null}
                 <ChevronRight className={`h-4 w-4 ${secondaryText}`} />
               </div>
             </button>
@@ -1076,22 +1072,22 @@ export function MenuView({
                         {item.label}
                       </span>
                       {item.id === 'messages' && unreadChatCount > 0 && (
-                        <span className="mt-0.5 inline-block rounded-full bg-red-500 px-1.5 py-0.5 text-[9.5px] font-bold text-white leading-none">
+                        <span className="mt-0.5 block text-[11px] font-semibold text-rose-400 leading-tight">
                           {unreadChatCount} unread
                         </span>
                       )}
                       {item.id === 'downloads' && activeDownloadsCount > 0 && (
-                        <span className="mt-0.5 inline-block rounded-full bg-[#E6A93C] px-1.5 py-0.5 text-[9.5px] font-bold text-[#050507] leading-none">
+                        <span className="mt-0.5 block text-[11px] font-semibold text-[#F5C563] leading-tight">
                           {activeDownloadsCount} active
                         </span>
                       )}
                       {item.id === 'friends' && pendingFriendRequestsCount > 0 && (
-                        <span className="mt-0.5 inline-block rounded-full bg-[#1877F2] px-1.5 py-0.5 text-[9.5px] font-bold text-white leading-none">
+                        <span className="mt-0.5 block text-[11px] font-semibold text-[#F5C563] leading-tight">
                           {pendingFriendRequestsCount} requests
                         </span>
                       )}
                       {item.badge && (
-                        <span className="mt-1 inline-block rounded-full bg-gradient-to-r from-rose-500 to-amber-500 px-2 py-0.5 text-[9.5px] font-bold text-white leading-none">
+                        <span className="mt-0.5 block text-[11px] font-semibold text-rose-400 leading-tight">
                           {item.badge}
                         </span>
                       )}
@@ -1206,7 +1202,7 @@ export function MenuView({
                     className={`w-full min-h-[48px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold active:scale-[0.98] transition-all cursor-pointer ${headingText} ${cardHover}`}
                   >
                     <span className="inline-flex items-center gap-3">
-                      <ShieldCheck className={`h-4 w-4 ${isDark ? 'text-[#E6A93C]' : 'text-[#1877F2]'}`} />
+                      <ShieldCheck className={`h-4 w-4 ${isDark ? 'text-[#E6A93C]' : 'text-amber-700'}`} />
                       <span>Firebase Rules, Production &amp; Device Check</span>
                     </span>
                     <span className="font-mono text-[10px] font-bold text-emerald-500 shrink-0">
@@ -1226,7 +1222,7 @@ export function MenuView({
                         <Globe className={`h-4 w-4 ${secondaryText}`} />
                         <span>{t('languageLabel')}</span>
                       </span>
-                      <span className={`inline-flex items-center gap-2 font-mono text-xs font-bold ${isDark ? 'text-[#F5C563]' : 'text-[#1877F2]'}`}>
+                      <span className={`inline-flex items-center gap-2 font-mono text-xs font-bold ${isDark ? 'text-[#F5C563]' : 'text-amber-700'}`}>
                         <span>
                           {(LANGUAGES.find((l) => l.code === language) || LANGUAGES[0]).shortLabel}
                         </span>
@@ -1258,7 +1254,7 @@ export function MenuView({
                                 selected
                                   ? isDark
                                     ? 'bg-[#E6A93C] text-[#050507]'
-                                    : 'bg-[#1877F2] text-white'
+                                    : 'bg-amber-600 text-white'
                                   : `${cardSurface} ${headingText} ${cardHover}`
                               }`}
                             >
@@ -1320,7 +1316,7 @@ export function MenuView({
                     >
                       <span
                         className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                          showActive ? (isDark ? 'bg-[#E6A93C]' : 'bg-[#1877F2]') : 'bg-[#52525B]'
+                          showActive ? (isDark ? 'bg-[#E6A93C]' : 'bg-amber-600') : 'bg-[#52525B]'
                         }`}
                       >
                         <span
@@ -1335,7 +1331,7 @@ export function MenuView({
                   {/* Floating Chat & Translate Bubbles Toggle */}
                   <div className={`w-full min-h-[48px] flex items-center justify-between gap-3 rounded-xl px-3 py-2 ${subSurface}`}>
                     <span className={`inline-flex items-center gap-3 text-xs font-semibold ${headingText}`}>
-                      <MessageCircle className={`h-4 w-4 ${isDark ? 'text-[#E6A93C]' : 'text-[#1877F2]'}`} />
+                      <MessageCircle className={`h-4 w-4 ${isDark ? 'text-[#E6A93C]' : 'text-amber-700'}`} />
                       <span>Floating chat &amp; translate bubbles</span>
                     </span>
                     <button
@@ -1352,7 +1348,7 @@ export function MenuView({
                     >
                       <span
                         className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                          floatingBubblesOn ? (isDark ? 'bg-[#E6A93C]' : 'bg-[#1877F2]') : 'bg-[#52525B]'
+                          floatingBubblesOn ? (isDark ? 'bg-[#E6A93C]' : 'bg-amber-600') : 'bg-[#52525B]'
                         }`}
                       >
                         <span
@@ -1433,7 +1429,7 @@ export function MenuView({
             onClick={() => onOpenAuth('signup')}
             className={`w-full min-h-[48px] flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-bold active:scale-[0.98] transition-all cursor-pointer ${cardSurface} ${cardHover} ${headingText}`}
           >
-            <UserPlus className={`h-4.5 w-4.5 ${isDark ? 'text-[#E6A93C]' : 'text-[#1877F2]'}`} />
+            <UserPlus className={`h-4.5 w-4.5 ${isDark ? 'text-[#E6A93C]' : 'text-amber-700'}`} />
             <span>Add Account</span>
           </button>
 
@@ -1453,7 +1449,7 @@ export function MenuView({
               className={`w-full min-h-[48px] flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-bold shadow-sm active:scale-[0.98] transition-all cursor-pointer ${
                 isDark
                   ? 'bg-[#E6A93C] text-[#050507] hover:bg-[#F5C563]'
-                  : 'bg-[#1877F2] text-white hover:bg-[#166FE5]'
+                  : 'bg-amber-600 text-white hover:bg-amber-700'
               }`}
             >
               <UserCheck className="h-4.5 w-4.5" />
@@ -1474,13 +1470,17 @@ export function MenuView({
           aria-modal="true"
           aria-label="Invite friends"
           onClick={() => setInviteOpen(false)}
-          className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-black/75 p-0 sm:p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[440px] rounded-t-3xl sm:rounded-2xl bg-white p-5 text-[#050505] shadow-2xl space-y-4"
+            className={`w-full max-w-md rounded-t-3xl sm:rounded-2xl p-5 shadow-2xl space-y-4 ${
+              isDark
+                ? 'bg-[#0B0B10] border border-white/[0.1] text-[#FAFAFA]'
+                : 'bg-white text-[#050505]'
+            }`}
           >
-            <div className="flex items-center justify-between border-b border-black/10 pb-3">
+            <div className={`flex items-center justify-between border-b pb-3 ${dividerBorder}`}>
               <div className="flex items-center gap-2">
                 <Heart className="h-5 w-5 fill-[#E41E3F] text-[#E41E3F]" />
                 <h2 className="font-display text-base font-extrabold">Invite friends</h2>
@@ -1489,24 +1489,28 @@ export function MenuView({
                 type="button"
                 onClick={() => setInviteOpen(false)}
                 aria-label="Close"
-                className="h-9 w-9 inline-flex items-center justify-center rounded-full bg-[#F0F2F5] text-[#050505] cursor-pointer"
+                className={`h-9 w-9 inline-flex items-center justify-center rounded-full cursor-pointer ${iconButtonBg}`}
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <p className="text-xs text-[#65676B] leading-relaxed">
-              Share <strong className="text-[#050505]">templesolosmovies.com</strong> with your friends so they can stream movies, watch Reels, and message with you.
+            <p className={`text-xs leading-relaxed ${secondaryText}`}>
+              Share <strong className={headingText}>templesolosmovies.com</strong> with your friends so they can stream movies, watch Reels, and message with you.
             </p>
 
-            <div className="flex items-center gap-2 rounded-xl bg-[#F0F2F5] p-2 border border-black/5">
-              <span className="flex-1 truncate px-2 font-mono text-xs text-[#050505]">
+            <div className={`flex items-center gap-2 rounded-xl p-2 border ${dividerBorder} ${subSurface}`}>
+              <span className={`flex-1 truncate px-2 font-mono text-xs ${headingText}`}>
                 {shareUrl}
               </span>
               <button
                 type="button"
                 onClick={() => void handleCopyInviteLink()}
-                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#1877F2] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#166FE5] active:scale-95 transition-all cursor-pointer shrink-0"
+                className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold active:scale-95 transition-all cursor-pointer shrink-0 ${
+                  isDark
+                    ? 'bg-[#E6A93C] text-[#050507] hover:bg-[#F5C563]'
+                    : 'bg-amber-600 text-white hover:bg-amber-700'
+                }`}
               >
                 {copiedInvite ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 <span>{copiedInvite ? 'Copied' : 'Copy link'}</span>
@@ -1517,16 +1521,20 @@ export function MenuView({
               <button
                 type="button"
                 onClick={() => void handleSystemInviteShare()}
-                className="min-h-[44px] flex flex-col items-center justify-center gap-1 rounded-xl bg-[#F0F2F5] p-2 text-[11px] font-bold text-[#050505] hover:bg-[#E4E6EB] cursor-pointer"
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-1 rounded-xl p-2 text-[11px] font-bold cursor-pointer ${subSurface} ${headingText} ${cardHover}`}
               >
-                <Share2 className="h-4 w-4 text-[#1877F2]" />
+                <Share2 className={`h-4 w-4 ${isDark ? 'text-[#E6A93C]' : 'text-amber-700'}`} />
                 <span>Share</span>
               </button>
               <a
                 href={WHATSAPP_CHANNEL_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[44px] flex flex-col items-center justify-center gap-1 rounded-xl bg-emerald-50 p-2 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100"
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-1 rounded-xl p-2 text-[11px] font-bold ${
+                  isDark
+                    ? 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                    : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                }`}
               >
                 <MessageCircle className="h-4 w-4" />
                 <span>WhatsApp</span>
@@ -1535,7 +1543,11 @@ export function MenuView({
                 href={TELEGRAM_CHANNEL_URL}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[44px] flex flex-col items-center justify-center gap-1 rounded-xl bg-sky-50 p-2 text-[11px] font-bold text-sky-700 hover:bg-sky-100"
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-1 rounded-xl p-2 text-[11px] font-bold ${
+                  isDark
+                    ? 'bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
+                    : 'bg-sky-50 text-sky-700 hover:bg-sky-100'
+                }`}
               >
                 <Send className="h-4 w-4" />
                 <span>Telegram</span>
@@ -1552,11 +1564,15 @@ export function MenuView({
           aria-modal="true"
           aria-label="Templedate Coming Soon"
           onClick={() => setTempleDateOpen(false)}
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs rounded-3xl bg-white p-6 text-center text-[#050505] shadow-2xl space-y-4"
+            className={`w-full max-w-sm rounded-3xl p-6 text-center shadow-2xl space-y-4 ${
+              isDark
+                ? 'bg-[#0B0B10] border border-white/[0.1] text-[#FAFAFA]'
+                : 'bg-white text-[#050505]'
+            }`}
           >
             <div className="mx-auto flex justify-center">
               <div className="scale-125">
@@ -1564,13 +1580,13 @@ export function MenuView({
               </div>
             </div>
             <div className="space-y-1.5">
-              <span className="inline-block rounded-full bg-rose-100 px-3 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-600">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-rose-400">
                 Launching Soon
-              </span>
-              <h2 className="font-display text-lg font-extrabold text-[#050505]">
+              </p>
+              <h2 className={`font-display text-lg font-extrabold ${headingText}`}>
                 Templedate
               </h2>
-              <p className="text-xs leading-relaxed text-[#65676B]">
+              <p className={`text-xs leading-relaxed ${secondaryText}`}>
                 Templedate is launching soon. Stay tuned!
               </p>
             </div>
@@ -1580,7 +1596,9 @@ export function MenuView({
                 onClick={handleNotifyTempleDate}
                 className={`min-h-[44px] w-full rounded-xl px-4 text-xs font-bold active:scale-[0.98] transition-all cursor-pointer ${
                   templeDateNotified
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    ? isDark
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'
+                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                     : 'bg-gradient-to-r from-rose-500 to-amber-500 text-white shadow-sm'
                 }`}
               >
@@ -1589,7 +1607,7 @@ export function MenuView({
               <button
                 type="button"
                 onClick={() => setTempleDateOpen(false)}
-                className="min-h-[42px] w-full rounded-xl bg-[#F0F2F5] px-4 text-xs font-bold text-[#050505] hover:bg-[#E4E6EB] active:scale-[0.98] transition-all cursor-pointer"
+                className={`min-h-[42px] w-full rounded-xl px-4 text-xs font-bold active:scale-[0.98] transition-all cursor-pointer ${iconButtonBg}`}
               >
                 Close
               </button>
@@ -1605,13 +1623,17 @@ export function MenuView({
           aria-modal="true"
           aria-label="Help and Support"
           onClick={() => setHelpTopicModal(null)}
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-2xl bg-white p-5 text-[#050505] shadow-2xl space-y-4"
+            className={`w-full max-w-md rounded-2xl p-5 shadow-2xl space-y-4 ${
+              isDark
+                ? 'bg-[#0B0B10] border border-white/[0.1] text-[#FAFAFA]'
+                : 'bg-white text-[#050505]'
+            }`}
           >
-            <div className="flex items-center justify-between border-b border-black/10 pb-2.5">
+            <div className={`flex items-center justify-between border-b pb-2.5 ${dividerBorder}`}>
               <h2 className="font-display text-base font-extrabold">
                 {helpTopicModal === 'help'
                   ? 'Help Centre'
@@ -1622,22 +1644,22 @@ export function MenuView({
               <button
                 type="button"
                 onClick={() => setHelpTopicModal(null)}
-                className="h-8 w-8 inline-flex items-center justify-center rounded-full bg-[#F0F2F5] cursor-pointer"
+                className={`h-8 w-8 inline-flex items-center justify-center rounded-full cursor-pointer ${iconButtonBg}`}
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             {helpTopicModal === 'help' && (
-              <div className="space-y-2.5 text-xs text-[#4B5563]">
-                <div className="rounded-xl bg-[#F0F2F5] p-3">
-                  <p className="font-bold text-[#050505]">Reels &amp; Music Uploads</p>
+              <div className={`space-y-2.5 text-xs ${secondaryText}`}>
+                <div className={`rounded-xl p-3 ${subSurface}`}>
+                  <p className={`font-bold ${headingText}`}>Reels &amp; Music Uploads</p>
                   <p className="mt-0.5">
                     Reels go live right away. Community music submissions stay pending until admin approval.
                   </p>
                 </div>
-                <div className="rounded-xl bg-[#F0F2F5] p-3">
-                  <p className="font-bold text-[#050505]">Friends-Only Messages &amp; Status</p>
+                <div className={`rounded-xl p-3 ${subSurface}`}>
+                  <p className={`font-bold ${headingText}`}>Friends-Only Messages &amp; Status</p>
                   <p className="mt-0.5">
                     Accept friend requests under Friends so you can chat in real time and view 24-hour statuses.
                   </p>
@@ -1662,11 +1684,19 @@ export function MenuView({
                   value={reportText}
                   onChange={(e) => setReportText(e.target.value)}
                   placeholder="Describe what went wrong..."
-                  className="w-full rounded-xl border border-black/15 bg-[#F0F2F5] p-3 text-xs text-[#050505] focus:outline-none focus:ring-2 focus:ring-[#1877F2]"
+                  className={`w-full rounded-xl border p-3 text-xs focus:outline-none focus:ring-2 ${
+                    isDark
+                      ? 'border-white/[0.1] bg-[#15151E] text-[#FAFAFA] placeholder:text-[#71717A] focus:ring-[#E6A93C]'
+                      : 'border-black/15 bg-[#F7F8FA] text-[#050505] focus:ring-amber-600'
+                  }`}
                 />
                 <button
                   type="submit"
-                  className="min-h-[42px] w-full rounded-xl bg-[#1877F2] text-xs font-bold text-white cursor-pointer"
+                  className={`min-h-[42px] w-full rounded-xl text-xs font-bold cursor-pointer ${
+                    isDark
+                      ? 'bg-[#E6A93C] text-[#050507] hover:bg-[#F5C563]'
+                      : 'bg-amber-600 text-white hover:bg-amber-700'
+                  }`}
                 >
                   Submit Report
                 </button>
@@ -1679,7 +1709,9 @@ export function MenuView({
                   href={TELEGRAM_CHANNEL_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center justify-between rounded-xl bg-sky-50 px-3.5 py-3 font-bold text-sky-700"
+                  className={`flex items-center justify-between rounded-xl px-3.5 py-3 font-bold ${
+                    isDark ? 'bg-sky-500/15 text-sky-300' : 'bg-sky-50 text-sky-700'
+                  }`}
                 >
                   <span>Telegram (@templesolosmovies)</span>
                   <ExternalLink className="h-3.5 w-3.5" />
@@ -1688,14 +1720,16 @@ export function MenuView({
                   href={WHATSAPP_CHANNEL_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center justify-between rounded-xl bg-emerald-50 px-3.5 py-3 font-bold text-emerald-700"
+                  className={`flex items-center justify-between rounded-xl px-3.5 py-3 font-bold ${
+                    isDark ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-50 text-emerald-700'
+                  }`}
                 >
                   <span>WhatsApp Channel</span>
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
                 <a
                   href="mailto:templecinema.legal@gmail.com"
-                  className="flex items-center justify-between rounded-xl bg-[#F0F2F5] px-3.5 py-3 font-bold text-[#050505]"
+                  className={`flex items-center justify-between rounded-xl px-3.5 py-3 font-bold ${subSurface} ${headingText}`}
                 >
                   <span>templecinema.legal@gmail.com</span>
                   <Mail className="h-3.5 w-3.5" />

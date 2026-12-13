@@ -1070,7 +1070,12 @@ export default function App() {
       }
     };
     window.addEventListener('temple-app-notice', onAppNotice);
-    return () => window.removeEventListener('temple-app-notice', onAppNotice);
+    const onOpenAuth = () => setAuthModalState({ open: true, mode: 'login' });
+    window.addEventListener('temple:open-auth', onOpenAuth);
+    return () => {
+      window.removeEventListener('temple-app-notice', onAppNotice);
+      window.removeEventListener('temple:open-auth', onOpenAuth);
+    };
   }, [showNotice]);
 
   useEffect(() => {
@@ -3998,7 +4003,7 @@ export default function App() {
       <main
         className={`flex-1 w-full max-w-full ${
           mainView === 'chat'
-            ? 'bg-[#F0F2F5]'
+            ? 'bg-[#050507]'
             : mainView === 'menu' || mainView === 'gemini-ai'
               ? menuTheme === 'dark'
                 ? 'bg-[#050507]'
@@ -4381,7 +4386,7 @@ export default function App() {
           <ErrorBoundary sectionName="Messages">
             <Suspense
               fallback={
-                <div className="mx-auto max-w-[440px] px-4 py-12 text-xs text-[#65676B]">
+                <div className="mx-auto max-w-3xl px-4 py-12 text-xs text-[#A1A1AA]">
                   Loading Messages...
                 </div>
               }
