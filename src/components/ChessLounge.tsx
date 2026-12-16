@@ -25,6 +25,19 @@ import {
   attachWebRtcIceDiagnostics,
   resolveClientIceServers,
 } from '../utils/iceServers';
+import {
+  createGameRoom,
+  extractGameErrorDetails,
+  joinGameRoom,
+  leaveOrDeleteGameRoom,
+  normalizeGameRoomCode,
+  publishGameRoomEvent,
+  subscribeGameRoom,
+  subscribeGameRoomEvents,
+  updateGameRoomSdp,
+  type GameRoomDocument,
+  type GameRoomEventRecord,
+} from '../services/gameRoomsService';
 import type {
   ChessRoomMovePayload,
   ChessRoomState,
@@ -171,8 +184,14 @@ export function ChessLounge({
   const [p2pOfferCode, setP2POfferCode] = useState('');
   const [p2pRemoteCode, setP2PRemoteCode] = useState('');
   const [p2pAnswerCode, setP2PAnswerCode] = useState('');
+  const [p2pUsingShortCode, setP2PUsingShortCode] = useState(false);
   const [p2pMessage, setP2PMessage] = useState<string | null>(null);
   const [p2pCopied, setP2PCopied] = useState(false);
+
+  // Cloud Online Room fallback (when WebSocket server is unavailable, e.g. Vercel)
+  const [cloudChessRoom, setCloudChessRoom] = useState<ChessRoomState | null>(null);
+  const [cloudChessError, setCloudChessError] = useState<string | null>(null);
+  const [cloudBusy, setCloudBusy] = useState(false);
 
   const [flipped, setFlipped] = useState(false);
   const [signedInUid, setSignedInUid] = useState<string | null>(() => auth.currentUser?.uid ?? null);
@@ -202,12 +221,27 @@ export function ChessLounge({
   const soundEnabledRef = useRef(soundEnabled);
   const vibrationEnabledRef = useRef(vibrationEnabled);
 
-  // WebRTC & Bluetooth refs
+  // WebRTC, Bluetooth & Firestore P2P signaling refs
   const rtcPcRef = useRef<RTCPeerConnection | null>(null);
   const rtcChannelRef = useRef<RTCDataChannel | null>(null);
   const bleDeviceRef = useRef<BluetoothDeviceLike | null>(null);
   const bleRxCharRef = useRef<BluetoothRemoteGATTCharacteristicLike | null>(null);
+  const p2pRoomCodeRef = useRef<string | null>(null);
+  const p2pRoomUnsubRef = useRef<(() => void) | null>(null);
+  const p2pRemoteAppliedRef = useRef<boolean>(false);
+
+  // Cloud Online Room subscriptions & caches
+  const cloudRoomUnsubRef = useRef<(() => void) | null>(null);
+  const cloudEventsUnsubRef = useRef<(() => void) | null>(null);
+  const cloudRoomDocRef = useRef<GameRoomDocument | null>(null);
+  const cloudEventsRef = useRef<GameRoomEventRecord[]>([]);
+  const activeCloudCodeRef = useRef<string | null>(null);
+
   const lastRoomPlyRef = useRef<number>(0);
+
+  const effectiveUid = signedInUid || userId;
+  const activeOnlineRoom = isWsConnected ? chessRoom : cloudChessRoom;
+  const activeOnlineError = isWsConnected ? chessError : cloudChessError || chessError;
 
   useEffect(() => {
     chessStateRef.current = chessState;
@@ -293,7 +327,44 @@ export function ChessLounge({
     }
   }, []);
 
+  const cleanupCloudChessSubscriptions = useCallback((leaveRoom = false) => {
+    try {
+      cloudRoomUnsubRef.current?.();
+    } catch {
+      // ignore
+    }
+    cloudRoomUnsubRef.current = null;
+    try {
+      cloudEventsUnsubRef.current?.();
+    } catch {
+      // ignore
+    }
+    cloudEventsUnsubRef.current = null;
+
+    const code = activeCloudCodeRef.current;
+    activeCloudCodeRef.current = null;
+    cloudRoomDocRef.current = null;
+    cloudEventsRef.current = [];
+    if (leaveRoom && code) {
+      void leaveOrDeleteGameRoom(code);
+    }
+  }, []);
+
   const closeP2PConnections = useCallback(() => {
+    try {
+      p2pRoomUnsubRef.current?.();
+    } catch {
+      // ignore
+    }
+    p2pRoomUnsubRef.current = null;
+    p2pRemoteAppliedRef.current = false;
+
+    const existingP2PCode = p2pRoomCodeRef.current;
+    p2pRoomCodeRef.current = null;
+    if (existingP2PCode) {
+      void leaveOrDeleteGameRoom(existingP2PCode);
+    }
+
     try {
       rtcChannelRef.current?.close();
     } catch {
@@ -320,14 +391,16 @@ export function ChessLounge({
     setP2POfferCode('');
     setP2PRemoteCode('');
     setP2PAnswerCode('');
+    setP2PUsingShortCode(false);
   }, []);
 
   useEffect(() => {
     return () => {
       clearTimers();
       closeP2PConnections();
+      cleanupCloudChessSubscriptions(false);
     };
-  }, [clearTimers, closeP2PConnections]);
+  }, [clearTimers, closeP2PConnections, cleanupCloudChessSubscriptions]);
 
   useEffect(() => {
     if (moveListRef.current) {
@@ -335,26 +408,26 @@ export function ChessLounge({
     }
   }, [chessState.history.length]);
 
-  // Sync Online WebSocket Room state into local ChessState
+  // Sync Online Room state (WebSocket or Firestore Cloud Room) into local ChessState
   useEffect(() => {
-    if (!chessRoom) {
+    if (!activeOnlineRoom) {
       lastRoomPlyRef.current = 0;
       return;
     }
 
     setMode('online');
-    const me = chessRoom.players.find((p) => p.userId === userId);
+    const me = activeOnlineRoom.players.find((p) => p.userId === effectiveUid);
     if (me) {
       setFlipped(me.color === 'b');
     }
 
-    const replayed = replayCompactMoves(chessRoom.moves);
+    const replayed = replayCompactMoves(activeOnlineRoom.moves);
     setChessState(replayed);
     setSelectedSquare(null);
     setPendingPromotion(null);
     setHintMove(null);
 
-    if (chessRoom.moves.length > lastRoomPlyRef.current) {
+    if (activeOnlineRoom.moves.length > lastRoomPlyRef.current) {
       const last = replayed.history[replayed.history.length - 1];
       if (replayed.status !== 'playing') {
         playChessSound('gameover', soundEnabledRef.current);
@@ -370,10 +443,10 @@ export function ChessLounge({
         triggerGameVibration(vibrationEnabledRef.current, 12);
       }
     }
-    lastRoomPlyRef.current = chessRoom.moves.length;
+    lastRoomPlyRef.current = activeOnlineRoom.moves.length;
 
-    if (chessRoom.resignedBy) {
-      setResignedBy(chessRoom.resignedBy);
+    if (activeOnlineRoom.resignedBy) {
+      setResignedBy(activeOnlineRoom.resignedBy);
       setPhase('GAME_OVER');
     } else if (replayed.status !== 'playing') {
       setResignedBy(null);
@@ -382,7 +455,7 @@ export function ChessLounge({
       setResignedBy(null);
       setPhase('PLAYING');
     }
-  }, [chessRoom, userId]);
+  }, [activeOnlineRoom, effectiveUid]);
 
   const legalMoves = useMemo(() => {
     if (phase !== 'PLAYING' || chessState.status !== 'playing' || resignedBy) {
@@ -569,6 +642,12 @@ export function ChessLounge({
     (channel: RTCDataChannel, assignedColor: PieceColor) => {
       rtcChannelRef.current = channel;
       channel.onopen = () => {
+        try {
+          p2pRoomUnsubRef.current?.();
+        } catch {
+          // ignore
+        }
+        p2pRoomUnsubRef.current = null;
         setP2PStatus('connected');
         setP2PColor(assignedColor);
         setFlipped(assignedColor === 'b');
@@ -598,6 +677,213 @@ export function ChessLounge({
     });
   }, [getIdToken]);
 
+  const reduceCloudChessState = useCallback(
+    (roomDoc: GameRoomDocument | null, events: GameRoomEventRecord[]): ChessRoomState | null => {
+      if (!roomDoc) return null;
+
+      let hostColor: PieceColor = 'w';
+      const sortedEvents = [...events].sort((a, b) => {
+        if (a.createdAtMs !== b.createdAtMs) return a.createdAtMs - b.createdAtMs;
+        return a.eventId.localeCompare(b.eventId);
+      });
+
+      const initEv = sortedEvents.find((ev) => {
+        try {
+          const parsed = JSON.parse(ev.payloadJson) as { kind?: string };
+          return parsed.kind === 'chess_init';
+        } catch {
+          return false;
+        }
+      });
+      if (initEv) {
+        try {
+          const parsed = JSON.parse(initEv.payloadJson) as { hostColor?: PieceColor };
+          if (parsed.hostColor === 'b' || parsed.hostColor === 'w') {
+            hostColor = parsed.hostColor;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const players: ChessRoomState['players'] = [
+        {
+          userId: roomDoc.hostUserId,
+          username: roomDoc.hostName,
+          color: hostColor,
+        },
+      ];
+
+      for (const p of roomDoc.participants) {
+        if (!p.userId || p.userId === roomDoc.hostUserId) continue;
+        if (players.length < 2 && !players.some((existing) => existing.userId === p.userId)) {
+          players.push({
+            userId: p.userId,
+            username: p.username,
+            color: hostColor === 'w' ? 'b' : 'w',
+          });
+        }
+      }
+
+      let moves: ChessRoomMovePayload[] = [];
+      let turn: PieceColor = 'w';
+      let status: ChessRoomState['status'] = players.length >= 2 ? 'playing' : 'waiting';
+      let resignedByColor: PieceColor | null = null;
+      let winner: PieceColor | null = null;
+
+      for (const ev of sortedEvents) {
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = JSON.parse(ev.payloadJson) as Record<string, unknown>;
+        } catch {
+          parsed = null;
+        }
+        if (!parsed || typeof parsed.kind !== 'string') continue;
+
+        if (parsed.kind === 'chess_join') {
+          const joinUid = typeof parsed.userId === 'string' ? parsed.userId : '';
+          const joinName = typeof parsed.username === 'string' ? parsed.username : 'Player';
+          if (joinUid && players.length < 2 && !players.some((p) => p.userId === joinUid)) {
+            const firstColor = players[0]?.color || 'w';
+            players.push({
+              userId: joinUid,
+              username: joinName,
+              color: firstColor === 'w' ? 'b' : 'w',
+            });
+            if (status === 'waiting' && players.length >= 2) {
+              status = 'playing';
+            }
+          }
+        } else if (parsed.kind === 'chess_move' && parsed.move && typeof parsed.move === 'object') {
+          const m = parsed.move as ChessRoomMovePayload;
+          if (
+            typeof m.fromRow === 'number' &&
+            typeof m.fromCol === 'number' &&
+            typeof m.toRow === 'number' &&
+            typeof m.toCol === 'number' &&
+            m.ply === moves.length + 1
+          ) {
+            moves = [...moves, m];
+            turn = m.byColor === 'w' ? 'b' : 'w';
+            const replayed = replayCompactMoves(moves);
+            if (replayed.status !== 'playing') {
+              status = 'finished';
+              winner = replayed.winner ?? null;
+            }
+          }
+        } else if (parsed.kind === 'chess_resign') {
+          const c = parsed.color === 'b' ? 'b' : 'w';
+          resignedByColor = c;
+          winner = c === 'w' ? 'b' : 'w';
+          status = 'finished';
+        } else if (parsed.kind === 'chess_rematch') {
+          for (const p of players) {
+            p.color = p.color === 'w' ? 'b' : 'w';
+          }
+          moves = [];
+          turn = 'w';
+          resignedByColor = null;
+          winner = null;
+          status = players.length >= 2 ? 'playing' : 'waiting';
+        }
+      }
+
+      return {
+        roomCode: roomDoc.roomCode,
+        hostUserId: roomDoc.hostUserId,
+        hostName: roomDoc.hostName,
+        players,
+        moves,
+        turn,
+        status,
+        resignedBy: resignedByColor,
+        winner,
+        updatedAt: roomDoc.updatedAtMs,
+      };
+    },
+    []
+  );
+
+  const attachCloudChessRoom = useCallback(
+    (roomCode: string, initialDoc: GameRoomDocument) => {
+      cleanupCloudChessSubscriptions(false);
+      activeCloudCodeRef.current = roomCode;
+      cloudRoomDocRef.current = initialDoc;
+      cloudEventsRef.current = [];
+      setCloudChessError(null);
+      setCloudChessRoom(reduceCloudChessState(initialDoc, []));
+
+      cloudRoomUnsubRef.current = subscribeGameRoom(
+        roomCode,
+        (doc) => {
+          if (!doc) {
+            cleanupCloudChessSubscriptions(false);
+            setCloudChessRoom(null);
+            setCloudChessError('Host closed the chess room.');
+            setPhase('TITLE_MENU');
+            return;
+          }
+          cloudRoomDocRef.current = doc;
+          setCloudChessRoom(reduceCloudChessState(doc, cloudEventsRef.current));
+        },
+        (err) => {
+          setCloudChessError(err.message);
+        }
+      );
+
+      cloudEventsUnsubRef.current = subscribeGameRoomEvents(
+        roomCode,
+        (events) => {
+          cloudEventsRef.current = events;
+          if (cloudRoomDocRef.current) {
+            setCloudChessRoom(reduceCloudChessState(cloudRoomDocRef.current, events));
+          }
+        },
+        (err) => {
+          setCloudChessError(err.message);
+        }
+      );
+    },
+    [cleanupCloudChessSubscriptions, reduceCloudChessState]
+  );
+
+  const handleJoinCloudChessRoom = useCallback(
+    async (rawCode: string) => {
+      const cleanCode = normalizeGameRoomCode(rawCode);
+      if (!cleanCode) return;
+      setCloudBusy(true);
+      setCloudChessError(null);
+      onClearChessError?.();
+      try {
+        const joined = await joinGameRoom({
+          roomCode: cleanCode,
+          expectedGameId: 'chess',
+          playerName: username,
+          maxPlayers: 2,
+        });
+        attachCloudChessRoom(joined.roomCode, joined);
+        const myUid = auth.currentUser?.uid || effectiveUid;
+        await publishGameRoomEvent({
+          roomCode: joined.roomCode,
+          gameId: 'chess',
+          senderName: username,
+          kind: 'state',
+          payload: {
+            kind: 'chess_join',
+            userId: myUid,
+            username,
+          },
+        });
+      } catch (err) {
+        const { message } = extractGameErrorDetails(err);
+        setCloudChessError(message);
+      } finally {
+        setCloudBusy(false);
+      }
+    },
+    [attachCloudChessRoom, effectiveUid, onClearChessError, username]
+  );
+
   const handleHostWifiMatch = async () => {
     closeP2PConnections();
     setP2PMessage(null);
@@ -619,7 +905,52 @@ export function ChessLounge({
       if (!pc.localDescription) {
         throw new Error('Could not generate connection code.');
       }
-      setP2POfferCode(encodeSignalCode(pc.localDescription));
+      const fullOffer = encodeSignalCode(pc.localDescription);
+
+      if (auth.currentUser?.uid && fullOffer.length <= 16000) {
+        const room = await createGameRoom({
+          gameId: 'chess',
+          hostName: username,
+          transport: 'online',
+          offerSdp: fullOffer,
+        });
+        p2pRoomCodeRef.current = room.roomCode;
+        setP2POfferCode(room.roomCode);
+        setP2PUsingShortCode(true);
+        setP2PMessage(`Share 4-letter code ${room.roomCode} with your friend — auto-connects when they join.`);
+
+        p2pRoomUnsubRef.current = subscribeGameRoom(
+          room.roomCode,
+          (doc) => {
+            if (!doc) return;
+            const guest = doc.participants.find((p) => p.userId !== room.hostUserId);
+            if (guest?.username) {
+              setP2PPeerName(guest.username);
+            }
+            if (doc.answerSdp && !p2pRemoteAppliedRef.current) {
+              p2pRemoteAppliedRef.current = true;
+              try {
+                const answerDesc = decodeSignalCode(doc.answerSdp);
+                setP2PMessage('Friend joined — establishing peer-to-peer connection...');
+                void pc.setRemoteDescription(new RTCSessionDescription(answerDesc)).catch(() => {
+                  p2pRemoteAppliedRef.current = false;
+                  setP2PStatus('error');
+                  setP2PMessage('Could not apply friend connection reply. Ask your friend to retry.');
+                });
+              } catch {
+                p2pRemoteAppliedRef.current = false;
+              }
+            }
+          },
+          (err) => {
+            setP2PStatus('error');
+            setP2PMessage(err.message);
+          }
+        );
+      } else {
+        setP2PUsingShortCode(false);
+        setP2POfferCode(fullOffer);
+      }
     } catch (err) {
       setP2PStatus('error');
       setP2PMessage(
@@ -629,8 +960,9 @@ export function ChessLounge({
   };
 
   const handleJoinWifiOffer = async () => {
-    if (!p2pRemoteCode.trim()) {
-      setP2PMessage('Paste the Host Offer Code first.');
+    const trimmed = p2pRemoteCode.trim();
+    if (!trimmed) {
+      setP2PMessage('Enter the 4-letter code from your friend first.');
       return;
     }
     closeP2PConnections();
@@ -639,6 +971,9 @@ export function ChessLounge({
     setP2PColor('b');
 
     try {
+      const normalized = normalizeGameRoomCode(trimmed);
+      const isShortCode = trimmed.length <= 24 && normalized.length >= 4;
+
       const iceServers = await getChessIceServers();
       const pc = new RTCPeerConnection({ iceServers });
       attachWebRtcIceDiagnostics(pc, 'chess-guest');
@@ -647,19 +982,53 @@ export function ChessLounge({
         wireDataChannel(ev.channel, 'b');
       };
 
-      const offerDesc = decodeSignalCode(p2pRemoteCode);
-      await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      await waitForIceGathering(pc, 1400);
+      if (isShortCode) {
+        const joined = await joinGameRoom({
+          roomCode: normalized,
+          expectedGameId: 'chess',
+          playerName: username,
+          transport: 'online',
+          maxPlayers: 2,
+        });
+        if (!joined.offerSdp) {
+          throw new Error(`Room ${joined.roomCode} has no active P2P offer. Ask host to tap Host Match again.`);
+        }
+        p2pRoomCodeRef.current = joined.roomCode;
+        setP2PPeerName(joined.hostName || 'Host');
+        setP2PUsingShortCode(true);
 
-      if (!pc.localDescription) {
-        throw new Error('Could not generate reply code.');
+        const offerDesc = decodeSignalCode(joined.offerSdp);
+        await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        await waitForIceGathering(pc, 1400);
+
+        if (!pc.localDescription) {
+          throw new Error('Could not generate reply signal.');
+        }
+        const fullAnswer = encodeSignalCode(pc.localDescription);
+        await updateGameRoomSdp({
+          roomCode: joined.roomCode,
+          answerSdp: fullAnswer,
+        });
+        setP2PMessage(`Joined ${joined.roomCode} — connecting directly to ${joined.hostName}...`);
+      } else {
+        setP2PUsingShortCode(false);
+        const offerDesc = decodeSignalCode(trimmed);
+        await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        await waitForIceGathering(pc, 1400);
+
+        if (!pc.localDescription) {
+          throw new Error('Could not generate reply code.');
+        }
+        setP2PAnswerCode(encodeSignalCode(pc.localDescription));
       }
-      setP2PAnswerCode(encodeSignalCode(pc.localDescription));
-    } catch {
+    } catch (err) {
       setP2PStatus('error');
-      setP2PMessage('Invalid Offer Code. Make sure you copied the full code from the Host.');
+      const fallbackMsg = 'Invalid code. Ask your friend for the 4-letter code (or full Offer Code).';
+      setP2PMessage(err instanceof Error && err.message ? err.message : fallbackMsg);
     }
   };
 
@@ -745,7 +1114,7 @@ export function ChessLounge({
       setHintMove(null);
 
       if (mode === 'online' && isLocalActor) {
-        if (!chessRoom || !sendWs) return;
+        if (!activeOnlineRoom) return;
         const movePayload: ChessRoomMovePayload = {
           fromRow: move.from.row,
           fromCol: move.from.col,
@@ -756,12 +1125,28 @@ export function ChessLounge({
           byColor: chessState.turn,
           ply: chessState.history.length + 1,
         };
-        sendWs({
-          type: 'chess:move',
-          roomCode: chessRoom.roomCode,
-          userId,
-          move: movePayload,
-        });
+        if (isWsConnected && sendWs) {
+          sendWs({
+            type: 'chess:move',
+            roomCode: activeOnlineRoom.roomCode,
+            userId,
+            move: movePayload,
+          });
+        } else {
+          void publishGameRoomEvent({
+            roomCode: activeOnlineRoom.roomCode,
+            gameId: 'chess',
+            senderName: username,
+            kind: 'state',
+            payload: {
+              kind: 'chess_move',
+              move: movePayload,
+            },
+          }).catch((err) => {
+            const { message } = extractGameErrorDetails(err);
+            setCloudChessError(message);
+          });
+        }
       }
 
       const nextState = applyChessMove(chessState, move);
@@ -794,7 +1179,7 @@ export function ChessLounge({
         triggerGameVibration(vibrationEnabled, 12);
       }
     },
-    [chessRoom, chessState, mode, sendP2PPayload, sendWs, soundEnabled, userId, vibrationEnabled]
+    [activeOnlineRoom, chessState, isWsConnected, mode, sendP2PPayload, sendWs, soundEnabled, userId, username, vibrationEnabled]
   );
 
   // Trigger fast AI Bot turn when playing vs Bot
@@ -828,17 +1213,52 @@ export function ChessLounge({
     };
   }, [phase, mode, chessState, humanColor, difficulty, resignedBy, executeMove]);
 
-  const handleStartGame = () => {
+  const handleStartGame = async () => {
     clearTimers();
     if (mode === 'online') {
-      if (!sendWs || !isWsConnected) return;
       onClearChessError?.();
-      sendWs({
-        type: 'chess:create',
-        userId,
-        username,
-        preferredColor: onlinePreferredColor,
-      });
+      setCloudChessError(null);
+      if (isWsConnected && sendWs) {
+        sendWs({
+          type: 'chess:create',
+          userId,
+          username,
+          preferredColor: onlinePreferredColor,
+        });
+        return;
+      }
+
+      // Firebase Cloud Room fallback when WebSocket server is unavailable (e.g. Vercel)
+      setCloudBusy(true);
+      try {
+        const chosenHostColor: PieceColor =
+          onlinePreferredColor === 'random'
+            ? Math.random() < 0.5
+              ? 'w'
+              : 'b'
+            : onlinePreferredColor;
+        const created = await createGameRoom({
+          gameId: 'chess',
+          hostName: username,
+          transport: 'online',
+        });
+        attachCloudChessRoom(created.roomCode, created);
+        await publishGameRoomEvent({
+          roomCode: created.roomCode,
+          gameId: 'chess',
+          senderName: username,
+          kind: 'state',
+          payload: {
+            kind: 'chess_init',
+            hostColor: chosenHostColor,
+          },
+        });
+      } catch (err) {
+        const { message } = extractGameErrorDetails(err);
+        setCloudChessError(message);
+      } finally {
+        setCloudBusy(false);
+      }
       return;
     }
     if (mode === 'p2p' && p2pStatus !== 'connected') {
@@ -857,8 +1277,13 @@ export function ChessLounge({
 
   const handleResetToSetup = () => {
     clearTimers();
-    if (mode === 'online' && chessRoom && sendWs) {
-      sendWs({ type: 'chess:leave', roomCode: chessRoom.roomCode, userId });
+    if (mode === 'online') {
+      if (isWsConnected && chessRoom && sendWs) {
+        sendWs({ type: 'chess:leave', roomCode: chessRoom.roomCode, userId });
+      }
+      cleanupCloudChessSubscriptions(true);
+      setCloudChessRoom(null);
+      setCloudChessError(null);
     }
     if (mode === 'p2p') {
       closeP2PConnections();
@@ -873,12 +1298,12 @@ export function ChessLounge({
   };
 
   const myOnlineColor: PieceColor | null = useMemo(() => {
-    if (mode !== 'online' || !chessRoom) return null;
-    return chessRoom.players.find((p) => p.userId === userId)?.color || null;
-  }, [mode, chessRoom, userId]);
+    if (mode !== 'online' || !activeOnlineRoom) return null;
+    return activeOnlineRoom.players.find((p) => p.userId === effectiveUid)?.color || null;
+  }, [mode, activeOnlineRoom, effectiveUid]);
 
   const isWaitingForOpponent =
-    mode === 'online' && Boolean(chessRoom) && chessRoom!.status === 'waiting';
+    mode === 'online' && Boolean(activeOnlineRoom) && activeOnlineRoom!.status === 'waiting';
 
   const canHumanInteract =
     phase === 'PLAYING' &&
@@ -984,8 +1409,22 @@ export function ChessLounge({
     setPendingPromotion(null);
     setHintMove(null);
 
-    if (mode === 'online' && chessRoom && sendWs) {
-      sendWs({ type: 'chess:resign', roomCode: chessRoom.roomCode, userId });
+    if (mode === 'online' && activeOnlineRoom) {
+      if (isWsConnected && sendWs) {
+        sendWs({ type: 'chess:resign', roomCode: activeOnlineRoom.roomCode, userId });
+      } else {
+        const resignColor = myOnlineColor || chessState.turn;
+        void publishGameRoomEvent({
+          roomCode: activeOnlineRoom.roomCode,
+          gameId: 'chess',
+          senderName: username,
+          kind: 'state',
+          payload: { kind: 'chess_resign', color: resignColor },
+        }).catch((err) => {
+          const { message } = extractGameErrorDetails(err);
+          setCloudChessError(message);
+        });
+      }
       return;
     }
 
@@ -1007,8 +1446,21 @@ export function ChessLounge({
   };
 
   const handleRematch = () => {
-    if (mode === 'online' && chessRoom && sendWs) {
-      sendWs({ type: 'chess:rematch', roomCode: chessRoom.roomCode, userId });
+    if (mode === 'online' && activeOnlineRoom) {
+      if (isWsConnected && sendWs) {
+        sendWs({ type: 'chess:rematch', roomCode: activeOnlineRoom.roomCode, userId });
+      } else {
+        void publishGameRoomEvent({
+          roomCode: activeOnlineRoom.roomCode,
+          gameId: 'chess',
+          senderName: username,
+          kind: 'state',
+          payload: { kind: 'chess_rematch' },
+        }).catch((err) => {
+          const { message } = extractGameErrorDetails(err);
+          setCloudChessError(message);
+        });
+      }
       return;
     }
     if (mode === 'p2p') {
@@ -1021,17 +1473,17 @@ export function ChessLounge({
       void sendP2PPayload({ type: 'rematch' });
       return;
     }
-    handleStartGame();
+    void handleStartGame();
   };
 
   const topColor: PieceColor = flipped ? 'w' : 'b';
   const bottomColor: PieceColor = flipped ? 'b' : 'w';
 
   const getPlayerLabel = (color: PieceColor) => {
-    if (mode === 'online' && chessRoom) {
-      const player = chessRoom.players.find((p) => p.color === color);
+    if (mode === 'online' && activeOnlineRoom) {
+      const player = activeOnlineRoom.players.find((p) => p.color === color);
       if (player) {
-        return player.userId === userId
+        return player.userId === effectiveUid
           ? `${player.username} (You)`
           : player.username;
       }
@@ -1133,8 +1585,8 @@ export function ChessLounge({
   const turnStatusText = useMemo(() => {
     if (phase === 'TITLE_MENU') return t('chessStartGame');
     if (phase === 'GAME_OVER') return t('chessMatchSummary');
-    if (isWaitingForOpponent && chessRoom) {
-      return `Waiting in Room ${chessRoom.roomCode}...`;
+    if (isWaitingForOpponent && activeOnlineRoom) {
+      return `Waiting in Room ${activeOnlineRoom.roomCode}...`;
     }
     if (isBotThinking) return t('chessBotThinking');
     if (mode === 'online' && myOnlineColor) {
@@ -1154,7 +1606,7 @@ export function ChessLounge({
   }, [
     phase,
     isWaitingForOpponent,
-    chessRoom,
+    activeOnlineRoom,
     isBotThinking,
     mode,
     myOnlineColor,
@@ -1505,15 +1957,15 @@ export function ChessLounge({
                 </div>
               )}
 
-              {mode === 'online' && chessRoom && (
+              {mode === 'online' && activeOnlineRoom && (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E5A93B]/35 bg-[#18181B] px-3 py-2 text-xs">
                   <span className="font-mono text-[#D4D4D8]">
-                    Room: <strong className="text-[#E5A93B]">{chessRoom.roomCode}</strong>
+                    Room: <strong className="text-[#E5A93B] tracking-widest">{activeOnlineRoom.roomCode}</strong>
                   </span>
                   <button
                     type="button"
                     onClick={() => {
-                      void navigator.clipboard?.writeText(chessRoom.roomCode);
+                      void navigator.clipboard?.writeText(activeOnlineRoom.roomCode);
                       setCopiedCode(true);
                       window.setTimeout(() => setCopiedCode(false), 1800);
                     }}
@@ -1670,8 +2122,16 @@ export function ChessLounge({
                     <div className="flex items-center justify-between gap-2 text-xs rounded-lg border border-[#27272A] bg-[#111114] px-3 py-2">
                       <span className="text-[#A1A1AA]">
                         Server:{' '}
-                        <strong className={isWsConnected ? 'text-emerald-400' : 'text-amber-300'}>
-                          {isWsConnected ? `Online (${onlineUsers.length} users)` : 'Offline / Static host'}
+                        <strong
+                          className={
+                            isWsConnected || signedInUid ? 'text-emerald-400' : 'text-amber-300'
+                          }
+                        >
+                          {isWsConnected
+                            ? `Online (${onlineUsers.length} users)`
+                            : signedInUid
+                            ? 'Cloud Sync Ready'
+                            : 'Sign in for Cloud Room'}
                         </strong>
                       </span>
                       <button
@@ -1684,11 +2144,11 @@ export function ChessLounge({
                       </button>
                     </div>
 
-                    {!isWsConnected && (
+                    {!isWsConnected && !signedInUid && (
                       <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-200 space-y-2">
                         <p>
-                          Live WebSocket server is unavailable on this host. Switch to{' '}
-                          <strong>Wi-Fi / BT Direct</strong> to connect peer-to-peer without a server!
+                          Sign in to your account to create or join 4-letter Online Rooms, or use{' '}
+                          <strong>Wi-Fi / BT Direct</strong>!
                         </p>
                         <button
                           type="button"
@@ -1700,9 +2160,9 @@ export function ChessLounge({
                       </div>
                     )}
 
-                    {chessError && (
+                    {activeOnlineError && (
                       <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
-                        {chessError}
+                        {activeOnlineError}
                       </div>
                     )}
 
@@ -1739,29 +2199,38 @@ export function ChessLounge({
                         type="text"
                         value={joinCodeInput}
                         onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-                        placeholder="Enter Room Code (e.g. A1B2C3)"
-                        className="min-h-[40px] flex-1 min-w-0 rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs font-mono text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
+                        placeholder="Enter 4-letter Room Code (e.g. KPMX)"
+                        className="min-h-[40px] flex-1 min-w-0 rounded-lg border border-[#27272A] bg-[#111114] px-3 py-1.5 text-xs font-mono tracking-wider text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E5A93B] focus:outline-none"
                       />
                       <button
                         type="button"
-                        disabled={!isWsConnected || !joinCodeInput.trim()}
+                        disabled={
+                          cloudBusy ||
+                          (!isWsConnected && !signedInUid) ||
+                          !joinCodeInput.trim()
+                        }
                         onClick={() => {
                           onClearChessError?.();
-                          sendWs?.({
-                            type: 'chess:join',
-                            roomCode: joinCodeInput.trim(),
-                            userId,
-                            username,
-                          });
+                          setCloudChessError(null);
+                          if (isWsConnected && sendWs) {
+                            sendWs({
+                              type: 'chess:join',
+                              roomCode: joinCodeInput.trim(),
+                              userId,
+                              username,
+                            });
+                          } else {
+                            void handleJoinCloudChessRoom(joinCodeInput.trim());
+                          }
                         }}
                         className="min-h-[40px] rounded-lg border border-[#E5A93B]/60 bg-[#E5A93B]/15 px-3.5 py-1.5 text-xs font-semibold text-[#E5A93B] hover:bg-[#E5A93B]/25 disabled:opacity-40 cursor-pointer shrink-0"
                       >
-                        Join
+                        {cloudBusy ? 'Joining...' : 'Join'}
                       </button>
                     </div>
 
                     {/* Open Rooms List */}
-                    {chessRooms.length > 0 && (
+                    {isWsConnected && chessRooms.length > 0 && (
                       <div className="space-y-1.5">
                         <p className="text-[11px] font-mono uppercase tracking-wider text-[#71717A]">
                           Open Tables ({chessRooms.length})
@@ -1840,7 +2309,7 @@ export function ChessLounge({
                     {p2pTransport === 'wifi' ? (
                       <div className="space-y-3 rounded-lg border border-[#27272A] bg-[#111114] p-3 text-xs">
                         <p className="text-[#D4D4D8] leading-relaxed">
-                          Play directly over local Wi-Fi or mobile Hotspot without needing an online game room:
+                          Play directly peer-to-peer over Wi-Fi or Hotspot with a 4-letter friend code:
                         </p>
 
                         <div className="flex flex-wrap gap-2">
@@ -1860,7 +2329,37 @@ export function ChessLounge({
                           </button>
                         </div>
 
-                        {p2pOfferCode && (
+                        {p2pOfferCode && p2pUsingShortCode && (
+                          <div className="space-y-3 border-t border-[#27272A] pt-3">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-[#E5A93B]">
+                                Share this 4-letter code with your friend:
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(p2pOfferCode);
+                                  setP2PCopied(true);
+                                  window.setTimeout(() => setP2PCopied(false), 1800);
+                                }}
+                                className="inline-flex items-center gap-1 text-[#E5A93B] hover:underline cursor-pointer"
+                              >
+                                {p2pCopied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                                <span>{p2pCopied ? 'Copied!' : 'Copy Code'}</span>
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-center rounded-lg border border-[#E5A93B]/40 bg-[#09090B] py-3">
+                              <span className="font-mono text-2xl sm:text-3xl font-bold tracking-[0.28em] text-[#F5C563] select-all">
+                                {p2pOfferCode}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#A1A1AA] text-center">
+                              Waiting for your friend to enter <strong className="text-[#FAFAFA]">{p2pOfferCode}</strong> — match starts automatically!
+                            </p>
+                          </div>
+                        )}
+
+                        {p2pOfferCode && !p2pUsingShortCode && (
                           <div className="space-y-2 border-t border-[#27272A] pt-2.5">
                             <div className="flex items-center justify-between">
                               <span className="font-semibold text-[#E5A93B]">
@@ -1907,21 +2406,25 @@ export function ChessLounge({
 
                         {!p2pOfferCode && (
                           <div className="space-y-2 border-t border-[#27272A] pt-2.5">
-                            <p className="font-semibold text-[#D4D4D8]">Joining a Host (Black):</p>
+                            <p className="font-semibold text-[#D4D4D8]">Joining a Friend (Black):</p>
                             <div className="flex gap-2">
                               <input
                                 type="text"
                                 value={p2pRemoteCode}
-                                onChange={(e) => setP2PRemoteCode(e.target.value)}
-                                placeholder="Paste Host Offer Code..."
-                                className="min-h-[38px] flex-1 min-w-0 rounded border border-[#27272A] bg-[#09090B] px-2.5 text-xs text-[#FAFAFA]"
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setP2PRemoteCode(raw.length <= 12 ? raw.toUpperCase() : raw);
+                                }}
+                                placeholder="Enter 4-letter code (e.g. KPMX)"
+                                className="min-h-[38px] flex-1 min-w-0 rounded border border-[#27272A] bg-[#09090B] px-2.5 font-mono text-xs tracking-wider text-[#FAFAFA] placeholder:font-sans placeholder:tracking-normal placeholder:text-[#71717A]"
                               />
                               <button
                                 type="button"
+                                disabled={p2pStatus === 'joining'}
                                 onClick={() => void handleJoinWifiOffer()}
-                                className="rounded border border-[#E5A93B] px-3 text-xs font-semibold text-[#E5A93B] cursor-pointer shrink-0"
+                                className="rounded border border-[#E5A93B] px-3 text-xs font-semibold text-[#E5A93B] hover:bg-[#E5A93B]/15 disabled:opacity-50 cursor-pointer shrink-0"
                               >
-                                Generate Reply
+                                {p2pStatus === 'joining' ? 'Joining...' : 'Join Friend'}
                               </button>
                             </div>
 
@@ -1991,12 +2494,21 @@ export function ChessLounge({
                 {mode !== 'p2p' && (
                   <button
                     type="button"
-                    disabled={mode === 'online' && !isWsConnected}
-                    onClick={handleStartGame}
+                    disabled={
+                      cloudBusy ||
+                      (mode === 'online' && !isWsConnected && !signedInUid)
+                    }
+                    onClick={() => void handleStartGame()}
                     className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#E5A93B] px-5 py-3 text-sm font-semibold text-[#09090B] hover:bg-[#F0B84F] disabled:opacity-40 active:scale-[0.99] transition-all cursor-pointer"
                   >
                     <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-                    <span>{mode === 'online' ? 'Create Online Room' : t('chessStartGame')}</span>
+                    <span>
+                      {mode === 'online'
+                        ? cloudBusy
+                          ? 'Creating Online Room...'
+                          : 'Create Online Room'
+                        : t('chessStartGame')}
+                    </span>
                   </button>
                 )}
               </div>

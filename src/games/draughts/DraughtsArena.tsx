@@ -158,7 +158,7 @@ export function DraughtsArena({
     leaveRoom,
   } = useTempleGameSocket<OnlineDraughtsRoom>({
     namespace: 'draughts',
-    enabled: mode === 'online',
+    enabled: mode === 'lobby' || mode === 'online',
     playerId: defaultPlayerId,
     playerName: defaultPlayerName,
     initialRoomCode,
@@ -520,13 +520,28 @@ export function DraughtsArena({
           )}
 
           {mode === 'online' && (!room || room.status === 'waiting') && (
-            <div className="rounded-2xl border border-[#E6A93C]/40 bg-[#0D0D14] p-5 text-center space-y-2">
+            <div className="rounded-2xl border border-[#E6A93C]/40 bg-[#0D0D14] p-5 text-center space-y-2.5">
               <p className="font-mono text-xs uppercase tracking-[0.2em] text-[#F5C563]">
                 {searching ? 'Searching Quick Match...' : `Room ${room?.code || '...'} Open`}
               </p>
               <p className="text-sm text-[#D4D4D8]">
-                {searching ? 'Finding a Draughts rival...' : 'Waiting for opponent to join...'}
+                {searching
+                  ? 'Finding a Draughts rival...'
+                  : 'Share your 4-letter code so your friend can join.'}
               </p>
+              {errorMsg && <p className="text-xs text-rose-300">{errorMsg}</p>}
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    leaveRoom();
+                    setMode('lobby');
+                  }}
+                  className="min-h-[38px] rounded-xl border border-white/15 bg-[#151520] px-4 text-xs font-semibold text-[#D4D4D8] hover:text-white cursor-pointer"
+                >
+                  Back to Lobby
+                </button>
+              </div>
             </div>
           )}
 

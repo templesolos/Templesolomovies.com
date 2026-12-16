@@ -182,7 +182,7 @@ export function PoolArena({
     leaveRoom,
   } = useTempleGameSocket<OnlinePoolRoom>({
     namespace: 'pool',
-    enabled: mode === 'online',
+    enabled: mode === 'lobby' || mode === 'online',
     playerId: defaultPlayerId,
     playerName: defaultPlayerName,
     initialRoomCode,
@@ -842,13 +842,28 @@ export function PoolArena({
           )}
 
           {mode === 'online' && (!room || room.status === 'waiting') && (
-            <div className="rounded-2xl border border-[#E6A93C]/40 bg-[#0D0D14] p-5 text-center space-y-2">
+            <div className="rounded-2xl border border-[#E6A93C]/40 bg-[#0D0D14] p-5 text-center space-y-2.5">
               <p className="font-mono text-xs uppercase tracking-[0.2em] text-[#F5C563]">
                 {searching ? 'Finding 8-Ball Challenger...' : `Table ${room?.code || '...'} Ready`}
               </p>
               <p className="text-sm text-[#D4D4D8]">
-                {searching ? 'Searching matchmaking pool...' : 'Waiting for challenger to join table...'}
+                {searching
+                  ? 'Searching matchmaking pool...'
+                  : 'Share your 4-letter code so a challenger can join.'}
               </p>
+              {errorMsg && <p className="text-xs text-rose-300">{errorMsg}</p>}
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    leaveRoom();
+                    setMode('lobby');
+                  }}
+                  className="min-h-[38px] rounded-xl border border-white/15 bg-[#151520] px-4 text-xs font-semibold text-[#D4D4D8] hover:text-white cursor-pointer"
+                >
+                  Back to Lobby
+                </button>
+              </div>
             </div>
           )}
 

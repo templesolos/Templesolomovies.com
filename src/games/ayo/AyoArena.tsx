@@ -188,7 +188,7 @@ export function AyoArena({
     leaveRoom,
   } = useTempleGameSocket<OnlineAyoRoom>({
     namespace: 'ayo',
-    enabled: mode === 'online',
+    enabled: mode === 'lobby' || mode === 'online',
     playerId: defaultPlayerId,
     playerName: defaultPlayerName,
     initialRoomCode,
@@ -586,6 +586,18 @@ export function AyoArena({
                   : 'Share the room code above so Player 2 can join.'}
               </p>
               {errorMsg && <p className="text-xs text-rose-300">{errorMsg}</p>}
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    leaveRoom();
+                    setMode('lobby');
+                  }}
+                  className="min-h-[38px] rounded-xl border border-white/15 bg-[#151520] px-4 text-xs font-semibold text-[#D4D4D8] hover:text-white cursor-pointer"
+                >
+                  Back to Lobby
+                </button>
+              </div>
             </div>
           )}
 

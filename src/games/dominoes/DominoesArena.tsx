@@ -266,7 +266,7 @@ export function DominoesArena({
     leaveRoom,
   } = useTempleGameSocket<OnlineDominoesRoom>({
     namespace: 'dominoes',
-    enabled: mode === 'online',
+    enabled: mode === 'lobby' || mode === 'online',
     playerId: defaultPlayerId,
     playerName: defaultPlayerName,
     initialRoomCode,
@@ -702,15 +702,28 @@ export function DominoesArena({
                   </span>
                 ))}
               </div>
-              {room?.hostUid === defaultPlayerId && (
+              {errorMsg && <p className="text-xs text-rose-300">{errorMsg}</p>}
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {room?.hostUid === defaultPlayerId && (
+                  <button
+                    type="button"
+                    onClick={() => emit('room:fill_bots_and_start')}
+                    className="studio-btn-gold min-h-[42px] rounded-xl px-4 text-xs font-bold cursor-pointer"
+                  >
+                    Fill Remaining Seats with Bots &amp; Start
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => emit('room:fill_bots_and_start')}
-                  className="studio-btn-gold min-h-[42px] rounded-xl px-4 text-xs font-bold cursor-pointer"
+                  onClick={() => {
+                    leaveRoom();
+                    setMode('lobby');
+                  }}
+                  className="min-h-[42px] rounded-xl border border-white/15 bg-[#151520] px-4 text-xs font-semibold text-[#D4D4D8] hover:text-white cursor-pointer"
                 >
-                  Fill Remaining Seats with Bots &amp; Start
+                  Back to Lobby
                 </button>
-              )}
+              </div>
             </div>
           )}
 

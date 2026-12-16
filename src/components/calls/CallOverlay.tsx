@@ -586,7 +586,15 @@ export function CallOverlay() {
                           {callState.errorMessage || "Couldn't connect. Check your network"}
                         </h3>
                         <p className="text-xs text-[#A1A1AA] leading-relaxed">
-                          Direct and relay connections timed out. Verify your connection and retry.
+                          {/agora|token|http\s*5\d\d|configured|server/i.test(
+                            callState.errorMessage || ''
+                          )
+                            ? 'Could not obtain a live call session from the server. Tap Retry or try again shortly.'
+                            : /sign in|expired|authorized|participant/i.test(
+                                  callState.errorMessage || ''
+                                )
+                              ? 'Your account session could not be verified for this call. Sign in again and retry.'
+                              : 'Direct and relay connections timed out. Verify your connection and retry.'}
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center justify-center gap-3">

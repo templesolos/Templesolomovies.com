@@ -1,43 +1,61 @@
-import fs from 'fs';
-import path from 'path';
+import { createRequire } from 'module';
 import agoraTokenPkg from 'agora-token';
 import { getAdminDb, getErrorCode } from './firebaseAdmin.ts';
-import { extractBearerToken, verifyFirebaseBearerUser } from './callNotifications.ts';
+import {
+  extractBearerToken,
+  getClientFirebaseMeta,
+  verifyFirebaseBearerUser,
+} from './firebaseAuth.ts';
 import { checkRegisteredRoomMembership } from './gameRoomRegistry.ts';
 
-const { RtcRole, RtcTokenBuilder } = agoraTokenPkg;
+type AgoraTokenModule = typeof agoraTokenPkg;
+
+function resolveAgoraTokenModule(): AgoraTokenModule {
+  const candidates: Array<unknown> = [
+    agoraTokenPkg,
+    (agoraTokenPkg as unknown as { default?: unknown })?.default,
+  ];
+  for (const candidate of candidates) {
+    if (
+      candidate &&
+      typeof candidate === 'object' &&
+      'RtcTokenBuilder' in candidate &&
+      'RtcRole' in candidate
+    ) {
+      return candidate as AgoraTokenModule;
+    }
+  }
+
+  try {
+    const metaUrl = import.meta.url;
+    if (metaUrl) {
+      const req = createRequire(metaUrl);
+      const loaded = req('agora-token') as AgoraTokenModule;
+      if (loaded?.RtcTokenBuilder && loaded?.RtcRole) {
+        return loaded;
+      }
+    }
+  } catch {
+    // Fall through to error
+  }
+
+  throw new Error('Agora token SDK failed to initialize on the server.');
+}
+
+function normalizeEnvSecret(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim();
+}
 
 export const AGORA_TOKEN_TTL_SECONDS = 3600; // 1 hour
 
 const VALID_CHANNEL_REGEX = /^[a-zA-Z0-9!#$%&()+\-:;<=.>?@[\]^_{}|~, ]{1,64}$/;
 const VALID_ROOM_ID_REGEX = /^[A-Z0-9_-]{3,32}$/;
 
-interface ClientFirebaseMeta {
-  projectId?: string;
-  firestoreDatabaseId?: string;
-}
-
-function readFirebaseProjectMeta(): ClientFirebaseMeta {
-  const envProjectId = process.env.FIREBASE_PROJECT_ID?.trim();
-  const envDbId = process.env.FIREBASE_DATABASE_ID?.trim();
-  let fileMeta: ClientFirebaseMeta = {};
-
-  try {
-    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(configPath)) {
-      fileMeta = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as ClientFirebaseMeta;
-    }
-  } catch {
-    // Ignore file read errors
-  }
-
-  return {
-    projectId: envProjectId || fileMeta.projectId || 'gen-lang-client-0144122586',
-    firestoreDatabaseId:
-      envDbId ||
-      fileMeta.firestoreDatabaseId ||
-      'ai-studio-templesolosmovie-0be6ede1-dda3-4eec-9c1c-ccbe322a4530',
-  };
+function readFirebaseProjectMeta() {
+  return getClientFirebaseMeta();
 }
 
 function decodeFirestoreStringList(field: unknown): string[] {
@@ -341,8 +359,8 @@ export async function handleAgoraTokenRequest(params: {
   body: Record<string, unknown>;
 }): Promise<AgoraTokenHandlerResult> {
   // 1. Validate server-side Agora credentials (never expose appCertificate!)
-  const appId = String(process.env.AGORA_APP_ID || '').trim();
-  const appCertificate = String(process.env.AGORA_APP_CERTIFICATE || '').trim();
+  const appId = normalizeEnvSecret(process.env.AGORA_APP_ID);
+  const appCertificate = normalizeEnvSecret(process.env.AGORA_APP_CERTIFICATE);
 
   if (!appId || !appCertificate) {
     return {
@@ -465,6 +483,7 @@ export async function handleAgoraTokenRequest(params: {
     }
 
     try {
+      const { RtcRole, RtcTokenBuilder } = resolveAgoraTokenModule();
       const channelName = (rawChannel || callCheck.channelName || targetCallId).slice(0, 64);
       const token = RtcTokenBuilder.buildTokenWithUserAccount(
         appId,
@@ -597,6 +616,7 @@ export async function handleAgoraTokenRequest(params: {
 
   // 6. Build 1-hour Agora RTC token bound strictly to the verified game room ID and Firebase UID
   try {
+    const { RtcRole, RtcTokenBuilder } = resolveAgoraTokenModule();
     const channelName = roomLookupId;
     const token = RtcTokenBuilder.buildTokenWithUserAccount(
       appId,

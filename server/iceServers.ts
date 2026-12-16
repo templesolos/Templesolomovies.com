@@ -1,4 +1,4 @@
-import { verifyFirebaseBearerUser } from './callNotifications.ts';
+import { verifyFirebaseBearerUser } from './firebaseAuth.ts';
 
 export interface IceServerConfig {
   urls: string | string[];

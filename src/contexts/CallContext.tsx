@@ -36,7 +36,7 @@ import {
 import { db, getFreshIdToken } from '../lib/firebase';
 import { useAuth } from './AuthContext';
 import { useMusicPlayer } from './MusicPlayerContext';
-import { resolveApiUrl, resolveWsUrl } from '../services/cloudinary';
+import { getGameServerUrl, resolveApiUrl, resolveWsUrl } from '../services/cloudinary';
 import { subscribeAgoraAudioAutoplayFailed } from '../utils/agoraAutoplay';
 import {
   closeIncomingCallNotificationInSw,
@@ -619,7 +619,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         if (!token) {
           return { ok: false, error: 'Not signed in for call push' };
         }
-        let res = await fetch('/api/send-call-push', {
+        let res = await fetch(resolveApiUrl('/api/send-call-push'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -629,7 +629,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           keepalive: true,
         });
         if (res.status === 404) {
-          res = await fetch('/api/notify-call', {
+          res = await fetch(resolveApiUrl('/api/notify-call'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -1103,32 +1103,85 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const fetchCallAgoraToken = useCallback(
     async (callId: string, channelName: string, forceFresh = false): Promise<AgoraTokenResponse> => {
       const me = myIdentityRef.current;
-      const idToken = await getFreshIdToken(forceFresh).catch(() => null);
+      let idToken = await getFreshIdToken(forceFresh).catch(() => null);
       if (!idToken || !me.uid) {
         throw new Error('Please sign in again to connect your call.');
       }
 
-      appendCallLog('agora-token-req', `Requesting token for channel ${channelName}`);
-      let res: Response;
-      try {
-        res = await fetch(resolveApiUrl('/api/agora-token'), {
+      const primaryEndpoint = resolveApiUrl('/api/agora-token');
+      const gameServerBase = getGameServerUrl();
+      const requestBody = JSON.stringify({
+        channelName,
+        callId,
+        channelType: 'call',
+        userId: me.uid,
+      });
+
+      const postTokenRequest = (endpoint: string, token: string) =>
+        fetch(endpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
+            Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({
-            channelName,
-            callId,
-            channelType: 'call',
-            userId: me.uid,
-          }),
+          body: requestBody,
         });
+
+      appendCallLog('agora-token-req', `Requesting token for channel ${channelName}`);
+      let res: Response;
+      try {
+        res = await postTokenRequest(primaryEndpoint, idToken);
+
+        if (res.status === 401 && !forceFresh) {
+          const refreshedToken = await getFreshIdToken(true).catch(() => null);
+          if (refreshedToken) {
+            idToken = refreshedToken;
+            res = await postTokenRequest(primaryEndpoint, idToken);
+          }
+        }
+
+        if (
+          (res.status === 404 || res.status >= 500) &&
+          gameServerBase &&
+          !primaryEndpoint.startsWith(gameServerBase)
+        ) {
+          try {
+            const fallbackRes = await postTokenRequest(
+              `${gameServerBase}/api/agora-token`,
+              idToken
+            );
+            if (fallbackRes.ok || fallbackRes.status < 500) {
+              res = fallbackRes;
+            }
+          } catch {
+            // Keep primary response if fallback host is unreachable
+          }
+        } else if (res.status >= 500 && res.status <= 504) {
+          await new Promise((resolve) => window.setTimeout(resolve, 350));
+          res = await postTokenRequest(primaryEndpoint, idToken);
+        }
       } catch {
-        throw new Error('Network error requesting Agora call token.');
+        if (gameServerBase && !primaryEndpoint.startsWith(gameServerBase)) {
+          try {
+            res = await postTokenRequest(`${gameServerBase}/api/agora-token`, idToken);
+          } catch {
+            throw new Error('Network error requesting Agora call token.');
+          }
+        } else {
+          throw new Error('Network error requesting Agora call token.');
+        }
       }
 
-      const data = (await res.json().catch(() => ({}))) as Partial<AgoraTokenResponse>;
+      const rawText = await res.text().catch(() => '');
+      let data: Partial<AgoraTokenResponse> = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as Partial<AgoraTokenResponse>;
+        } catch {
+          data = {};
+        }
+      }
+
       if (!res.ok || !data.token || !data.appId) {
         const errMsg =
           data.error ||
@@ -1136,7 +1189,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
             ? 'Voice & video call service is not configured on the server yet.'
             : res.status === 403
               ? 'Not authorized to join this call channel.'
-              : `Agora token error (HTTP ${res.status}).`);
+              : res.status === 401
+                ? 'Your session expired. Please sign in again to connect calls.'
+                : `Agora token error (HTTP ${res.status}).`);
+        appendCallLog(
+          'agora-token-err',
+          `HTTP ${res.status}: ${errMsg}${!data.error && rawText ? ' [non-JSON response]' : ''}`,
+          'error'
+        );
         throw new Error(errMsg);
       }
 

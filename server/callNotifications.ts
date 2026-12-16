@@ -1,14 +1,27 @@
 import fs from 'fs';
 import path from 'path';
-import * as webPush from 'web-push';
+import * as webPushNs from 'web-push';
+import type { PushSubscription as WebPushSubscription } from 'web-push';
 import {
   FieldValue,
-  getAdminAuth,
   getAdminDb,
   getAdminMessaging,
   getErrorCode,
   hasServiceAccountCredentials,
 } from './firebaseAdmin.ts';
+import {
+  extractBearerToken,
+  getClientFirebaseMeta,
+  verifyFirebaseBearerUser,
+} from './firebaseAuth.ts';
+
+export { extractBearerToken, verifyFirebaseBearerUser };
+
+const webPush = (
+  'sendNotification' in webPushNs
+    ? webPushNs
+    : (webPushNs as unknown as { default: typeof webPushNs }).default
+) as typeof webPushNs;
 
 const VALID_CALL_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const RINGING_STATUSES = new Set(['ringing', 'ringing_outgoing']);
@@ -21,7 +34,7 @@ let vapidTriedInit = false;
 
 export interface WebPushFallbackSubscription {
   uid: string;
-  subscription: webPush.PushSubscription;
+  subscription: WebPushSubscription;
 }
 
 export interface ApiHandlerResult {
@@ -77,35 +90,6 @@ function ensureVapidConfigured(): boolean {
   }
 }
 
-interface ClientFirebaseMeta {
-  apiKey?: string;
-  projectId?: string;
-  firestoreDatabaseId?: string;
-}
-
-let cachedClientMeta: ClientFirebaseMeta | null = null;
-
-function getClientFirebaseMeta(): ClientFirebaseMeta {
-  if (cachedClientMeta) return cachedClientMeta;
-  let parsed: ClientFirebaseMeta = {};
-  try {
-    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(configPath)) {
-      parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as ClientFirebaseMeta;
-    }
-  } catch {
-    // Ignore file read error
-  }
-  cachedClientMeta = {
-    apiKey: process.env.FIREBASE_API_KEY?.trim() || process.env.VITE_FIREBASE_API_KEY?.trim() || parsed.apiKey,
-    projectId: process.env.FIREBASE_PROJECT_ID?.trim() || parsed.projectId || 'gen-lang-client-0144122586',
-    firestoreDatabaseId:
-      process.env.FIREBASE_DATABASE_ID?.trim() ||
-      parsed.firestoreDatabaseId ||
-      'ai-studio-templesolosmovie-0be6ede1-dda3-4eec-9c1c-ccbe322a4530',
-  };
-  return cachedClientMeta;
-}
 
 function decodeFirestoreRestValue(val: unknown): unknown {
   if (!val || typeof val !== 'object') return undefined;
@@ -183,62 +167,9 @@ async function patchCallStatusViaRest(
   }
 }
 
-export function extractBearerToken(authHeader: string | undefined): string | null {
-  if (!authHeader || typeof authHeader !== 'string') return null;
-  if (!authHeader.startsWith('Bearer ')) return null;
-  const token = authHeader.slice('Bearer '.length).trim();
-  return token || null;
-}
-
-export async function verifyFirebaseBearerUser(
-  authHeader: string | undefined
-): Promise<{ uid: string; email?: string; name?: string } | null> {
-  const token = extractBearerToken(authHeader);
-  if (!token) return null;
-  try {
-    const decoded = await getAdminAuth().verifyIdToken(token);
-    return {
-      uid: decoded.uid,
-      email: decoded.email,
-      name: typeof decoded.name === 'string' ? decoded.name : undefined,
-    };
-  } catch (err) {
-    const { apiKey } = getClientFirebaseMeta();
-    if (apiKey) {
-      try {
-        const lookupResp = await fetch(
-          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ idToken: token }),
-          }
-        );
-        if (lookupResp.ok) {
-          const payload = (await lookupResp.json()) as {
-            users?: Array<{ localId?: string; email?: string; displayName?: string }>;
-          };
-          const user = payload.users?.[0];
-          if (user?.localId) {
-            return {
-              uid: user.localId,
-              email: user.email,
-              name: user.displayName,
-            };
-          }
-        }
-      } catch {
-        // Ignore REST lookup error and fall through
-      }
-    }
-    console.error('[CallsAuth] verifyIdToken failed:', getErrorCode(err));
-    return null;
-  }
-}
-
 interface RecipientTokens {
   fcmTokens: Array<{ docPath: string; token: string }>;
-  webPushSubs: Array<{ docId?: string; subscription: webPush.PushSubscription }>;
+  webPushSubs: Array<{ docId?: string; subscription: WebPushSubscription }>;
 }
 
 async function fetchRecipientTokens(
@@ -246,7 +177,7 @@ async function fetchRecipientTokens(
   fallbackSubs: WebPushFallbackSubscription[] = []
 ): Promise<RecipientTokens> {
   const fcmTokens: Array<{ docPath: string; token: string }> = [];
-  const webPushSubs: Array<{ docId?: string; subscription: webPush.PushSubscription }> = [];
+  const webPushSubs: Array<{ docId?: string; subscription: WebPushSubscription }> = [];
   const seenEndpoints = new Set<string>();
   const seenFcm = new Set<string>();
 

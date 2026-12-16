@@ -327,3 +327,112 @@ test('secrets hygiene & PWA service worker requirements hold', () => {
     assert.equal(content.includes('VAPID_PRIVATE_KEY'), false, `Secret reference found in client file ${file}`);
   }
 });
+
+test(
+  'Vercel /api/*.js endpoints are standalone ESM modules and api/agora-token.js issues tokens end-to-end',
+  withEnv(
+    {
+      AGORA_APP_ID: '0123456789abcdef0123456789abcdef',
+      AGORA_APP_CERTIFICATE: 'fedcba9876543210fedcba9876543210',
+    },
+    async () => {
+      const apiFiles = [
+        'api/agora-token.js',
+        'api/turn-credentials.js',
+        'api/ice-servers.js',
+        'api/send-call-push.js',
+        'api/notify-call.js',
+        'api/decline-call.js',
+        'api/messages/push.js',
+      ];
+      for (const rel of apiFiles) {
+        const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+        const relativeImports = [...src.matchAll(/from\s+['"](\.[^'"]+)['"]/g)];
+        assert.equal(
+          relativeImports.length,
+          0,
+          `Expected standalone ESM bundle with no relative imports in ${rel}, found ${relativeImports.map((m) => m[1]).join(', ')}`
+        );
+      }
+
+      const agoraServerSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'server/agoraToken.ts'),
+        'utf8'
+      );
+      assert.equal(
+        agoraServerSrc.includes('callNotifications'),
+        false,
+        'server/agoraToken.ts must stay decoupled from callNotifications/web-push'
+      );
+      assert.equal(
+        agoraServerSrc.includes('./firebaseAdmin.ts'),
+        true,
+        'server/agoraToken.ts must use .ts import extensions for Cloud Run node server.ts'
+      );
+
+      const { default: agoraHandler } = await import('../api/agora-token.js');
+
+      // Malformed JSON -> 400
+      let status = 0;
+      let payload: Record<string, unknown> = {};
+      const makeMockRes = () => {
+        const res = {
+          setHeader() {},
+          status(code: number) {
+            status = code;
+            return res;
+          },
+          json(body: unknown) {
+            payload = body as Record<string, unknown>;
+          },
+        };
+        return res;
+      };
+
+      await agoraHandler(
+        { method: 'POST', headers: {}, body: '{bad json' },
+        makeMockRes()
+      );
+      assert.equal(status, 400);
+      assert.equal(payload.code, 'http/invalid-json');
+
+      // Valid pickup call -> 200 with Agora token
+      const receiverUid = 'uid_receiver_pickup';
+      const receiverToken = makeFakeJwt(receiverUid, 'Joseph Achebe');
+      await withMockedFirebaseRest(
+        {
+          verifiedUid: receiverUid,
+          callDoc: {
+            initiatorUid: 'uid_caller_1',
+            receiverId: receiverUid,
+            participantUids: ['uid_caller_1', receiverUid],
+            status: 'accepted',
+            channel: 'call_pickup_77',
+          },
+        },
+        async () => {
+          status = 0;
+          payload = {};
+          await agoraHandler(
+            {
+              method: 'POST',
+              headers: { authorization: `Bearer ${receiverToken}` },
+              body: {
+                callId: 'call_pickup_77',
+                channelName: 'call_pickup_77',
+                channelType: 'call',
+                userId: receiverUid,
+              },
+            },
+            makeMockRes()
+          );
+          assert.equal(status, 200);
+          assert.equal(payload.channelName, 'call_pickup_77');
+          assert.equal(payload.uid, receiverUid);
+          assert.ok(typeof payload.token === 'string' && payload.token.length > 20);
+        }
+      );
+    }
+  )
+);
+

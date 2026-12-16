@@ -1584,7 +1584,7 @@ service cloud.firestore {
         && data.roomCode == roomId
         && isValidGameRoomId(data.roomCode)
         && data.gameId is string
-        && data.gameId in ['ludo', 'runner', 'football', 'blocks', 'whot']
+        && data.gameId in ['ludo', 'runner', 'football', 'blocks', 'whot', 'chess', 'ayo', 'draughts', 'dominoes', 'pool', 'mafia', 'drawguess']
         && data.hostUserId is string
         && isValidId(data.hostUserId)
         && data.hostName is string
@@ -1592,10 +1592,10 @@ service cloud.firestore {
         && data.hostName.size() <= 40
         && data.participantUids is list
         && data.participantUids.size() >= 1
-        && data.participantUids.size() <= 4
+        && data.participantUids.size() <= 12
         && data.participants is list
         && data.participants.size() >= 1
-        && data.participants.size() <= 4
+        && data.participants.size() <= 12
         && data.transport is string
         && data.transport in ['online', 'bluetooth']
         && (!('offerSdp' in data) || (data.offerSdp is string && data.offerSdp.size() <= 16000))
@@ -1620,7 +1620,7 @@ service cloud.firestore {
         && data.roomCode == roomId
         && isValidGameRoomId(data.roomCode)
         && data.gameId is string
-        && data.gameId in ['ludo', 'runner', 'football', 'blocks', 'whot']
+        && data.gameId in ['ludo', 'runner', 'football', 'blocks', 'whot', 'chess', 'ayo', 'draughts', 'dominoes', 'pool', 'mafia', 'drawguess']
         && data.senderUid is string
         && isValidId(data.senderUid)
         && data.senderName is string
@@ -1630,7 +1630,7 @@ service cloud.firestore {
         && data.kind in ['state', 'signal']
         && data.payloadJson is string
         && data.payloadJson.size() >= 2
-        && data.payloadJson.size() <= 16000
+        && data.payloadJson.size() <= 32000
         && data.createdAt is timestamp;
     }
 

@@ -56,7 +56,20 @@ export interface CodedGameError extends Error {
   code: string;
 }
 
-const VALID_GAME_IDS = new Set<ArcadeGameId>(['ludo', 'runner', 'football', 'blocks', 'whot']);
+const VALID_GAME_IDS = new Set<ArcadeGameId>([
+  'ludo',
+  'runner',
+  'football',
+  'blocks',
+  'whot',
+  'chess',
+  'ayo',
+  'draughts',
+  'dominoes',
+  'pool',
+  'mafia',
+  'drawguess',
+]);
 const ROOM_CODE_REGEX = /^[A-Z0-9_-]{4,24}$/;
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 
@@ -156,10 +169,10 @@ function mapGameRoomDoc(id: string, data: Record<string, unknown>): GameRoomDocu
         ...(typeof p.avatarId === 'string' && p.avatarId ? { avatarId: p.avatarId } : {}),
       };
     })
-    .slice(0, 4);
+    .slice(0, 12);
 
   const participantUids = Array.isArray(data.participantUids)
-    ? data.participantUids.map((u) => String(u)).filter(Boolean).slice(0, 4)
+    ? data.participantUids.map((u) => String(u)).filter(Boolean).slice(0, 12)
     : [];
 
   return {
@@ -322,7 +335,7 @@ export async function joinGameRoom(params: {
       );
     }
 
-    const maxPlayers = Math.max(2, Math.min(4, params.maxPlayers ?? 4));
+    const maxPlayers = Math.max(2, Math.min(12, params.maxPlayers ?? 4));
     const cleanPlayerName = sanitizeDisplayName(params.playerName, 'Player');
     const transport: GameRoomTransport = params.transport === 'bluetooth' ? 'bluetooth' : 'online';
 
@@ -334,8 +347,8 @@ export async function joinGameRoom(params: {
     }
 
     const nextUids = alreadyInUids
-      ? existing.participantUids.slice(0, 4)
-      : [...existing.participantUids, uid].slice(0, 4);
+      ? existing.participantUids.slice(0, 12)
+      : [...existing.participantUids, uid].slice(0, 12);
 
     let nextParticipants: GameRoomParticipantRecord[];
     if (alreadyIdx >= 0) {
@@ -359,7 +372,7 @@ export async function joinGameRoom(params: {
           transport,
           ...(params.avatarId ? { avatarId: params.avatarId } : {}),
         },
-      ].slice(0, 4);
+      ].slice(0, 12);
     }
 
     // Preserve createdAt, roomCode, gameId untouched per firestore.rules; update only participants + updatedAt
@@ -468,10 +481,10 @@ export async function publishGameRoomEvent(params: {
     }
 
     const payloadJson = JSON.stringify(params.payload);
-    if (payloadJson.length < 2 || payloadJson.length > 16000) {
+    if (payloadJson.length < 2 || payloadJson.length > 32000) {
       throw createCodedGameError(
         'game/invalid-payload-size',
-        `Event payload (${payloadJson.length} chars) must be between 2 and 16,000 characters.`
+        `Event payload (${payloadJson.length} chars) must be between 2 and 32,000 characters.`
       );
     }
 

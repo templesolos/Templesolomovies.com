@@ -171,7 +171,7 @@ export function MafiaArena({
     leaveRoom,
   } = useTempleGameSocket<OnlineMafiaRoom>({
     namespace: 'mafia',
-    enabled: mode === 'online',
+    enabled: mode === 'lobby' || mode === 'online',
     playerId: defaultPlayerId,
     playerName: defaultPlayerName,
     initialRoomCode,
@@ -589,25 +589,37 @@ export function MafiaArena({
                     Players Joined: {room?.members.length || 1} / 12 (Min 5)
                   </p>
                 </div>
-                {isHost && (
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => emit('room:fill_bots', { targetCount: 6 })}
-                      className="min-h-[40px] rounded-xl border border-white/15 bg-[#151520] px-3.5 text-xs font-semibold text-[#FAFAFA] cursor-pointer"
-                    >
-                      Fill to 6 with Bots
-                    </button>
-                    <button
-                      type="button"
-                      disabled={(room?.members.length || 0) < 5}
-                      onClick={() => emit('room:start')}
-                      className="studio-btn-gold min-h-[40px] rounded-xl px-4 text-xs font-bold cursor-pointer disabled:opacity-45"
-                    >
-                      Start Temple Mafia
-                    </button>
-                  </div>
-                )}
+                <div className="flex flex-wrap gap-2">
+                  {isHost && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => emit('room:fill_bots', { targetCount: 6 })}
+                        className="min-h-[40px] rounded-xl border border-white/15 bg-[#151520] px-3.5 text-xs font-semibold text-[#FAFAFA] cursor-pointer"
+                      >
+                        Fill to 6 with Bots
+                      </button>
+                      <button
+                        type="button"
+                        disabled={(room?.members.length || 0) < 5}
+                        onClick={() => emit('room:start')}
+                        className="studio-btn-gold min-h-[40px] rounded-xl px-4 text-xs font-bold cursor-pointer disabled:opacity-45"
+                      >
+                        Start Temple Mafia
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      leaveRoom();
+                      setMode('lobby');
+                    }}
+                    className="min-h-[40px] rounded-xl border border-white/15 bg-[#151520] px-3.5 text-xs font-semibold text-[#D4D4D8] hover:text-white cursor-pointer"
+                  >
+                    Leave
+                  </button>
+                </div>
               </div>
 
               {errorMsg && <p className="text-xs text-rose-300">{errorMsg}</p>}

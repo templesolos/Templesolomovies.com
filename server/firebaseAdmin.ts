@@ -29,9 +29,20 @@ function readAppletConfig(): FirebaseAppletConfig {
   let fileConfig: FirebaseAppletConfig = {};
 
   try {
-    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(configPath)) {
-      fileConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as FirebaseAppletConfig;
+    const candidates = [
+      path.join(process.cwd(), 'firebase-applet-config.json'),
+      ...(import.meta.dirname
+        ? [
+            path.resolve(import.meta.dirname, '..', 'firebase-applet-config.json'),
+            path.resolve(import.meta.dirname, '..', '..', 'firebase-applet-config.json'),
+          ]
+        : []),
+    ];
+    for (const configPath of candidates) {
+      if (fs.existsSync(configPath)) {
+        fileConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as FirebaseAppletConfig;
+        break;
+      }
     }
   } catch (err) {
     console.warn('[FirebaseAdmin] Could not read firebase-applet-config.json:', getErrorCode(err));
