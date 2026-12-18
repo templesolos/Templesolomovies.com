@@ -1,11 +1,12 @@
 {
   "id": "/",
   "name": "Temple Cinema",
-  "short_name": "TempleCinema",
+  "short_name": "Temple Cinema",
   "description": "Watch African movies, trailers and AI films on Temple Cinema",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
   "background_color": "#050507",
   "theme_color": "#050507",

@@ -40,6 +40,8 @@ import type {
   WatchProgressEntry,
 } from '../types/cinema';
 import { formatFileSize, formatPlaybackTime } from '../utils/format';
+import { isTrailerOnlyMovie } from '../utils/movieMetadata';
+import { searchExternalCatalog } from '../services/externalCatalog';
 import {
   clearRecentSearches,
   loadRecentSearches,
@@ -178,6 +180,8 @@ export const SearchPage = memo(function SearchPage({
   const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
   const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
   const [mobileFiltersExpanded, setMobileFiltersExpanded] = useState(true);
+  const [externalSearchMovies, setExternalSearchMovies] = useState<Movie[]>([]);
+  const [isSearchingExternal, setIsSearchingExternal] = useState(false);
 
   const { isListening: isVoiceListening, startListening: toggleVoiceSearch } = useVoiceSearch({
     onTranscript: (spokenText, isFinal) => {
@@ -240,6 +244,46 @@ export const SearchPage = memo(function SearchPage({
     return () => window.clearTimeout(timer);
   }, [selectedGenre, searchQuery, selectedMusicGenre, searchMusicTracks]);
 
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (isOffline || trimmed.length < 2 || selectedGenre === 'Music' || selectedGenre === 'Temple Music') {
+      setExternalSearchMovies([]);
+      setIsSearchingExternal(false);
+      return;
+    }
+    const controller = new AbortController();
+    setIsSearchingExternal(true);
+    const timer = window.setTimeout(() => {
+      void searchExternalCatalog(trimmed, controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setExternalSearchMovies(res.movies);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setExternalSearchMovies([]);
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setIsSearchingExternal(false);
+          }
+        });
+    }, 380);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [searchQuery, isOffline, selectedGenre]);
+
+  const mergedSearchCatalog = useMemo(() => {
+    if (externalSearchMovies.length === 0) return movies;
+    const seen = new Set(movies.map((m) => m.id));
+    const additions = externalSearchMovies.filter((m) => m?.id && !seen.has(m.id));
+    return additions.length > 0 ? [...movies, ...additions] : movies;
+  }, [movies, externalSearchMovies]);
+
   const queryOutput = useMemo(
     () =>
       queryCachedOfflineMovies(
@@ -254,7 +298,7 @@ export const SearchPage = memo(function SearchPage({
           downloadedOnly,
           downloadedMovieIds,
         },
-        movies
+        mergedSearchCatalog
       ),
     [
       searchQuery,
@@ -266,7 +310,7 @@ export const SearchPage = memo(function SearchPage({
       savedMovieIds,
       downloadedOnly,
       downloadedMovieIds,
-      movies,
+      mergedSearchCatalog,
     ]
   );
 
@@ -959,6 +1003,7 @@ export const SearchPage = memo(function SearchPage({
             {savedOnly ? ' · Saved' : ''}
             {downloadedOnly ? ' · Offline Ready' : ''}
             {searchQuery.trim() ? ` · “${searchQuery.trim()}”` : ''}
+            {isSearchingExternal ? ' · Searching TMDB & Archive...' : ''}
           </p>
         </div>
       </div>
@@ -1380,29 +1425,46 @@ export const SearchPage = memo(function SearchPage({
                 <div className="flex flex-1 flex-col justify-between p-4 min-w-0">
                   <div className="min-w-0">
                     <div className="flex items-center justify-between gap-2 mb-2.5">
-                      <span
-                        data-testid={`offline-status-badge-${movie.id}`}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold tracking-wide whitespace-nowrap ${
-                          isOfflineReady
-                            ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
-                            : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-                        }`}
-                      >
-                        {isOfflineReady ? (
-                          <>
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
-                            <span>Offline Available</span>
-                          </>
-                        ) : (
-                          <>
-                            <Download className="h-3.5 w-3.5 text-amber-400 shrink-0" aria-hidden="true" />
-                            <span>Needs Download</span>
-                          </>
-                        )}
-                      </span>
-                      <span className="text-[11px] font-mono tabular-nums text-[#71717A] truncate">
-                        {isOfflineReady ? 'Plays without data' : formatFileSize(movie.fileSizeBytes)}
-                      </span>
+                      {isTrailerOnlyMovie(movie) ? (
+                        <>
+                          <span
+                            data-testid={`offline-status-badge-${movie.id}`}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6A93C]/40 bg-[#E6A93C]/10 px-2.5 py-1 text-[11px] font-semibold tracking-wide whitespace-nowrap text-[#F5C563]"
+                          >
+                            <Film className="h-3.5 w-3.5 text-[#E6A93C] shrink-0" aria-hidden="true" />
+                            <span>Trailer Only · TMDB</span>
+                          </span>
+                          <span className="text-[11px] font-mono tabular-nums text-[#71717A] truncate">
+                            Stream Trailer
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span
+                            data-testid={`offline-status-badge-${movie.id}`}
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold tracking-wide whitespace-nowrap ${
+                              isOfflineReady
+                                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                                : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                            }`}
+                          >
+                            {isOfflineReady ? (
+                              <>
+                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                                <span>Offline Available</span>
+                              </>
+                            ) : (
+                              <>
+                                <Download className="h-3.5 w-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+                                <span>Needs Download</span>
+                              </>
+                            )}
+                          </span>
+                          <span className="text-[11px] font-mono tabular-nums text-[#71717A] truncate">
+                            {isOfflineReady ? 'Plays without data' : formatFileSize(movie.fileSizeBytes)}
+                          </span>
+                        </>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#A1A1AA] mb-1.5">
@@ -1441,7 +1503,9 @@ export const SearchPage = memo(function SearchPage({
                   <div className="pt-3 border-t border-[#27272A]/80">
                     <div className="flex items-center justify-between gap-2 text-xs font-mono tabular-nums text-[#71717A] mb-3">
                       <span className="truncate">
-                        {formatFileSize(movie.fileSizeBytes)} · {movie.downloads.toLocaleString()} dl
+                        {isTrailerOnlyMovie(movie)
+                          ? `TMDB · Trailer Only`
+                          : `${formatFileSize(movie.fileSizeBytes)} · ${movie.downloads.toLocaleString()} dl`}
                       </span>
                       <span className="inline-flex items-center gap-1 text-[#D4D4D8] shrink-0">
                         <Star
@@ -1467,30 +1531,48 @@ export const SearchPage = memo(function SearchPage({
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          commitCurrentSearchToHistory();
-                          if (isOfflineReady) {
-                            onSelectMovie(movie);
-                          } else {
-                            onDownload(movie);
-                          }
-                        }}
-                        className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-[#E6A93C] px-3.5 py-2 text-xs font-semibold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
-                      >
-                        {isOfflineReady ? (
-                          <>
-                            <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                            <span>Play Offline</span>
-                          </>
-                        ) : (
-                          <>
-                            <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                            <span>{t('download')}</span>
-                          </>
-                        )}
-                      </button>
+                      {isTrailerOnlyMovie(movie) ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            commitCurrentSearchToHistory();
+                            if (onPlayTrailer) {
+                              onPlayTrailer(movie);
+                            } else {
+                              onSelectMovie(movie);
+                            }
+                          }}
+                          className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-[#E6A93C] px-3.5 py-2 text-xs font-semibold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
+                        >
+                          <Film className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>Watch Trailer</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            commitCurrentSearchToHistory();
+                            if (isOfflineReady) {
+                              onSelectMovie(movie);
+                            } else {
+                              onDownload(movie);
+                            }
+                          }}
+                          className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-[#E6A93C] px-3.5 py-2 text-xs font-semibold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all whitespace-nowrap cursor-pointer"
+                        >
+                          {isOfflineReady ? (
+                            <>
+                              <Play className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              <span>Play Offline</span>
+                            </>
+                          ) : (
+                            <>
+                              <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              <span>{t('download')}</span>
+                            </>
+                          )}
+                        </button>
+                      )}
 
                       <button
                         type="button"

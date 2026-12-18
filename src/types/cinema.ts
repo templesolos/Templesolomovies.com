@@ -103,6 +103,8 @@ export interface Movie extends MovieMetadata {
   isSeeded?: boolean;
   ownerUid?: string;
   vaultOrigin?: string;
+  sourceType?: 'vault' | 'archive' | 'tmdb';
+  externalId?: string;
   createdAt: string;
   cloudinaryPublicId?: string;
   posterPublicId?: string;
@@ -126,6 +128,8 @@ export interface UpcomingMovie {
   synopsis: string;
   posterUrl: string;
   trailerUrl?: string;
+  sourceType?: 'vault' | 'archive' | 'tmdb';
+  externalId?: string;
   subscriberCount: number;
   createdAt: string;
 }

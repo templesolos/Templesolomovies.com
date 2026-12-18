@@ -3,6 +3,7 @@ import { ArrowRight, Bookmark, Download, Film, Play, Sparkles, Star } from 'luci
 import { useLanguage } from '../contexts/LanguageContext';
 import { getOptimizedPosterSrcSet, getOptimizedPosterUrl } from '../services/cloudinary';
 import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
+import { isTrailerOnlyMovie } from '../utils/movieMetadata';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { Movie } from '../types/cinema';
 
@@ -194,14 +195,25 @@ export const NewReleasesRow = memo(function NewReleasesRow({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onDownload(movie)}
-                    className="mt-2.5 min-h-[44px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#14141B] px-2.5 py-2 text-xs font-medium text-[#FAFAFA] hover:border-[#E6A93C]/70 hover:text-[#F5C563] transition-colors cursor-pointer"
-                  >
-                    <Download className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
-                    <span>{t('download')}</span>
-                  </button>
+                  {isTrailerOnlyMovie(movie) ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectMovie(movie)}
+                      className="mt-2.5 min-h-[44px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#E6A93C]/35 bg-[#14141B] px-2.5 py-2 text-xs font-medium text-[#F5C563] hover:border-[#E6A93C] transition-colors cursor-pointer"
+                    >
+                      <Film className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
+                      <span>Watch Trailer</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onDownload(movie)}
+                      className="mt-2.5 min-h-[44px] w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#14141B] px-2.5 py-2 text-xs font-medium text-[#FAFAFA] hover:border-[#E6A93C]/70 hover:text-[#F5C563] transition-colors cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
+                      <span>{t('download')}</span>
+                    </button>
+                  )}
                 </div>
               </article>
             );

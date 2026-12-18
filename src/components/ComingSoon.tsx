@@ -423,7 +423,7 @@ export const ComingSoon = memo(function ComingSoon({
                           <span className="font-mono tabular-nums">{release.duration}</span>
                         </div>
 
-                        {isAdmin && (
+                        {isAdmin && release.sourceType !== 'tmdb' && (
                           <button
                             type="button"
                             onClick={() => void onDeleteUpcoming(release.id)}

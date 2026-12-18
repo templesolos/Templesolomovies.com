@@ -73,7 +73,8 @@ import {
   type BeatMode,
 } from '../utils/audioBoostEngine';
 import { formatFileSize, formatPlaybackTime } from '../utils/format';
-import { generateSubtitleVttUrl } from '../utils/movieMetadata';
+import { generateSubtitleVttUrl, isTrailerOnlyMovie } from '../utils/movieMetadata';
+import { fetchTmdbMovieDetails } from '../services/externalCatalog';
 import { getYouTubeEmbedUrl } from '../utils/youtube';
 import { BecauseYouWatchedRow } from './BecauseYouWatchedRow';
 import { BeatVisualizerBars, CoolBeatVolumePanel } from './CoolBeatControls';
@@ -262,7 +263,9 @@ export function MovieDetailModal({
   const [autoPlayNext, setAutoPlayNext] = useState<boolean>(true);
   const [nextEpisodeCountdown, setNextEpisodeCountdown] = useState<number | null>(null);
 
-  const [isTrailerMode, setIsTrailerMode] = useState<boolean>(initialTrailerMode);
+  const isTrailerOnly = isTrailerOnlyMovie(movie);
+  const [isTrailerMode, setIsTrailerMode] = useState<boolean>(initialTrailerMode || isTrailerOnly);
+  const [tmdbEnrichedMovie, setTmdbEnrichedMovie] = useState<Movie | null>(null);
   const [audioLang, setAudioLang] = useState<string>('English');
   const [subtitleLang, setSubtitleLang] = useState<string>('Off');
   const [subtitleVttUrl, setSubtitleVttUrl] = useState<string>('');
@@ -618,13 +621,14 @@ export function MovieDetailModal({
     setQrOpen(false);
     setQrDataUrl(null);
     setQrError(null);
-    setIsTrailerMode(initialTrailerMode);
+    setIsTrailerMode(initialTrailerMode || isTrailerOnlyMovie(movie));
+    setTmdbEnrichedMovie(null);
     setNextEpisodeCountdown(null);
     setReportOpen(false);
     setReportDetails('');
     setReportSent(false);
     setIsPlaying(false);
-    setHasStartedPlaying(initialTrailerMode || initialResumeSeconds > 0);
+    setHasStartedPlaying(initialTrailerMode || isTrailerOnlyMovie(movie) || initialResumeSeconds > 0);
     setShowLandscapeSuggestion(false);
     setLandscapeNoticeDismissed(false);
     setVideoCurrentTime(initialResumeSeconds > 0 ? initialResumeSeconds : 0);
@@ -901,14 +905,33 @@ export function MovieDetailModal({
     : isOfflineLocalBlob
       ? rawBaseVideoUrl
       : getOptimizedVideoUrl(rawBaseVideoUrl, videoQuality, isLowNetwork);
-  const youtubeEmbedUrl = movie ? getYouTubeEmbedUrl(movie.trailerUrl) : null;
+  const activeTmdbEnriched =
+    movie && tmdbEnrichedMovie && tmdbEnrichedMovie.id === movie.id ? tmdbEnrichedMovie : null;
+  const resolvedTrailerUrl = activeTmdbEnriched?.trailerUrl || movie?.trailerUrl;
+  const resolvedDirector = activeTmdbEnriched?.director || movie?.director || '';
+  const resolvedDuration = activeTmdbEnriched?.duration || movie?.duration || '';
+
+  useEffect(() => {
+    if (!movie || movie.sourceType !== 'tmdb' || movie.trailerUrl) return;
+    const controller = new AbortController();
+    void fetchTmdbMovieDetails(movie.externalId || movie.id, controller.signal)
+      .then((details) => {
+        if (details && !controller.signal.aborted) {
+          setTmdbEnrichedMovie(details);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [movie?.id, movie?.sourceType, movie?.trailerUrl, movie?.externalId]);
+
+  const youtubeEmbedUrl = movie ? getYouTubeEmbedUrl(resolvedTrailerUrl) : null;
   const youtubeAutoplayEmbedUrl = movie
-    ? getYouTubeEmbedUrl(movie.trailerUrl, { autoplay: true })
+    ? getYouTubeEmbedUrl(resolvedTrailerUrl, { autoplay: true })
     : null;
   const effectiveVideoUrl = !movie
     ? ''
     : isTrailerMode && !youtubeEmbedUrl
-      ? movie.trailerUrl || baseVideoUrl
+      ? resolvedTrailerUrl || baseVideoUrl
       : baseVideoUrl;
 
   const [corsBlockedUrl, setCorsBlockedUrl] = useState<string | null>(null);
@@ -1299,6 +1322,34 @@ export function MovieDetailModal({
                 allowFullScreen
                 className="w-full aspect-video max-h-[420px] border-0 bg-black"
               />
+            ) : isTrailerOnly && !effectiveVideoUrl ? (
+              <div className="relative aspect-video max-h-[420px] w-full overflow-hidden bg-[#09090B]">
+                <img
+                  src={getOptimizedPosterUrl(movie.backdropUrl || movie.posterUrl, 1280, isLowNetwork)}
+                  alt={`${movie.title} backdrop`}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover opacity-45"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#09090B] via-[#09090B]/60 to-black/30" />
+                <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center">
+                  <Film className="h-10 w-10 text-[#E6A93C] mb-3" aria-hidden="true" />
+                  <p className="font-display text-base sm:text-lg font-bold text-[#FAFAFA] mb-1">
+                    {movie.title}
+                  </p>
+                  <p className="text-xs text-[#A1A1AA] max-w-md mb-4">
+                    TMDB discovery title — full downloadable MP4 has not been uploaded to Temple Vault yet.
+                  </p>
+                  <a
+                    href={`https://www.youtube.com/results?search_query=${encodeURIComponent(`${movie.title} ${movie.year} official trailer`)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#E6A93C] px-5 py-2.5 text-xs font-bold text-[#09090B] hover:bg-[#F5C563]"
+                  >
+                    <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                    <span>Find Official Trailer on YouTube</span>
+                  </a>
+                </div>
+              </div>
             ) : isAudioTrack ? (
               <div className="relative overflow-hidden bg-gradient-to-br from-[#18140C] via-[#101014] to-[#09090B] px-5 py-7 sm:px-8 sm:py-9">
                 <div className="mx-auto flex max-w-2xl flex-col sm:flex-row items-center gap-5">
@@ -2072,32 +2123,39 @@ export function MovieDetailModal({
 
           {/* Player Stage 3 Toolbar: Full/Trailer switch, Subtitle, Audio, PiP */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#27272A] bg-[#111114] px-4 py-2.5">
-            <div className="flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#0A0A0C] p-1">
-              <button
-                type="button"
-                onClick={() => {
-                  const wasTrailer = isTrailerMode;
-                  setIsTrailerMode(false);
-                  void handlePrimaryPlayClick(wasTrailer);
-                }}
-                className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
-                  !isTrailerMode ? 'bg-[#E6A93C] text-[#0A0A0C]' : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
-                }`}
-              >
-                <Play className="h-3 w-3 fill-current" aria-hidden="true" />
-                <span>Full Feature</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsTrailerMode(true)}
-                className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
-                  isTrailerMode ? 'bg-[#E6A93C] text-[#0A0A0C]' : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
-                }`}
-              >
-                <Film className="h-3 w-3" aria-hidden="true" />
-                <span>Trailer Preview</span>
-              </button>
-            </div>
+            {isTrailerOnly ? (
+              <div className="inline-flex items-center gap-2 rounded-lg border border-[#E6A93C]/35 bg-[#E6A93C]/10 px-3 py-1.5 text-xs font-semibold text-[#F5C563]">
+                <Film className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>TMDB Trailer Preview · Full MP4 Pending Upload</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#0A0A0C] p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const wasTrailer = isTrailerMode;
+                    setIsTrailerMode(false);
+                    void handlePrimaryPlayClick(wasTrailer);
+                  }}
+                  className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
+                    !isTrailerMode ? 'bg-[#E6A93C] text-[#0A0A0C]' : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
+                  }`}
+                >
+                  <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                  <span>Full Feature</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsTrailerMode(true)}
+                  className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
+                    isTrailerMode ? 'bg-[#E6A93C] text-[#0A0A0C]' : 'text-[#A1A1AA] hover:text-[#FAFAFA]'
+                  }`}
+                >
+                  <Film className="h-3 w-3" aria-hidden="true" />
+                  <span>Trailer Preview</span>
+                </button>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-2">
               {isLowNetwork && (
@@ -2489,22 +2547,22 @@ export function MovieDetailModal({
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 rounded-lg border border-[#27272A] bg-[#09090B] p-4 text-xs">
             <div>
               <p className="text-[#71717A] mb-1">Director</p>
-              <p className="font-medium text-[#FAFAFA] truncate">{movie.director}</p>
+              <p className="font-medium text-[#FAFAFA] truncate">{resolvedDirector}</p>
             </div>
             <div>
               <p className="text-[#71717A] mb-1">Country</p>
               <p className="font-medium text-[#FAFAFA] truncate">{movie.country || 'International'}</p>
             </div>
             <div>
-              <p className="text-[#71717A] mb-1">File Size</p>
+              <p className="text-[#71717A] mb-1">Duration / Size</p>
               <p className="font-mono tabular-nums font-medium text-[#FAFAFA]">
-                {formatFileSize(movie.fileSizeBytes)}
+                {isTrailerOnly ? resolvedDuration : formatFileSize(movie.fileSizeBytes)}
               </p>
             </div>
             <div>
-              <p className="text-[#71717A] mb-1">Downloads</p>
+              <p className="text-[#71717A] mb-1">{isTrailerOnly ? 'Source' : 'Downloads'}</p>
               <p className="font-mono tabular-nums font-medium text-[#FAFAFA]">
-                {movie.downloads.toLocaleString()}
+                {isTrailerOnly ? 'TMDB Trending' : movie.downloads.toLocaleString()}
               </p>
             </div>
             <div>
@@ -2634,14 +2692,25 @@ export function MovieDetailModal({
           {/* Primary Actions + Report Broken Link */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => onDownload(movie)}
-                className="min-h-[44px] inline-flex items-center gap-2 rounded-lg bg-[#E5A93B] px-5 py-2.5 text-sm font-semibold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
-              >
-                <Download className="h-4 w-4" aria-hidden="true" />
-                <span>Download ({downloadQuality} default)</span>
-              </button>
+              {isTrailerOnly ? (
+                <button
+                  type="button"
+                  onClick={() => setIsTrailerMode(true)}
+                  className="min-h-[44px] inline-flex items-center gap-2 rounded-lg bg-[#E5A93B] px-5 py-2.5 text-sm font-semibold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
+                >
+                  <Film className="h-4 w-4" aria-hidden="true" />
+                  <span>{youtubeEmbedUrl ? 'Watch Official Trailer' : 'Trailer Only (TMDB)'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onDownload(movie)}
+                  className="min-h-[44px] inline-flex items-center gap-2 rounded-lg bg-[#E5A93B] px-5 py-2.5 text-sm font-semibold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer"
+                >
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  <span>Download ({downloadQuality} default)</span>
+                </button>
+              )}
 
               <button
                 type="button"

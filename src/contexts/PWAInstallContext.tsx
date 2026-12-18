@@ -67,6 +67,8 @@ function checkIsStandalone(): boolean {
   return (
     Boolean(win.__TEMPLE_APP_INSTALLED__) ||
     window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: minimal-ui)').matches ||
+    window.matchMedia('(display-mode: window-controls-overlay)').matches ||
     (window.navigator as unknown as { standalone?: boolean }).standalone === true
   );
 }
@@ -382,7 +384,7 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                     Install Temple Cinema App
                   </h2>
                   <p className="text-xs text-[#A1A1AA] truncate">
-                    Direct standalone app · Home screen icon · Offline ready
+                    Standalone app icon · Fullscreen launch · Push alerts
                   </p>
                 </div>
               </div>
@@ -405,7 +407,7 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                   className="min-h-[48px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] px-4 py-3 text-sm font-bold text-[#09090B] hover:bg-[#F0B84F] active:scale-[0.98] transition-all touch-manipulation cursor-pointer"
                 >
                   <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Install App Now</span>
+                  <span>Install Temple Cinema Icon App</span>
                 </button>
               )}
 
@@ -413,7 +415,7 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                 <div className="rounded-xl border border-[#E5A93B]/35 bg-[#111114] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[#E5A93B]">
-                      Install on iPhone &amp; iPad (Required for Call Alerts)
+                      Install App Icon on iPhone &amp; iPad
                     </span>
                     <span
                       aria-hidden="true"
@@ -443,8 +445,7 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                       , then tap <span className="font-semibold text-[#FAFAFA]">Add</span>.
                     </li>
                     <li>
-                      Open <span className="font-semibold text-[#FAFAFA]">Temple Cinema</span> from your Home Screen icon, then tap{' '}
-                      <span className="font-semibold text-[#E5A93B]">Enable call notifications</span> in Settings or Chat.
+                      Open the <span className="font-semibold text-[#FAFAFA]">Temple Cinema</span> app icon from your Home Screen, then enable call alerts in Settings or Chat.
                     </li>
                   </ol>
                   <p className="text-[11px] leading-relaxed text-[#A1A1AA]">
@@ -458,14 +459,16 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                       <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>
                         {isInIframe
-                          ? 'Open Full Window to Install App'
-                          : 'Install Temple Cinema Directly as an App'}
+                          ? 'Open Browser Tab to Install App Icon'
+                          : isAndroid
+                            ? 'Install as Home Screen App Icon'
+                            : 'Install Temple Cinema App Icon'}
                       </span>
                     </div>
                     {isInIframe ? (
                       <>
                         <p className="text-xs leading-relaxed text-[#D4D4D8]">
-                          Embedded previews block direct app installation. Open Temple Cinema in its own browser tab to install it directly onto your device as a standalone app.
+                          Embedded previews block native app installation. Open Temple Cinema in its own browser tab to install the Temple Cinema app icon onto your home screen or desktop.
                         </p>
                         <a
                           href={getStandaloneInstallHref()}
@@ -474,14 +477,31 @@ export function PWAInstallProvider({ children }: { children: ReactNode }) {
                           className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#E5A93B] px-4 py-2.5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] transition-colors"
                         >
                           <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                          <span>Open Standalone App Tab</span>
+                          <span>Open Browser Tab to Install</span>
                         </a>
                       </>
+                    ) : isAndroid ? (
+                      <div className="space-y-2">
+                        <ol className="space-y-1.5 text-xs leading-relaxed text-[#FAFAFA] list-decimal list-inside">
+                          <li>
+                            Tap your browser menu (<span className="font-semibold text-[#FAFAFA]">⋮</span>) in the top corner.
+                          </li>
+                          <li>
+                            Tap <span className="font-semibold text-[#E5A93B]">Add to Home screen</span> → <span className="font-semibold text-[#E5A93B]">Install</span> (or <span className="font-semibold text-[#E5A93B]">Install app</span>).
+                          </li>
+                          <li>
+                            Confirm <span className="font-semibold text-[#FAFAFA]">Install</span> to place the <span className="font-semibold text-[#FAFAFA]">Temple Cinema</span> app icon on your phone.
+                          </li>
+                        </ol>
+                        <p className="text-[11px] leading-relaxed text-[#A1A1AA]">
+                          Do not use the browser &quot;Download page&quot; arrow icon—that saves an offline webpage view instead of installing the standalone icon app.
+                        </p>
+                      </div>
                     ) : (
                       <p className="text-xs leading-relaxed text-[#D4D4D8]">
-                        Tap the <span className="font-semibold text-[#FAFAFA]">Install App</span> icon in your browser&apos;s address bar, or open your browser menu (⋮) and choose{' '}
-                        <span className="font-semibold text-[#E5A93B]">Install app</span> /{' '}
-                        <span className="font-semibold text-[#E5A93B]">Add to Home screen</span> to install Temple Cinema directly as an app.
+                        Click the <span className="font-semibold text-[#FAFAFA]">Install</span> icon on the right side of your browser&apos;s address bar, or open menu (<span className="font-semibold text-[#FAFAFA]">⋮</span>) →{' '}
+                        <span className="font-semibold text-[#E5A93B]">Cast, save, and share</span> →{' '}
+                        <span className="font-semibold text-[#E5A93B]">Install Temple Cinema</span> to add the standalone app icon.
                       </p>
                     )}
                   </div>

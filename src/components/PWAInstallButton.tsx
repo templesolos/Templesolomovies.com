@@ -45,7 +45,7 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
                 Get the Temple Cinema app
               </p>
               <p className="text-xs text-[#A1A1AA] mt-0.5">
-                Install directly onto your device as a standalone app with offline playback.
+                Install Temple Cinema as a standalone app icon on your home screen or desktop.
               </p>
             </div>
           </div>
@@ -97,7 +97,7 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
               Get the Temple Cinema app
             </p>
             <p className="text-[11px] text-[#A1A1AA]">
-              Install directly as a standalone app on your phone or computer
+              Install as a standalone app icon on your home screen or computer
             </p>
           </div>
         </div>

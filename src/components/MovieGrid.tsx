@@ -17,6 +17,7 @@ import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { Movie, MovieGenre, WatchProgressEntry } from '../types/cinema';
 import { formatFileSize, formatPlaybackTime } from '../utils/format';
 import { movieHasGenre } from '../utils/genres';
+import { isTrailerOnlyMovie } from '../utils/movieMetadata';
 import { searchOfflineIndex } from '../utils/offlineSearchIndex';
 
 export type CollectionFilter = 'all' | 'saved' | 'uploads';
@@ -873,7 +874,9 @@ export const MovieGrid = memo(function MovieGrid({
                   <div className="pt-3 border-t border-white/[0.08]">
                     <div className="flex items-center justify-between gap-2 text-xs font-mono tabular-nums text-[#71717A] mb-3">
                       <span className="truncate">
-                        {formatFileSize(movie.fileSizeBytes)} · {movie.downloads.toLocaleString()} dl
+                        {isTrailerOnlyMovie(movie)
+                          ? `TMDB · Trailer Only`
+                          : `${formatFileSize(movie.fileSizeBytes)} · ${movie.downloads.toLocaleString()} dl`}
                       </span>
                       <span className="inline-flex items-center gap-1 text-[#D4D4D8] shrink-0">
                         <Star
@@ -898,14 +901,25 @@ export const MovieGrid = memo(function MovieGrid({
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onDownload(movie)}
-                        className="studio-btn-gold min-h-[44px] flex-1 inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold active:scale-[0.98] whitespace-nowrap cursor-pointer"
-                      >
-                        <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>{t('download')}</span>
-                      </button>
+                      {isTrailerOnlyMovie(movie) ? (
+                        <button
+                          type="button"
+                          onClick={() => (onPlayTrailer ? onPlayTrailer(movie) : onSelectMovie(movie))}
+                          className="studio-btn-gold min-h-[44px] flex-1 inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold active:scale-[0.98] whitespace-nowrap cursor-pointer"
+                        >
+                          <Film className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>Watch Trailer</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onDownload(movie)}
+                          className="studio-btn-gold min-h-[44px] flex-1 inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold active:scale-[0.98] whitespace-nowrap cursor-pointer"
+                        >
+                          <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>{t('download')}</span>
+                        </button>
+                      )}
 
                       <button
                         type="button"

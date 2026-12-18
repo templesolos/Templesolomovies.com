@@ -217,6 +217,17 @@ export function useUpcomingNotifications({
         }
       }
 
+      if (release.id.startsWith('tmdb-upcoming-')) {
+        const nextCount = (release.subscriberCount || 0) + 1;
+        if (!user) {
+          const nextIds = Array.from(new Set([...guestSubIds, release.id]));
+          persistGuestSubs(nextIds, targetEmail);
+        } else if (customEmail) {
+          setSavedEmail(targetEmail);
+        }
+        return { ok: true, email: targetEmail, subscriberCount: nextCount };
+      }
+
       const token = user ? await getIdToken() : null;
       const resp = await fetch(resolveApiUrl(`/api/upcoming/${encodeURIComponent(release.id)}/notify`), {
         method: 'POST',

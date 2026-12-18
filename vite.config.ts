@@ -55,6 +55,7 @@ export default defineConfig(() => {
           importScripts: ['/sw-music-notifications.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: [
+            'index.html',
             'assets/**/*.{js,css,woff,woff2}',
             'offline.html',
             'manifest.webmanifest',
@@ -83,7 +84,7 @@ export default defineConfig(() => {
               handler: 'NetworkFirst',
               options: {
                 cacheName: `temple-cinema-pages-${APP_CACHE_VERSION}`,
-                networkTimeoutSeconds: 3,
+                networkTimeoutSeconds: 5,
                 expiration: {
                   maxEntries: 8,
                   maxAgeSeconds: 60 * 60 * 24,
@@ -94,7 +95,13 @@ export default defineConfig(() => {
                 plugins: [
                   {
                     handlerDidError: async () => {
-                      const offlinePage = await caches.match('/offline.html');
+                      const cachedAppShell =
+                        (await caches.match('/index.html', { ignoreSearch: true })) ||
+                        (await caches.match('/', { ignoreSearch: true }));
+                      if (cachedAppShell) return cachedAppShell;
+                      const offlinePage = await caches.match('/offline.html', {
+                        ignoreSearch: true,
+                      });
                       return offlinePage || Response.error();
                     },
                   },
@@ -209,7 +216,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: process.env.DISABLE_HMR !== 'true',
+          enabled: true,
           type: 'classic',
           suppressWarnings: true,
         },

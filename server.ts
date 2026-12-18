@@ -33,6 +33,10 @@ import {
 } from './server/callNotifications.ts';
 import { getErrorCode } from './server/firebaseAdmin.ts';
 import { attachPublicMetaRoutes } from './server/publicMeta.ts';
+import {
+  attachExternalCatalogRoutes,
+  findCachedExternalMovieById,
+} from './server/externalCatalog.ts';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import type {
   ArcadeGameId,
@@ -1772,10 +1776,13 @@ async function startServer() {
         lastModified: true,
         setHeaders: (res, filePath) => {
           const base = path.basename(filePath);
-          if (
+          if (base === 'index.html') {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (
             base === 'version.json' ||
             base === 'sw.js' ||
-            base === 'index.html' ||
             base === 'manifest.webmanifest' ||
             base === 'manifest.json'
           ) {
@@ -3544,6 +3551,8 @@ async function startServer() {
     }
   });
 
+  attachExternalCatalogRoutes(app);
+
   app.get('/api/movies', (req, res) => {
     maybeRefreshCatalogFromFirestoreRest();
     res.setHeader('Cache-Control', 'no-cache');
@@ -4148,6 +4157,11 @@ async function startServer() {
   app.get('/api/movies/:id/download', async (req, res) => {
     const movie = db.movies.find((m) => m.id === req.params.id);
     if (!movie) {
+      const externalMatch = findCachedExternalMovieById(req.params.id);
+      if (externalMatch && /^https?:\/\//i.test(externalMatch.videoUrl || '')) {
+        res.redirect(302, externalMatch.videoUrl);
+        return;
+      }
       res.status(404).json({ error: 'Movie not found.' });
       return;
     }
@@ -6465,7 +6479,15 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
   });
 
   app.get('/api/download-app', (_req, res) => {
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    const apk = findHostedApkFile();
+    if (apk) {
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('Content-Disposition', 'attachment; filename="temple-cinema.apk"');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(apk.filePath);
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
     res.redirect(302, '/?install=1');
   });
 
@@ -6623,8 +6645,11 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
         etag: true,
         setHeaders: (res, filePath) => {
           const base = path.basename(filePath);
-          if (
-            base === 'index.html' ||
+          if (base === 'index.html') {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (
             base === 'sw.js' ||
             base === 'version.json' ||
             base.startsWith('workbox-') ||
@@ -6649,7 +6674,7 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
         res.status(404).end();
         return;
       }
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');
       res.sendFile(path.join(distDir, 'index.html'));

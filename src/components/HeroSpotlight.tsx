@@ -19,6 +19,7 @@ import {
 import { useLowDataMode } from '../utils/lowDataMode';
 import { getYouTubeEmbedUrl } from '../utils/youtube';
 import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
+import { isTrailerOnlyMovie } from '../utils/movieMetadata';
 import type { Movie } from '../types/cinema';
 
 interface HeroSpotlightProps {
@@ -426,15 +427,17 @@ export const HeroSpotlight = memo(function HeroSpotlight({
                       <span>{isSaved ? t('myListAdded') : t('myListAdd')}</span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => onDownload(currentMovie)}
-                      aria-label={`Download ${currentMovie.title}`}
-                      className="min-h-[46px] hidden sm:inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.12] bg-[#09090D]/85 px-4 py-2.5 text-xs font-medium text-[#E4E4E7] hover:border-[#E6A93C]/70 hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Download className="h-4 w-4 text-[#E6A93C] shrink-0" aria-hidden="true" />
-                      <span>{t('download')}</span>
-                    </button>
+                    {!isTrailerOnlyMovie(currentMovie) && (
+                      <button
+                        type="button"
+                        onClick={() => onDownload(currentMovie)}
+                        aria-label={`Download ${currentMovie.title}`}
+                        className="min-h-[46px] hidden sm:inline-flex items-center justify-center gap-2 rounded-xl border border-white/[0.12] bg-[#09090D]/85 px-4 py-2.5 text-xs font-medium text-[#E4E4E7] hover:border-[#E6A93C]/70 hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Download className="h-4 w-4 text-[#E6A93C] shrink-0" aria-hidden="true" />
+                        <span>{t('download')}</span>
+                      </button>
+                    )}
 
                     {onWatchTrailer && (
                       <button

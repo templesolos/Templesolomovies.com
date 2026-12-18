@@ -3,6 +3,7 @@ import { Download, Film, Play, TrendingUp } from 'lucide-react';
 import { useLanguage } from '../contexts/LanguageContext';
 import { getOptimizedPosterUrl } from '../services/cloudinary';
 import { getFallbackPosterByKey, resolveStaticPosterAsset } from '../data/staticShowcaseCatalog';
+import { isTrailerOnlyMovie } from '../utils/movieMetadata';
 import type { Movie } from '../types/cinema';
 
 interface TrendingNowProps {
@@ -51,11 +52,20 @@ export const TrendingNow = memo(function TrendingNow({ movies, onDownload, onSel
     const now = Date.now();
     return [...movies]
       .sort((a, b) => {
-        const aRecentCustom =
-          !a.isSeeded && now - (new Date(a.createdAt).getTime() || 0) < sevenDaysMs ? 1 : 0;
-        const bRecentCustom =
-          !b.isSeeded && now - (new Date(b.createdAt).getTime() || 0) < sevenDaysMs ? 1 : 0;
-        if (aRecentCustom !== bRecentCustom) return bRecentCustom - aRecentCustom;
+        const aIsVaultCustom =
+          !a.isSeeded && a.sourceType !== 'tmdb' && a.sourceType !== 'archive' &&
+          now - (new Date(a.createdAt).getTime() || 0) < sevenDaysMs
+            ? 1
+            : 0;
+        const bIsVaultCustom =
+          !b.isSeeded && b.sourceType !== 'tmdb' && b.sourceType !== 'archive' &&
+          now - (new Date(b.createdAt).getTime() || 0) < sevenDaysMs
+            ? 1
+            : 0;
+        if (aIsVaultCustom !== bIsVaultCustom) return bIsVaultCustom - aIsVaultCustom;
+        const aTmdb = a.sourceType === 'tmdb' ? 1 : 0;
+        const bTmdb = b.sourceType === 'tmdb' ? 1 : 0;
+        if (aTmdb !== bTmdb) return bTmdb - aTmdb;
         return b.downloads - a.downloads;
       })
       .slice(0, 5);
@@ -150,18 +160,32 @@ export const TrendingNow = memo(function TrendingNow({ movies, onDownload, onSel
 
                   <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/[0.06]">
                     <span className="font-mono text-xs tabular-nums text-[#D4D4D8]">
-                      {movie.downloads.toLocaleString()} {t('downloadsLabel')}
+                      {isTrailerOnlyMovie(movie)
+                        ? `TMDB · ${(movie.imdbRating ?? 7.8).toFixed(1)}★`
+                        : `${movie.downloads.toLocaleString()} ${t('downloadsLabel')}`}
                     </span>
 
-                    <button
-                      type="button"
-                      onClick={() => onDownload(movie)}
-                      aria-label={`Download ${movie.title}`}
-                      title={`Download ${movie.title}`}
-                      className="studio-btn-gold min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl p-2 active:scale-[0.96] cursor-pointer"
-                    >
-                      <Download className="h-4 w-4" aria-hidden="true" />
-                    </button>
+                    {isTrailerOnlyMovie(movie) ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectMovie(movie)}
+                        aria-label={`Watch trailer for ${movie.title}`}
+                        title={`Watch trailer for ${movie.title}`}
+                        className="studio-btn-gold min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl p-2 active:scale-[0.96] cursor-pointer"
+                      >
+                        <Film className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onDownload(movie)}
+                        aria-label={`Download ${movie.title}`}
+                        title={`Download ${movie.title}`}
+                        className="studio-btn-gold min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl p-2 active:scale-[0.96] cursor-pointer"
+                      >
+                        <Download className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </article>

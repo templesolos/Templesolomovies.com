@@ -60,7 +60,11 @@ import {
   type UserStatus,
   type WatchPartyState,
 } from './types/cinema';
-import { enrichMovie } from './utils/movieMetadata';
+import { enrichMovie, isTrailerOnlyMovie } from './utils/movieMetadata';
+import {
+  fetchExternalCatalog,
+  loadCachedExternalCatalog,
+} from './services/externalCatalog';
 import {
   buildAndSaveOfflineSearchIndex,
   hydrateMoviesFromOfflineIndex,
@@ -111,6 +115,12 @@ import {
   hasSeenNewMonthGreeting,
   markNewMonthGreetingSeen,
 } from './components/NewMonthDecemberModal';
+import {
+  ReflectionMessageModal,
+  hasSeenReflectionToday,
+  isReflectionPopupActive,
+  markReflectionSeenToday,
+} from './components/ReflectionMessageModal';
 import loungeVaultHero from './assets/images/lounge_cinema_vault_1796251495627.jpg';
 import {
   createMentionNotifications,
@@ -713,6 +723,14 @@ export default function App() {
 
   const latestApiMoviesRef = useRef<Movie[] | null>(null);
 
+  const [externalCatalogMovies, setExternalCatalogMovies] = useState<Movie[]>(() => {
+    const cached = loadCachedExternalCatalog();
+    return cached ? [...cached.tmdbTrending, ...cached.archiveMovies] : [];
+  });
+  const [externalUpcomingMovies, setExternalUpcomingMovies] = useState<UpcomingMovie[]>(
+    () => loadCachedExternalCatalog()?.tmdbUpcoming || []
+  );
+
   const [movies, setMovies] = useState<Movie[]>(() => loadCachedMovies());
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [firestoreCommunityMessages, setFirestoreCommunityMessages] = useState<ChatMessage[]>([]);
@@ -779,10 +797,34 @@ export default function App() {
   const [pendingMovieRef, setPendingMovieRef] = useState<MovieChatReference | null>(null);
   const [notices, setNotices] = useState<Array<{ id: string; text: string }>>([]);
   const [newMonthEdition] = useState(() => getNewMonthEdition());
+  const [isReflectionModalOpen, setIsReflectionModalOpen] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return isReflectionPopupActive() && !hasSeenReflectionToday();
+    } catch {
+      return false;
+    }
+  });
   const [isNewMonthModalOpen, setIsNewMonthModalOpen] = useState(() => {
     if (typeof window === 'undefined') return false;
+    try {
+      if (isReflectionPopupActive() && !hasSeenReflectionToday()) {
+        return false;
+      }
+    } catch {
+      // Fall back to existing Christmas popup check
+    }
     return !hasSeenNewMonthGreeting(getNewMonthEdition().monthKey);
   });
+  const handleReflectionNext = useCallback(() => {
+    markReflectionSeenToday();
+    setIsReflectionModalOpen(false);
+    setIsNewMonthModalOpen(true);
+  }, []);
+  const handleReopenReflectionFromMenu = useCallback(() => {
+    setIsNewMonthModalOpen(false);
+    setIsReflectionModalOpen(true);
+  }, []);
   const handleCloseNewMonthModal = useCallback(() => {
     markNewMonthGreetingSeen(newMonthEdition.monthKey);
     setIsNewMonthModalOpen(false);
@@ -1764,7 +1806,11 @@ export default function App() {
       for (const m of firestoreMovies) {
         pushNormalized(m);
       }
-      // Priority 5: Bundled showcase catalog fallback when offline/static
+      // Priority 5: Live TMDB Trending & Internet Archive public-domain movies
+      for (const m of externalCatalogMovies) {
+        pushNormalized(m);
+      }
+      // Priority 6: Bundled showcase catalog fallback when offline/static
       if (fallbackToStatic) {
         for (const m of STATIC_SHOWCASE_MOVIES) {
           pushNormalized(m);
@@ -1773,7 +1819,7 @@ export default function App() {
 
       return combined;
     },
-    [firestoreMovies, firestoreDeletedIds]
+    [firestoreMovies, firestoreDeletedIds, externalCatalogMovies]
   );
 
   const buildCombinedCatalogRef = useRef(buildCombinedCatalog);
@@ -1942,11 +1988,26 @@ export default function App() {
       }
     };
 
+    const loadExternalCatalog = async () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      try {
+        const ext = await fetchExternalCatalog();
+        if (!active) return;
+        const combinedExt = [...ext.tmdbTrending, ...ext.archiveMovies];
+        setExternalCatalogMovies(combinedExt);
+        setExternalUpcomingMovies(ext.tmdbUpcoming);
+      } catch {
+        // Ignore transient external catalog fetch errors; cached/vault catalog remains active
+      }
+    };
+
     void loadMovies(0);
+    void loadExternalCatalog();
 
     const handleOnlineSync = () => {
       if (active) {
         void loadMovies(0);
+        void loadExternalCatalog();
       }
     };
     window.addEventListener('online', handleOnlineSync);
@@ -2840,9 +2901,17 @@ export default function App() {
     [handleOpenMovie]
   );
 
-  const handleDownloadMovie = useCallback((movie: Movie) => {
-    setDownloadPickerMovie(movie);
-  }, []);
+  const handleDownloadMovie = useCallback(
+    (movie: Movie) => {
+      if (isTrailerOnlyMovie(movie)) {
+        showNotice(`"${movie.title}" is a TMDB discovery title — opening official trailer preview.`);
+        handleOpenMovie(movie, true);
+        return;
+      }
+      setDownloadPickerMovie(movie);
+    },
+    [handleOpenMovie, showNotice]
+  );
 
   const handleConfirmTierDownload = (movie: Movie, tier: DownloadQualityTier) => {
     if (settings.downloadWifiOnly && isCellularConnection()) {
@@ -3449,6 +3518,27 @@ export default function App() {
     () => movies.reduce((sum, m) => sum + m.downloads, 0),
     [movies]
   );
+
+  const mergedUpcomingMovies = useMemo(() => {
+    if (externalUpcomingMovies.length === 0) return upcomingMovies;
+    const seenIds = new Set<string>();
+    const seenTitles = new Set<string>();
+    const list: UpcomingMovie[] = [];
+    for (const u of upcomingMovies) {
+      if (!u?.id || seenIds.has(u.id)) continue;
+      seenIds.add(u.id);
+      seenTitles.add(u.title.trim().toLowerCase());
+      list.push(u);
+    }
+    for (const u of externalUpcomingMovies) {
+      const titleKey = u.title.trim().toLowerCase();
+      if (!u?.id || seenIds.has(u.id) || seenTitles.has(titleKey)) continue;
+      seenIds.add(u.id);
+      seenTitles.add(titleKey);
+      list.push(u);
+    }
+    return list.sort((a, b) => a.releaseDate.localeCompare(b.releaseDate));
+  }, [upcomingMovies, externalUpcomingMovies]);
 
   const handleSeeAllGenre = useCallback(
     (genre: MovieGenre) => {
@@ -4168,7 +4258,7 @@ export default function App() {
                 <ErrorBoundary sectionName="Coming Soon" compact>
                   <Suspense fallback={null}>
                     <ComingSoon
-                      upcomingMovies={upcomingMovies}
+                      upcomingMovies={mergedUpcomingMovies}
                       isLoading={isUpcomingLoading}
                       error={upcomingError}
                       subscribedIds={subscribedIdSet}
@@ -4492,6 +4582,7 @@ export default function App() {
                       }
                     : undefined
                 }
+                onOpenTempleMessage={handleReopenReflectionFromMenu}
                 onLogOutToLogin={() => {
                   setCollectionView('all');
                   setAuthModalState({ open: true, mode: 'login' });
@@ -5381,7 +5472,29 @@ export default function App() {
       </Suspense>
       </ErrorBoundary>
 
+      {isReflectionModalOpen &&
+        !isFullScreenCall &&
+        !isMicBusy &&
+        !publicProfileHandle && (
+          <ReflectionMessageModal
+            isOpen={isReflectionModalOpen}
+            isAudioBlocked={Boolean(
+              callState ||
+                isFullScreenCall ||
+                isMicBusy ||
+                mainView === 'games' ||
+                chessRoom ||
+                selectedMovie ||
+                isWatchPartyOpen ||
+                mainView === 'reels' ||
+                miniVideoSession
+            )}
+            onNext={handleReflectionNext}
+          />
+        )}
+
       {isNewMonthModalOpen &&
+        !isReflectionModalOpen &&
         !isFullScreenCall &&
         !isMicBusy &&
         !publicProfileHandle && (

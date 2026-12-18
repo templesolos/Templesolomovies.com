@@ -107,6 +107,13 @@ export function inferMovieCountry(movie: Movie): string {
   return COUNTRY_BY_GENRE_FALLBACK[movie.genre] || 'USA';
 }
 
+export function isTrailerOnlyMovie(movie: Pick<Movie, 'videoUrl' | 'episodes' | 'sourceType'> | null | undefined): boolean {
+  if (!movie) return false;
+  const hasDirectVideo = typeof movie.videoUrl === 'string' && movie.videoUrl.trim().length > 0;
+  const hasEpisodes = Array.isArray(movie.episodes) && movie.episodes.length > 0;
+  return !hasDirectVideo && !hasEpisodes;
+}
+
 export function enrichMovie(movie: Movie): Movie {
   const episodes = movie.episodes?.length
     ? movie.episodes

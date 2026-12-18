@@ -306,9 +306,24 @@ test('secrets hygiene & PWA service worker requirements hold', () => {
 
   const manifestPath = path.resolve(process.cwd(), 'public/manifest.webmanifest');
   assert.equal(fs.existsSync(manifestPath), true);
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { display?: string; name?: string };
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+    display?: string;
+    name?: string;
+    short_name?: string;
+    start_url?: string;
+    icons?: Array<{ sizes?: string; purpose?: string }>;
+  };
   assert.equal(manifest.display, 'standalone');
+  assert.equal(manifest.start_url, '/');
   assert.ok(manifest.name && manifest.name.toLowerCase().includes('temple'));
+  assert.ok(manifest.short_name && manifest.short_name.toLowerCase().includes('temple'));
+  assert.ok(manifest.icons?.some((icon) => icon.sizes === '192x192'));
+  assert.ok(manifest.icons?.some((icon) => icon.sizes === '512x512' && icon.purpose === 'any'));
+  assert.ok(manifest.icons?.some((icon) => icon.sizes === '512x512' && icon.purpose === 'maskable'));
+
+  const viteCfg = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+  assert.ok(viteCfg.includes("'index.html'"), 'vite.config.ts must precache index.html so the installed icon app opens the app shell rather than an offline view');
+  assert.ok(viteCfg.includes("caches.match('/index.html'"), 'Navigation error handler must check cached app shell before offline fallback');
 
   const walk = (dir: string): string[] => {
     const out: string[] = [];
