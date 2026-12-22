@@ -135,6 +135,7 @@ const CATEGORY_OPTIONS: Array<{ value: CategoryOption; label: string }> = [
   { value: 'Anime', label: 'Anime' },
   { value: 'Nollywood', label: 'Nollywood' },
   { value: 'K-Drama', label: 'K-Drama' },
+  { value: 'AI Movies', label: 'AI Movies' },
   { value: 'Music', label: 'Music' },
 ];
 

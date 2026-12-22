@@ -22,7 +22,7 @@ import {
 import { useLanguage } from '../contexts/LanguageContext';
 import { useMusicPlayer } from '../contexts/MusicPlayerContext';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { resolveApiUrl, resolveWsUrl } from '../services/cloudinary';
+import { getApiBaseUrl, resolveApiUrl, resolveWsUrl } from '../services/cloudinary';
 import { downsampleFloat32, float32ToPcmBase64, pcmBase64ToFloat32 } from '../utils/liveAudio';
 
 type StudioTab = 'chat' | 'voice' | 'transcribe';
@@ -529,9 +529,18 @@ export function CinemaAIStudio() {
         }
       };
 
+      const isUnlinkedVercelHost = () =>
+        typeof window !== 'undefined' &&
+        window.location.hostname.toLowerCase().endsWith('.vercel.app') &&
+        !getApiBaseUrl();
+
       ws.onerror = () => {
         hadVoiceErrorRef.current = true;
-        setVoiceError('Could not connect to the live voice server.');
+        setVoiceError(
+          isUnlinkedVercelHost()
+            ? 'Real-time AI voice needs a live WebSocket server (Vercel serverless does not support WebSockets). Deploy server.ts on Railway, Render, or Cloud Run and set VITE_API_BASE_URL in Vercel.'
+            : 'Could not connect to the live voice server.'
+        );
         setVoiceStatus('error');
         stopVoiceSession(true);
       };
@@ -540,7 +549,11 @@ export function CinemaAIStudio() {
         if (liveWsRef.current === ws) {
           if (!isLiveReadyRef.current && !hadVoiceErrorRef.current) {
             hadVoiceErrorRef.current = true;
-            setVoiceError('Live voice session closed before connecting.');
+            setVoiceError(
+              isUnlinkedVercelHost()
+                ? 'Real-time AI voice needs a live WebSocket server (Vercel serverless does not support WebSockets). Deploy server.ts on Railway, Render, or Cloud Run and set VITE_API_BASE_URL in Vercel.'
+                : 'Live voice session closed before connecting.'
+            );
             setVoiceStatus('error');
           }
           stopVoiceSession(hadVoiceErrorRef.current);
@@ -578,6 +591,18 @@ export function CinemaAIStudio() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
 
+  const blobToBase64 = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const comma = result.indexOf(',');
+        resolve(comma >= 0 ? result.slice(comma + 1) : result);
+      };
+      reader.onerror = () => reject(reader.error || new Error('Could not read audio file.'));
+      reader.readAsDataURL(blob);
+    });
+
   const transcribeFileOrBlob = async (blob: Blob, filename: string) => {
     if (!blob || blob.size === 0) {
       setTranscribeError('Selected audio file is empty (0 bytes).');
@@ -587,15 +612,40 @@ export function CinemaAIStudio() {
       setTranscribeError('Audio file exceeds the 50 MB transcription limit. Please choose a shorter clip.');
       return;
     }
+    const isUnlinkedVercel =
+      typeof window !== 'undefined' &&
+      window.location.hostname.toLowerCase().endsWith('.vercel.app') &&
+      !getApiBaseUrl();
+    const useJsonPayload = blob.size <= 3.1 * 1024 * 1024;
+    if (isUnlinkedVercel && !useJsonPayload) {
+      setTranscribeError(
+        'Audio clips on Vercel serverless must be under ~3 MB. Upload a shorter clip or connect your Node server via VITE_API_BASE_URL.'
+      );
+      return;
+    }
     setTranscribing(true);
     setTranscribeError(null);
     try {
-      const formData = new FormData();
-      formData.append('audio', blob, filename || 'audio-clip.webm');
-      const res = await fetch(resolveApiUrl('/api/ai/transcribe'), {
-        method: 'POST',
-        body: formData,
-      });
+      let res: Response;
+      if (useJsonPayload) {
+        const audioBase64 = await blobToBase64(blob);
+        res = await fetch(resolveApiUrl('/api/ai/transcribe'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            audioBase64,
+            mimeType: blob.type || 'audio/webm',
+            fileName: filename || 'audio-clip.webm',
+          }),
+        });
+      } else {
+        const formData = new FormData();
+        formData.append('audio', blob, filename || 'audio-clip.webm');
+        res = await fetch(resolveApiUrl('/api/ai/transcribe'), {
+          method: 'POST',
+          body: formData,
+        });
+      }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       const rawText = await res.text();
       if (!contentType.includes('application/json') && (contentType.includes('text/html') || rawText.includes('<div id="root">'))) {

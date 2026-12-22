@@ -87,6 +87,15 @@
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
   }
+
+  h1, h2 {
+    text-wrap: balance;
+  }
+
+  :focus-visible {
+    outline: 2px solid rgba(245, 197, 99, 0.72);
+    outline-offset: 2px;
+  }
 }
 
 /* Custom Cinema Scrollbar */
@@ -319,6 +328,104 @@
     background-clip: text;
     color: transparent;
     filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.92));
+  }
+
+  .studio-grid-field {
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.024) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.024) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(ellipse 90% 80% at 50% 0%, #000 35%, transparent 100%);
+    -webkit-mask-image: radial-gradient(ellipse 90% 80% at 50% 0%, #000 35%, transparent 100%);
+  }
+
+  .studio-hairline-gold {
+    background-image: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(230, 169, 60, 0.52) 50%,
+      transparent 100%
+    );
+  }
+
+  .studio-scroll-fade-x {
+    mask-image: linear-gradient(
+      90deg,
+      transparent 0%,
+      #000 18px,
+      #000 calc(100% - 24px),
+      transparent 100%
+    );
+    -webkit-mask-image: linear-gradient(
+      90deg,
+      transparent 0%,
+      #000 18px,
+      #000 calc(100% - 24px),
+      transparent 100%
+    );
+  }
+}
+
+@keyframes celebrationBulbTwinkleA {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1.08);
+    filter: brightness(1.35);
+  }
+  50% {
+    opacity: 0.42;
+    transform: scale(0.84);
+    filter: brightness(0.75);
+  }
+}
+
+@keyframes celebrationBulbTwinkleB {
+  0%, 100% {
+    opacity: 0.42;
+    transform: scale(0.84);
+    filter: brightness(0.75);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+    filter: brightness(1.35);
+  }
+}
+
+@keyframes celebrationEdgePulse {
+  0%, 100% {
+    opacity: 0.92;
+  }
+  50% {
+    opacity: 0.58;
+  }
+}
+
+@keyframes celebrationDrain {
+  0% {
+    transform: scaleX(1);
+  }
+  100% {
+    transform: scaleX(0);
+  }
+}
+
+@layer utilities {
+  .animate-celebration-bulb-a {
+    animation: celebrationBulbTwinkleA 1.35s ease-in-out infinite;
+  }
+
+  .animate-celebration-bulb-b {
+    animation: celebrationBulbTwinkleB 1.35s ease-in-out infinite;
+  }
+
+  .animate-celebration-edge-pulse {
+    animation: celebrationEdgePulse 2.4s ease-in-out infinite;
+  }
+
+  .animate-celebration-drain {
+    transform-origin: left center;
+    animation: celebrationDrain 20s linear forwards;
   }
 }
 

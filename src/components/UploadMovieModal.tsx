@@ -83,7 +83,7 @@ interface UploadDraftState {
   duration: string;
   director: string;
   country: string;
-  category: 'Movies' | 'Series' | 'Music' | 'Anime' | 'Nollywood' | 'K-Drama';
+  category: 'Movies' | 'Series' | 'Music' | 'Anime' | 'Nollywood' | 'K-Drama' | 'AI Movies';
   trailerUrl: string;
   synopsis: string;
 }
@@ -211,7 +211,7 @@ export function UploadMovieModal({
   const [imdbRating, setImdbRating] = useState('7.8');
   const [country, setCountry] = useState(() => initialDraft?.country || 'Nigeria');
   const [category, setCategory] = useState<
-    'Movies' | 'Series' | 'Music' | 'Anime' | 'Nollywood' | 'K-Drama'
+    'Movies' | 'Series' | 'Music' | 'Anime' | 'Nollywood' | 'K-Drama' | 'AI Movies'
   >(() => initialDraft?.category || (initialMediaKind === 'music' ? 'Music' : 'Movies'));
   const [trailerUrl, setTrailerUrl] = useState(() => initialDraft?.trailerUrl || '');
   const [synopsis, setSynopsis] = useState(() => initialDraft?.synopsis || '');
@@ -2164,6 +2164,7 @@ export function UploadMovieModal({
                       | 'Anime'
                       | 'Nollywood'
                       | 'K-Drama'
+                      | 'AI Movies'
                   )
                 }
                 className="w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-sm text-[#FAFAFA] focus:border-[#E5A93B] focus:outline-none"
@@ -2174,6 +2175,7 @@ export function UploadMovieModal({
                 <option value="Nollywood">Nollywood</option>
                 <option value="Anime">Anime</option>
                 <option value="K-Drama">K-Drama</option>
+                <option value="AI Movies">AI Movies</option>
               </select>
             </div>
             <div>

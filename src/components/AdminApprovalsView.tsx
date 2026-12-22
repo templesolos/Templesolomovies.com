@@ -90,12 +90,6 @@ export function AdminApprovalsView({
           pageSize: 20,
           cursor: append ? currentCursor : null,
         });
-        console.log('[AdminApprovalsView] Tab query complete:', {
-          tab,
-          append,
-          rows: res.items.length,
-          hasMore: res.hasMore,
-        });
         setServerItems((prev) => {
           if (!append) return res.items;
           const byId = new Map<string, SubmissionRecord>();

@@ -97,6 +97,8 @@ import { GenreShowcaseRows } from './components/GenreShowcaseRows';
 import { NewReleasesRow } from './components/NewReleasesRow';
 import { BottomNavBar, type MobileNavTab } from './components/BottomNavBar';
 import { TrendingNow } from './components/TrendingNow';
+import { KdramaTrendingSlider } from './components/KdramaTrendingSlider';
+import { FreeMoviesRow } from './components/FreeMoviesRow';
 import { MovieGrid, type CollectionFilter } from './components/MovieGrid';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { MusicPlayerBar } from './components/MusicPlayerBar';
@@ -116,11 +118,9 @@ import {
   markNewMonthGreetingSeen,
 } from './components/NewMonthDecemberModal';
 import {
-  ReflectionMessageModal,
-  hasSeenReflectionToday,
-  isReflectionPopupActive,
-  markReflectionSeenToday,
-} from './components/ReflectionMessageModal';
+  CELEBRATION_DURATION_MS,
+  CelebrationWishesOverlay,
+} from './components/CelebrationWishesOverlay';
 import loungeVaultHero from './assets/images/lounge_cinema_vault_1796251495627.jpg';
 import {
   createMentionNotifications,
@@ -264,6 +264,12 @@ const AdminUploadModal = lazyWithRetry(() =>
 const AdminApprovalsView = lazyWithRetry(() =>
   import('./components/AdminApprovalsView').then((m) => ({ default: m.AdminApprovalsView }))
 );
+const AdminStatsModal = lazyWithRetry(() =>
+  import('./components/AdminStatsModal').then((m) => ({ default: m.AdminStatsModal }))
+);
+const RateAppModal = lazyWithRetry(() =>
+  import('./components/RateAppModal').then((m) => ({ default: m.RateAppModal }))
+);
 const MySubmissionsModal = lazyWithRetry(() =>
   import('./components/MySubmissionsModal').then((m) => ({ default: m.MySubmissionsModal }))
 );
@@ -347,6 +353,16 @@ const FloatingBubbles = lazyWithRetry(() =>
 const FloatingMenuButton = lazyWithRetry(() =>
   import('./components/FloatingMenuButton').then((m) => ({
     default: m.FloatingMenuButton,
+  }))
+);
+const FloatingFootballButton = lazyWithRetry(() =>
+  import('./components/FloatingFootballButton').then((m) => ({
+    default: m.FloatingFootballButton,
+  }))
+);
+const FootballLiveModal = lazyWithRetry(() =>
+  import('./components/FootballLiveModal').then((m) => ({
+    default: m.FootballLiveModal,
   }))
 );
 
@@ -725,7 +741,9 @@ export default function App() {
 
   const [externalCatalogMovies, setExternalCatalogMovies] = useState<Movie[]>(() => {
     const cached = loadCachedExternalCatalog();
-    return cached ? [...cached.tmdbTrending, ...cached.archiveMovies] : [];
+    return cached
+      ? [...cached.tmdbTrending, ...(cached.tmdbKdramas || []), ...cached.archiveMovies]
+      : [];
   });
   const [externalUpcomingMovies, setExternalUpcomingMovies] = useState<UpcomingMovie[]>(
     () => loadCachedExternalCatalog()?.tmdbUpcoming || []
@@ -759,6 +777,8 @@ export default function App() {
   const [uploadInitialMediaKind, setUploadInitialMediaKind] = useState<'video' | 'music'>('video');
   const [isAdminPanelOpen, setIsAdminPanelOpen] = useState(false);
   const [isAdminApprovalsOpen, setIsAdminApprovalsOpen] = useState(false);
+  const [isAdminStatsOpen, setIsAdminStatsOpen] = useState(false);
+  const [isRateAppOpen, setIsRateAppOpen] = useState(false);
   const [isMySubmissionsOpen, setIsMySubmissionsOpen] = useState(false);
   const [focusedSubmissionId, setFocusedSubmissionId] = useState<string | null>(null);
   const pendingOpenSubmissionRef = useRef<string | null>(
@@ -788,6 +808,7 @@ export default function App() {
   const batterySaverRef = useRef(batterySaver);
   batterySaverRef.current = batterySaver;
   const [isWatchPartyOpen, setIsWatchPartyOpen] = useState(false);
+  const [isFootballLiveOpen, setIsFootballLiveOpen] = useState(false);
   const [partyState, setPartyState] = useState<WatchPartyState | null>(null);
   const [chessRoom, setChessRoom] = useState<ChessRoomState | null>(null);
   const [chessRooms, setChessRooms] = useState<ChessRoomSummary[]>([]);
@@ -797,38 +818,19 @@ export default function App() {
   const [pendingMovieRef, setPendingMovieRef] = useState<MovieChatReference | null>(null);
   const [notices, setNotices] = useState<Array<{ id: string; text: string }>>([]);
   const [newMonthEdition] = useState(() => getNewMonthEdition());
-  const [isReflectionModalOpen, setIsReflectionModalOpen] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      return isReflectionPopupActive() && !hasSeenReflectionToday();
-    } catch {
-      return false;
-    }
-  });
   const [isNewMonthModalOpen, setIsNewMonthModalOpen] = useState(() => {
     if (typeof window === 'undefined') return false;
-    try {
-      if (isReflectionPopupActive() && !hasSeenReflectionToday()) {
-        return false;
-      }
-    } catch {
-      // Fall back to existing Christmas popup check
-    }
     return !hasSeenNewMonthGreeting(getNewMonthEdition().monthKey);
   });
-  const handleReflectionNext = useCallback(() => {
-    markReflectionSeenToday();
-    setIsReflectionModalOpen(false);
-    setIsNewMonthModalOpen(true);
-  }, []);
-  const handleReopenReflectionFromMenu = useCallback(() => {
-    setIsNewMonthModalOpen(false);
-    setIsReflectionModalOpen(true);
-  }, []);
+  const [isCelebrationWishesOpen, setIsCelebrationWishesOpen] = useState(false);
   const handleCloseNewMonthModal = useCallback(() => {
     markNewMonthGreetingSeen(newMonthEdition.monthKey);
     setIsNewMonthModalOpen(false);
+    setIsCelebrationWishesOpen(true);
   }, [newMonthEdition.monthKey]);
+  const handleCompleteCelebrationWishes = useCallback(() => {
+    setIsCelebrationWishesOpen(false);
+  }, []);
 
   // Social state: Profiles, Reels, Messenger (Friends, 1:1 Chat & 24h Status), Blocks & Notifications
   const [blockedUids, setBlockedUids] = useState<Set<string>>(() => new Set());
@@ -1154,6 +1156,7 @@ export default function App() {
       setActiveMessengerPartner(null);
       setIsNotificationsOpen(false);
       setIsAdminApprovalsOpen(false);
+      setIsAdminStatsOpen(false);
       setIsMySubmissionsOpen(false);
       return;
     }
@@ -1745,6 +1748,7 @@ export default function App() {
     }
     if (!isAdmin && isAdminApprovalsOpen) {
       setIsAdminApprovalsOpen(false);
+      setIsAdminStatsOpen(false);
     }
     if (!isAdmin && isAdminPanelOpen) {
       setIsAdminPanelOpen(false);
@@ -1988,26 +1992,58 @@ export default function App() {
       }
     };
 
-    const loadExternalCatalog = async () => {
+    let externalRetryTimer: number | null = null;
+    const EXTERNAL_RETRY_DELAYS = [6000, 15000, 30000];
+
+    const loadExternalCatalog = async (attempt = 0) => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       try {
         const ext = await fetchExternalCatalog();
         if (!active) return;
-        const combinedExt = [...ext.tmdbTrending, ...ext.archiveMovies];
-        setExternalCatalogMovies(combinedExt);
-        setExternalUpcomingMovies(ext.tmdbUpcoming);
+        const combinedExt = [
+          ...ext.tmdbTrending,
+          ...(ext.tmdbKdramas || []),
+          ...ext.archiveMovies,
+        ];
+        if (combinedExt.length > 0) {
+          setExternalCatalogMovies((prev) => {
+            const seen = new Map<string, Movie>();
+            for (const m of combinedExt) seen.set(m.id, m);
+            for (const m of prev) {
+              if (!seen.has(m.id)) seen.set(m.id, m);
+            }
+            return Array.from(seen.values());
+          });
+        }
+        if (ext.tmdbUpcoming.length > 0) {
+          setExternalUpcomingMovies(ext.tmdbUpcoming);
+        }
+        const missingTmdb =
+          ext.tmdbConfigured &&
+          (ext.tmdbTrending.length === 0 || (ext.tmdbKdramas || []).length === 0);
+        if (missingTmdb && attempt < EXTERNAL_RETRY_DELAYS.length) {
+          if (externalRetryTimer !== null) window.clearTimeout(externalRetryTimer);
+          externalRetryTimer = window.setTimeout(() => {
+            if (active) void loadExternalCatalog(attempt + 1);
+          }, EXTERNAL_RETRY_DELAYS[attempt]);
+        }
       } catch {
-        // Ignore transient external catalog fetch errors; cached/vault catalog remains active
+        if (active && attempt < EXTERNAL_RETRY_DELAYS.length) {
+          if (externalRetryTimer !== null) window.clearTimeout(externalRetryTimer);
+          externalRetryTimer = window.setTimeout(() => {
+            if (active) void loadExternalCatalog(attempt + 1);
+          }, EXTERNAL_RETRY_DELAYS[attempt]);
+        }
       }
     };
 
     void loadMovies(0);
-    void loadExternalCatalog();
+    void loadExternalCatalog(0);
 
     const handleOnlineSync = () => {
       if (active) {
         void loadMovies(0);
-        void loadExternalCatalog();
+        void loadExternalCatalog(0);
       }
     };
     window.addEventListener('online', handleOnlineSync);
@@ -2044,6 +2080,7 @@ export default function App() {
       active = false;
       activeController?.abort();
       if (retryTimer) window.clearTimeout(retryTimer);
+      if (externalRetryTimer !== null) window.clearTimeout(externalRetryTimer);
       window.removeEventListener('online', handleOnlineSync);
       if (idleHandle !== null) {
         (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(
@@ -4208,6 +4245,25 @@ export default function App() {
                       onSelectMovie={handleOpenMovieDirect}
                     />
 
+                    {/* 4b. Auto-Sliding Trending K-Dramas + Rest Row */}
+                    {(homeCategory === 'All' || homeCategory === 'K-Drama') && (
+                      <KdramaTrendingSlider
+                        movies={movies}
+                        onSelectMovie={handleOpenMovieDirect}
+                        onSeeAllKdramas={() => setHomeCategory('K-Drama')}
+                      />
+                    )}
+
+                    {/* 4c. Free Public Domain Full Movies (Internet Archive) */}
+                    {(homeCategory === 'All' || homeCategory === 'Movies') && (
+                      <FreeMoviesRow
+                        movies={movies}
+                        onSelectMovie={handleOpenMovieDirect}
+                        onDownload={handleDownloadMovie}
+                        onSeeAll={handleSeeAllNewReleases}
+                      />
+                    )}
+
                     {/* 5. Genre rows (Action, Nollywood, Sci-Fi, etc.) */}
                     <GenreShowcaseRows
                       movies={categoryFilteredMovies}
@@ -4574,6 +4630,16 @@ export default function App() {
                       }
                     : undefined
                 }
+                onOpenAdminStats={
+                  isAdmin ? () => setIsAdminStatsOpen(true) : undefined
+                }
+                onOpenRateApp={() => {
+                  if (!user) {
+                    handleRequireSocialAuth();
+                    return;
+                  }
+                  setIsRateAppOpen(true);
+                }}
                 onOpenMySubmissions={
                   user
                     ? () => {
@@ -4582,7 +4648,6 @@ export default function App() {
                       }
                     : undefined
                 }
-                onOpenTempleMessage={handleReopenReflectionFromMenu}
                 onLogOutToLogin={() => {
                   setCollectionView('all');
                   setAuthModalState({ open: true, mode: 'login' });
@@ -4878,13 +4943,21 @@ export default function App() {
 
       {mainView !== 'reels' && mainView !== 'menu' && mainView !== 'gemini-ai' && mainView !== 'chat' && (
       <footer
-        className={`border-t border-white/[0.08] bg-[#050507] ${
+        className={`relative overflow-hidden border-t border-white/[0.08] bg-[#050507] ${
           currentTrack && !isMiniDismissed
             ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] lg:pb-20'
             : 'pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0'
         }`}
       >
-        <div className="mx-auto flex max-w-[1440px] flex-col gap-4 px-4 py-6 sm:px-6 lg:px-8 text-xs text-[#71717A]">
+        <div
+          aria-hidden="true"
+          className="studio-hairline-gold pointer-events-none absolute inset-x-0 top-0 h-[1px]"
+        />
+        <div
+          aria-hidden="true"
+          className="studio-grid-field pointer-events-none absolute inset-0 opacity-65"
+        />
+        <div className="relative z-10 mx-auto flex max-w-[1440px] flex-col gap-4 px-4 py-7 sm:px-6 lg:px-8 text-xs text-[#71717A]">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 text-[#A1A1AA]">
               <TempleLogoIcon className="h-7 w-7 shrink-0" />
@@ -4995,15 +5068,37 @@ export default function App() {
                   ? 'December Wishes'
                   : `${newMonthEdition.monthName} Wishes`}
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!user) {
+                    handleRequireSocialAuth();
+                    return;
+                  }
+                  setIsRateAppOpen(true);
+                }}
+                className="text-[#E6A93C] hover:text-[#F5C563] transition-colors cursor-pointer"
+              >
+                Rate My App
+              </button>
               <PWAInstallButton variant="footer" />
               {isAdmin && (
-                <button
-                  type="button"
-                  onClick={handleOpenUpload}
-                  className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-                >
-                  {t('uploadMovie')}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setIsAdminStatsOpen(true)}
+                    className="text-[#F5C563] hover:text-[#FAFAFA] transition-colors cursor-pointer"
+                  >
+                    Command Center
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenUpload}
+                    className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
+                  >
+                    {t('uploadMovie')}
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -5169,6 +5264,45 @@ export default function App() {
               setIsUploadOpen(true);
             }}
             onPendingCountSynced={(count) => setServerPendingCount(count)}
+            onNotify={showNotice}
+          />
+        )}
+
+        {isAdmin && isAdminStatsOpen && (
+          <AdminStatsModal
+            isOpen={isAdminStatsOpen}
+            catalogBreakdown={{
+              totalVisibleMovies: movies.length,
+              vaultMovies: firestoreMovies.length,
+              tmdbTrending: movies.filter(
+                (m) => m.sourceType === 'tmdb' && !/^tmdb-kdrama-/i.test(m.id)
+              ).length,
+              tmdbKdramas: movies.filter((m) => /^tmdb-kdrama-/i.test(m.id)).length,
+              tmdbUpcoming: externalUpcomingMovies.length,
+              archiveFreeMovies: movies.filter((m) => m.sourceType === 'archive').length,
+              aiMoviesCount: movies.filter(
+                (m) =>
+                  m.genre === 'AI Movies' ||
+                  (Array.isArray(m.genres) && m.genres.includes('AI Movies'))
+              ).length,
+            }}
+            livePendingApprovalsCount={adminPendingCount}
+            onClose={() => setIsAdminStatsOpen(false)}
+            onOpenApprovals={() => {
+              setFocusedSubmissionId(null);
+              setIsAdminApprovalsOpen(true);
+            }}
+            onNotify={showNotice}
+          />
+        )}
+
+        {user && isRateAppOpen && (
+          <RateAppModal
+            isOpen={isRateAppOpen}
+            userId={user.uid}
+            userName={activeUsername}
+            userAvatarUrl={profile?.avatarUrl || user.photoURL || ''}
+            onClose={() => setIsRateAppOpen(false)}
             onNotify={showNotice}
           />
         )}
@@ -5472,29 +5606,7 @@ export default function App() {
       </Suspense>
       </ErrorBoundary>
 
-      {isReflectionModalOpen &&
-        !isFullScreenCall &&
-        !isMicBusy &&
-        !publicProfileHandle && (
-          <ReflectionMessageModal
-            isOpen={isReflectionModalOpen}
-            isAudioBlocked={Boolean(
-              callState ||
-                isFullScreenCall ||
-                isMicBusy ||
-                mainView === 'games' ||
-                chessRoom ||
-                selectedMovie ||
-                isWatchPartyOpen ||
-                mainView === 'reels' ||
-                miniVideoSession
-            )}
-            onNext={handleReflectionNext}
-          />
-        )}
-
       {isNewMonthModalOpen &&
-        !isReflectionModalOpen &&
         !isFullScreenCall &&
         !isMicBusy &&
         !publicProfileHandle && (
@@ -5506,16 +5618,43 @@ export default function App() {
           />
         )}
 
+      {isCelebrationWishesOpen &&
+        !isFullScreenCall &&
+        !isMicBusy &&
+        !publicProfileHandle && (
+          <CelebrationWishesOverlay
+            isOpen={isCelebrationWishesOpen}
+            monthName={newMonthEdition.monthName}
+            isDecember={newMonthEdition.isDecember}
+            recipientName={activeUsername}
+            durationMs={CELEBRATION_DURATION_MS}
+            onComplete={handleCompleteCelebrationWishes}
+          />
+        )}
+
+      {isFootballLiveOpen && (
+        <Suspense fallback={null}>
+          <FootballLiveModal
+            isOpen={isFootballLiveOpen}
+            onClose={() => setIsFootballLiveOpen(false)}
+          />
+        </Suspense>
+      )}
+
       {mainView === 'home' &&
         !isFullScreenCall &&
         !isMicBusy &&
         !publicProfileHandle &&
         !selectedMovie &&
-        !isWatchPartyOpen && (
+        !isWatchPartyOpen &&
+        !isFootballLiveOpen && (
           <Suspense fallback={null}>
             <FloatingMenuButton
               menuNotificationCount={menuNotificationCount}
               onOpenMenu={handleNavSelectMenu}
+            />
+            <FloatingFootballButton
+              onOpenFootball={() => setIsFootballLiveOpen(true)}
             />
           </Suspense>
         )}

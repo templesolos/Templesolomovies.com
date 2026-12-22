@@ -364,7 +364,7 @@ export const ComingSoon = memo(function ComingSoon({
             {[0, 1].map((idx) => (
               <div
                 key={idx}
-                className="h-44 rounded-xl border border-[#27272A] bg-[#111114] animate-pulse"
+                className="skeleton-shimmer h-44 rounded-2xl border border-white/[0.07]"
               />
             ))}
           </div>
@@ -449,7 +449,7 @@ export const ComingSoon = memo(function ComingSoon({
                     </div>
 
                     {/* Footer Action Bar */}
-                    <div className="pt-3 border-t border-[#27272A]/80">
+                    <div className="pt-3 border-t border-white/[0.06]">
                       {isEditingEmail ? (
                         <form
                           onSubmit={(e) => void handleCardEmailConfirm(e, release)}

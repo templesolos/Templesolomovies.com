@@ -163,6 +163,7 @@ function mapReelPost(id: string, d: Record<string, unknown>): ReelPost {
     viewsCount: Math.max(0, Number(d.viewsCount) || 0),
     sharesCount: Math.max(0, Number(d.sharesCount) || 0),
     isAd: d.is_ad === true,
+    isAiGenerated: typeof d.isAiGenerated === 'boolean' ? d.isAiGenerated : undefined,
     createdAtMs: toMs(d.createdAt),
     updatedAtMs: toMs(d.updatedAt),
   };
@@ -1222,6 +1223,7 @@ export async function uploadReelVideo(params: {
   file: File;
   title?: string;
   caption: string;
+  isAiGenerated: boolean;
   thumbnailBlob?: Blob | null;
   durationSec: number;
   movie?: Movie | null;
@@ -1238,6 +1240,7 @@ export async function uploadReelVideo(params: {
     file,
     title,
     caption,
+    isAiGenerated,
     thumbnailBlob,
     durationSec,
     movie,
@@ -1250,6 +1253,13 @@ export async function uploadReelVideo(params: {
     onStatus,
     getAuthToken,
   } = params;
+
+  if (typeof isAiGenerated !== 'boolean') {
+    throw createCodedError(
+      'reel/ai-tag-required',
+      'Please specify whether this reel is AI-generated before publishing.'
+    );
+  }
 
   // Step 1: Validate duration & file size before uploading
   let validatedDuration = Number(durationSec);
@@ -1486,6 +1496,7 @@ export async function uploadReelVideo(params: {
     commentsCount: 0,
     viewsCount: 0,
     sharesCount: 0,
+    isAiGenerated: Boolean(isAiGenerated),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -1555,6 +1566,7 @@ export async function uploadReelVideo(params: {
     viewsCount: 0,
     sharesCount: 0,
     isAd: false,
+    isAiGenerated: Boolean(isAiGenerated),
     createdAtMs: Date.now(),
     updatedAtMs: Date.now(),
   };

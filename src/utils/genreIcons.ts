@@ -108,6 +108,7 @@ export const GENRE_ICON_MAP: Record<string, LucideIcon> = {
   Cartoons: Theater,
   'Stand-Up Comedy': Mic,
   Concerts: Headphones,
+  'AI Movies': Sparkles,
 };
 
 export function getGenreIcon(genre: string): LucideIcon {

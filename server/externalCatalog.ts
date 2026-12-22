@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Express, Request, Response } from 'express';
 import type { Movie, MovieGenre, MovieQuality, UpcomingMovie } from '../src/types/cinema.ts';
 
@@ -50,6 +52,7 @@ const TMDB_LANGUAGE_MAP: Record<string, string> = {
 export interface ExternalCatalogPayload {
   archiveMovies: Movie[];
   tmdbTrending: Movie[];
+  tmdbKdramas: Movie[];
   tmdbUpcoming: UpcomingMovie[];
   tmdbConfigured: boolean;
   fetchedAt: string;
@@ -60,9 +63,63 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
+const SNAPSHOT_FILE = path.join(process.cwd(), 'storage', '.cache', 'external-catalog-snapshot.json');
+
 let catalogCache: CacheEntry<ExternalCatalogPayload> | null = null;
+let lastGoodCatalog: ExternalCatalogPayload | null = null;
+let diskSnapshotLoaded = false;
 const searchCache = new Map<string, CacheEntry<{ movies: Movie[]; tmdbConfigured: boolean }>>();
 const tmdbDetailCache = new Map<string, CacheEntry<Movie>>();
+
+function loadDiskSnapshot(): ExternalCatalogPayload | null {
+  if (diskSnapshotLoaded) return lastGoodCatalog;
+  diskSnapshotLoaded = true;
+  if (process.env.NODE_TEST_CONTEXT) return null;
+  try {
+    if (!fs.existsSync(SNAPSHOT_FILE)) return null;
+    const raw = fs.readFileSync(SNAPSHOT_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<ExternalCatalogPayload>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const snapshot: ExternalCatalogPayload = {
+      archiveMovies: Array.isArray(parsed.archiveMovies) ? parsed.archiveMovies : [],
+      tmdbTrending: Array.isArray(parsed.tmdbTrending) ? parsed.tmdbTrending : [],
+      tmdbKdramas: Array.isArray(parsed.tmdbKdramas) ? parsed.tmdbKdramas : [],
+      tmdbUpcoming: Array.isArray(parsed.tmdbUpcoming) ? parsed.tmdbUpcoming : [],
+      tmdbConfigured: Boolean(parsed.tmdbConfigured),
+      fetchedAt: typeof parsed.fetchedAt === 'string' ? parsed.fetchedAt : new Date().toISOString(),
+    };
+    if (
+      snapshot.tmdbTrending.length > 0 ||
+      snapshot.tmdbKdramas.length > 0 ||
+      snapshot.tmdbUpcoming.length > 0 ||
+      snapshot.archiveMovies.length > 0
+    ) {
+      lastGoodCatalog = snapshot;
+    }
+    return lastGoodCatalog;
+  } catch {
+    return null;
+  }
+}
+
+function persistDiskSnapshot(payload: ExternalCatalogPayload): void {
+  if (process.env.NODE_TEST_CONTEXT) return;
+  if (
+    payload.tmdbTrending.length === 0 &&
+    payload.tmdbKdramas.length === 0 &&
+    payload.tmdbUpcoming.length === 0 &&
+    payload.archiveMovies.length === 0
+  ) {
+    return;
+  }
+  try {
+    const dir = path.dirname(SNAPSHOT_FILE);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(SNAPSHOT_FILE, JSON.stringify(payload), 'utf8');
+  } catch {
+    // Ignore read-only filesystem errors
+  }
+}
 
 function trimMapCache<T>(map: Map<string, CacheEntry<T>>) {
   if (map.size <= MAX_CACHE_ENTRIES) return;
@@ -141,6 +198,7 @@ export function mapArchiveGenre(subjects: unknown, title = ''): { genre: MovieGe
   if (/animat|cartoon|anime/.test(combined)) matched.push('Animation');
   if (/music|concert|jazz|musical/.test(combined)) matched.push('Music');
   if (/nollywood|nigeria|lagos/.test(combined)) matched.push('Nollywood');
+  if (/\b(ai movie|ai cinema|ai film|ai-generated|generative ai|neural film)\b/.test(combined)) matched.push('AI Movies');
   if (/drama|romance/.test(combined)) matched.push('Drama');
 
   if (matched.length === 0) {
@@ -416,6 +474,105 @@ export function mapTmdbMovieToMovie(raw: TmdbRawMovie): Movie | null {
   };
 }
 
+interface TmdbRawTv {
+  id?: number;
+  name?: string;
+  original_name?: string;
+  overview?: string;
+  poster_path?: string | null;
+  backdrop_path?: string | null;
+  first_air_date?: string;
+  vote_average?: number;
+  popularity?: number;
+  genre_ids?: number[];
+  genres?: Array<{ id?: number; name?: string }>;
+  original_language?: string;
+  origin_country?: string[];
+  number_of_episodes?: number;
+  adult?: boolean;
+  created_by?: Array<{ name?: string }>;
+  videos?: { results?: TmdbVideoItem[] };
+}
+
+const TMDB_TV_GENRE_MAP: Record<number, MovieGenre> = {
+  ...TMDB_GENRE_MAP,
+  10759: 'Action',
+  10765: 'Sci-Fi',
+  10766: 'Drama',
+  10768: 'Action',
+};
+
+export function mapTmdbTvToMovie(raw: TmdbRawTv): Movie | null {
+  if (!raw || !raw.id || !raw.name || raw.adult) return null;
+
+  const genreNames: MovieGenre[] = [];
+  if (Array.isArray(raw.genres)) {
+    for (const g of raw.genres) {
+      if (g?.id && TMDB_TV_GENRE_MAP[g.id]) genreNames.push(TMDB_TV_GENRE_MAP[g.id]);
+    }
+  } else if (Array.isArray(raw.genre_ids)) {
+    for (const gid of raw.genre_ids) {
+      if (TMDB_TV_GENRE_MAP[gid]) genreNames.push(TMDB_TV_GENRE_MAP[gid]);
+    }
+  }
+  const uniqueGenres = Array.from(new Set(genreNames));
+  const primaryGenre: MovieGenre = uniqueGenres[0] || 'Drama';
+
+  const releaseYear = Number(String(raw.first_air_date || '').slice(0, 4)) || new Date().getFullYear();
+  const posterUrl = raw.poster_path ? `${TMDB_IMAGE_BASE}/w500${raw.poster_path}` : '/app-icon.jpg';
+  const backdropUrl = raw.backdrop_path ? `${TMDB_IMAGE_BASE}/w1280${raw.backdrop_path}` : posterUrl;
+  const trailerUrl = extractBestTmdbTrailerUrl(raw.videos);
+  const imdbRating =
+    typeof raw.vote_average === 'number' && raw.vote_average > 0
+      ? Math.round(raw.vote_average * 10) / 10
+      : 7.9;
+  const creatorName = raw.created_by?.[0]?.name;
+  const episodeCount = Number(raw.number_of_episodes || 0);
+  const duration =
+    Number.isFinite(episodeCount) && episodeCount > 0 ? `${episodeCount} eps` : 'K-Drama Series';
+  const createdAt =
+    raw.first_air_date && /^\d{4}-\d{2}-\d{2}$/.test(raw.first_air_date)
+      ? `${raw.first_air_date}T00:00:00.000Z`
+      : new Date().toISOString();
+
+  return {
+    id: `tmdb-kdrama-${raw.id}`,
+    externalId: String(raw.id),
+    sourceType: 'tmdb',
+    vaultOrigin: 'tmdb',
+    mediaKind: 'video',
+    title: stripHtmlAndClamp(raw.name, 140, 'Trending K-Drama'),
+    genre: primaryGenre,
+    genres: uniqueGenres.length > 0 ? uniqueGenres : [primaryGenre],
+    language: 'Korean',
+    category: 'K-Drama',
+    country: 'South Korea',
+    year: releaseYear,
+    duration,
+    quality: '1080p HD',
+    director: stripHtmlAndClamp(creatorName, 80, 'Korean Drama Series'),
+    synopsis: stripHtmlAndClamp(
+      raw.overview,
+      600,
+      'Trending Korean drama discovered via TMDB. Watch the official trailer.'
+    ),
+    imdbRating,
+    posterUrl,
+    backdropUrl,
+    trailerUrl,
+    videoUrl: '',
+    ageRating: '13+',
+    uploader: 'TMDB K-Drama',
+    fileName: '',
+    fileSizeBytes: 0,
+    mimeType: 'video/mp4',
+    downloads: Math.max(0, Math.round(Number(raw.popularity || 0) * 14)),
+    featured: true,
+    isSeeded: false,
+    createdAt,
+  };
+}
+
 export function mapTmdbUpcoming(raw: TmdbRawMovie): UpcomingMovie | null {
   if (!raw || !raw.id || !raw.title || raw.adult || !raw.release_date) return null;
 
@@ -482,7 +639,7 @@ async function fetchArchiveMoviesByQuery(searchClause: string, rows: number): Pr
     );
 
     const resolved: Movie[] = [];
-    const concurrency = 4;
+    const concurrency = 6;
     for (let i = 0; i < candidates.length; i += concurrency) {
       const slice = candidates.slice(i, i + concurrency);
       const batchResults = await Promise.all(
@@ -566,19 +723,30 @@ async function fetchArchiveMoviesByQuery(searchClause: string, rows: number): Pr
 
 async function fetchTmdbTrendingAndUpcoming(): Promise<{
   trending: Movie[];
+  kdramas: Movie[];
   upcoming: UpcomingMovie[];
   configured: boolean;
 }> {
   const auth = getTmdbAuthConfig();
   if (!auth.configured) {
-    return { trending: [], upcoming: [], configured: false };
+    return { trending: [], kdramas: [], upcoming: [], configured: false };
   }
 
   try {
-    const [trendingRes, upcomingRes] = await Promise.all([
+    const [trendingSettled, upcomingSettled, kdramaSettled] = await Promise.allSettled([
       fetchTmdbJson<{ results?: TmdbRawMovie[] }>('/trending/movie/week', { language: 'en-US' }),
       fetchTmdbJson<{ results?: TmdbRawMovie[] }>('/movie/upcoming', { language: 'en-US', page: '1' }),
+      fetchTmdbJson<{ results?: TmdbRawTv[] }>('/discover/tv', {
+        with_origin_country: 'KR',
+        sort_by: 'popularity.desc',
+        include_adult: 'false',
+        language: 'en-US',
+        page: '1',
+      }),
     ]);
+    const trendingRes = trendingSettled.status === 'fulfilled' ? trendingSettled.value : null;
+    const upcomingRes = upcomingSettled.status === 'fulfilled' ? upcomingSettled.value : null;
+    const kdramaRes = kdramaSettled.status === 'fulfilled' ? kdramaSettled.value : null;
 
     const rawTrending = Array.isArray(trendingRes?.results) ? trendingRes.results.slice(0, 12) : [];
     const enrichedTrending = await Promise.all(
@@ -607,6 +775,34 @@ async function fetchTmdbTrendingAndUpcoming(): Promise<{
         return mapTmdbMovieToMovie(item);
       })
     );
+
+    const rawKdramas = Array.isArray(kdramaRes?.results) ? kdramaRes.results.slice(0, 16) : [];
+    const enrichedKdramas = await Promise.all(
+      rawKdramas.map(async (item, idx) => {
+        if (!item?.id) return null;
+        if (idx < 8) {
+          try {
+            const detailed = await fetchTmdbJson<TmdbRawTv>(`/tv/${item.id}`, {
+              append_to_response: 'videos',
+              language: 'en-US',
+            });
+            if (detailed) {
+              const mapped = mapTmdbTvToMovie(detailed);
+              if (mapped) {
+                tmdbDetailCache.set(`tv-${item.id}`, {
+                  value: mapped,
+                  expiresAt: Date.now() + DETAIL_TTL_MS,
+                });
+                return mapped;
+              }
+            }
+          } catch {
+            // Fall back to list item
+          }
+        }
+        return mapTmdbTvToMovie(item);
+      })
+    );
     trimMapCache(tmdbDetailCache);
 
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -619,40 +815,80 @@ async function fetchTmdbTrendingAndUpcoming(): Promise<{
 
     return {
       trending: enrichedTrending.filter((m): m is Movie => Boolean(m)),
+      kdramas: enrichedKdramas.filter((m): m is Movie => Boolean(m)),
       upcoming,
       configured: true,
     };
   } catch (err) {
     console.warn('[ExternalCatalog] TMDB fetch failed:', err instanceof Error ? err.message : err);
-    return { trending: [], upcoming: [], configured: true };
+    return { trending: [], kdramas: [], upcoming: [], configured: true };
   }
 }
 
 export async function fetchExternalCatalog(forceRefresh = false): Promise<ExternalCatalogPayload> {
   const now = Date.now();
+  const auth = getTmdbAuthConfig();
   if (!forceRefresh && catalogCache && catalogCache.expiresAt > now) {
     return catalogCache.value;
   }
 
+  const prev = auth.configured ? loadDiskSnapshot() || lastGoodCatalog : null;
+
   const [archiveMovies, tmdbData] = await Promise.all([
     fetchArchiveMoviesByQuery(
-      'mediatype:(movies) AND collection:(feature_films) AND format:(MPEG4) -subject:(adult OR xxx)',
-      14
+      'mediatype:(movies) AND (collection:(feature_films) OR collection:(sci_fi_horror) OR collection:(classic_cartoons)) AND format:(MPEG4) -subject:(adult OR xxx)',
+      28
     ),
     fetchTmdbTrendingAndUpcoming(),
   ]);
 
+  const mergedArchiveMap = new Map<string, Movie>();
+  for (const m of archiveMovies) mergedArchiveMap.set(m.id, m);
+  for (const m of prev?.archiveMovies || []) {
+    if (!mergedArchiveMap.has(m.id)) mergedArchiveMap.set(m.id, m);
+  }
+  const mergedArchive = Array.from(mergedArchiveMap.values()).slice(0, 36);
+  const mergedTrending =
+    tmdbData.configured && tmdbData.trending.length > 0
+      ? tmdbData.trending
+      : prev?.tmdbTrending || [];
+  const mergedKdramas =
+    tmdbData.configured && tmdbData.kdramas.length > 0
+      ? tmdbData.kdramas
+      : prev?.tmdbKdramas || [];
+  const mergedUpcoming =
+    tmdbData.configured && tmdbData.upcoming.length > 0
+      ? tmdbData.upcoming
+      : prev?.tmdbUpcoming || [];
+
   const payload: ExternalCatalogPayload = {
-    archiveMovies,
-    tmdbTrending: tmdbData.trending,
-    tmdbUpcoming: tmdbData.upcoming,
+    archiveMovies: mergedArchive,
+    tmdbTrending: mergedTrending,
+    tmdbKdramas: mergedKdramas,
+    tmdbUpcoming: mergedUpcoming,
     tmdbConfigured: tmdbData.configured,
     fetchedAt: new Date().toISOString(),
   };
 
+  if (
+    mergedTrending.length > 0 ||
+    mergedKdramas.length > 0 ||
+    mergedUpcoming.length > 0 ||
+    mergedArchive.length > 0
+  ) {
+    if (tmdbData.configured) {
+      lastGoodCatalog = payload;
+      persistDiskSnapshot(payload);
+    }
+  }
+
+  const liveTmdbComplete =
+    !tmdbData.configured ||
+    (tmdbData.trending.length > 0 && tmdbData.kdramas.length > 0);
+
   catalogCache = {
     value: payload,
-    expiresAt: now + (archiveMovies.length > 0 || tmdbData.trending.length > 0 ? CATALOG_TTL_MS : 60_000),
+    expiresAt: now + (liveTmdbComplete ? CATALOG_TTL_MS : 30_000),
   };
 
   return payload;
@@ -735,12 +971,39 @@ export async function fetchTmdbMovieDetails(tmdbId: string): Promise<Movie | nul
   }
 }
 
+export async function fetchTmdbTvDetails(tmdbId: string): Promise<Movie | null> {
+  const cleanId = tmdbId.replace(/^tmdb-(?:kdrama-)?/i, '').trim();
+  if (!/^\d{1,12}$/.test(cleanId)) return null;
+
+  const cacheKey = `tv-${cleanId}`;
+  const cached = tmdbDetailCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+
+  try {
+    const detailed = await fetchTmdbJson<TmdbRawTv>(`/tv/${cleanId}`, {
+      append_to_response: 'videos',
+      language: 'en-US',
+    });
+    if (!detailed) return null;
+    const mapped = mapTmdbTvToMovie(detailed);
+    if (!mapped) return null;
+    tmdbDetailCache.set(cacheKey, { value: mapped, expiresAt: Date.now() + DETAIL_TTL_MS });
+    trimMapCache(tmdbDetailCache);
+    return mapped;
+  } catch {
+    return null;
+  }
+}
+
 export function findCachedExternalMovieById(movieId: string): Movie | null {
   if (!movieId) return null;
   if (catalogCache) {
     const found =
       catalogCache.value.archiveMovies.find((m) => m.id === movieId) ||
-      catalogCache.value.tmdbTrending.find((m) => m.id === movieId);
+      catalogCache.value.tmdbTrending.find((m) => m.id === movieId) ||
+      catalogCache.value.tmdbKdramas.find((m) => m.id === movieId);
     if (found) return found;
   }
   for (const entry of searchCache.values()) {
@@ -763,7 +1026,9 @@ export function attachExternalCatalogRoutes(app: Express) {
       }
       if (action === 'tmdb') {
         const id = String(req.query.id || '');
-        const movie = await fetchTmdbMovieDetails(id);
+        const media = String(req.query.media || 'movie').trim().toLowerCase();
+        const isTv = media === 'tv' || /^tmdb-kdrama-/i.test(id);
+        const movie = isTv ? await fetchTmdbTvDetails(id) : await fetchTmdbMovieDetails(id);
         if (!movie) {
           res.status(404).json({ error: 'TMDB title not found or TMDB API not configured.' });
           return;
@@ -773,7 +1038,13 @@ export function attachExternalCatalogRoutes(app: Express) {
         return;
       }
       const catalog = await fetchExternalCatalog();
-      res.setHeader('Cache-Control', 'public, max-age=300');
+      const hasTmdbData =
+        catalog.tmdbTrending.length > 0 || catalog.tmdbKdramas.length > 0;
+      if (catalog.tmdbConfigured && !hasTmdbData) {
+        res.setHeader('Cache-Control', 'no-store');
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=86400');
+      }
       res.json(catalog);
     } catch (err) {
       console.error('[ExternalCatalog] Route error:', err);
@@ -790,6 +1061,21 @@ export function attachExternalCatalogRoutes(app: Express) {
     } catch (err) {
       console.error('[ExternalCatalog] Search error:', err);
       res.status(500).json({ error: 'Could not search external movie catalog.' });
+    }
+  });
+
+  app.get('/api/external-catalog/tmdb/tv/:tmdbId', async (req: Request, res: Response) => {
+    try {
+      const movie = await fetchTmdbTvDetails(String(req.params.tmdbId || ''));
+      if (!movie) {
+        res.status(404).json({ error: 'TMDB K-Drama not found or TMDB API not configured.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'public, max-age=900');
+      res.json({ movie });
+    } catch (err) {
+      console.error('[ExternalCatalog] TMDB TV detail error:', err);
+      res.status(500).json({ error: 'Could not load TMDB K-Drama details.' });
     }
   });
 

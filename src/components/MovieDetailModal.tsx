@@ -914,7 +914,11 @@ export function MovieDetailModal({
   useEffect(() => {
     if (!movie || movie.sourceType !== 'tmdb' || movie.trailerUrl) return;
     const controller = new AbortController();
-    void fetchTmdbMovieDetails(movie.externalId || movie.id, controller.signal)
+    void fetchTmdbMovieDetails(
+      movie.id,
+      controller.signal,
+      movie.id.startsWith('tmdb-kdrama-') ? 'tv' : 'movie'
+    )
       .then((details) => {
         if (details && !controller.signal.aborted) {
           setTmdbEnrichedMovie(details);

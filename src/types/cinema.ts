@@ -12,7 +12,8 @@ export type HomeCategoryChip =
   | 'Music'
   | 'Anime'
   | 'Nollywood'
-  | 'K-Drama';
+  | 'K-Drama'
+  | 'AI Movies';
 
 export type MovieQuality = '4K UHD' | '1080p HD' | '720p HD' | '480p HD' | '360p HD';
 
@@ -753,6 +754,7 @@ export interface ReelPost {
   isSponsored?: boolean;
   isVerified?: boolean;
   isCatalogReel?: boolean;
+  isAiGenerated?: boolean;
   createdAtMs: number;
   updatedAtMs: number;
 }

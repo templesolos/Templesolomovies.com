@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowUp,
   ArrowUpDown,
+  BarChart3,
   Bell,
   Bookmark,
   Calendar,
@@ -38,6 +39,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Star,
   Store,
   Sun,
   Upload,
@@ -67,7 +69,6 @@ import { TELEGRAM_CHANNEL_URL, WHATSAPP_CHANNEL_URL } from '../../types/cinema';
 import { UserAvatar } from '../UserAvatar';
 import { SystemReadinessModal, type ReadinessTab } from '../SystemReadinessModal';
 import { GeminiSparkleIcon } from './GeminiAIChatView';
-import { isReflectionMenuItemVisible } from '../ReflectionMessageModal';
 
 export type MenuShortcutId =
   | 'messages'
@@ -134,8 +135,9 @@ interface MenuViewProps {
   onOpenAppSettings: () => void;
   onSelectLanguage?: (lang: AppLanguage) => void;
   onOpenAdminApprovals?: () => void;
+  onOpenAdminStats?: () => void;
+  onOpenRateApp?: () => void;
   onOpenMySubmissions?: () => void;
-  onOpenTempleMessage?: () => void;
   onLogOutToLogin: () => void;
   onNotify: (msg: string) => void;
 }
@@ -368,8 +370,9 @@ export function MenuView({
   onOpenAppSettings,
   onSelectLanguage,
   onOpenAdminApprovals,
+  onOpenAdminStats,
+  onOpenRateApp,
   onOpenMySubmissions,
-  onOpenTempleMessage,
   onLogOutToLogin,
   onNotify,
 }: MenuViewProps) {
@@ -988,29 +991,28 @@ export function MenuView({
             <Share2 className={`h-4 w-4 ${secondaryText}`} />
           </button>
 
-          {/* 3b. Message from Temple (kept until Jan 7, 2027) */}
-          {onOpenTempleMessage && isReflectionMenuItemVisible() && (
+          {/* 4. Admin Command Center & Approvals (Admins Only) */}
+          {effectiveIsAdmin && onOpenAdminStats && (
             <button
               type="button"
-              onClick={onOpenTempleMessage}
-              className={`w-full flex items-center justify-between gap-3 rounded-2xl p-3.5 active:scale-[0.98] transition-all cursor-pointer text-left ${cardSurface} ${cardHover}`}
+              onClick={onOpenAdminStats}
+              className="w-full flex items-center justify-between gap-3 rounded-2xl border border-[#E6A93C]/30 bg-gradient-to-r from-[#121218] via-[#15120C] to-[#0B0B10] p-3.5 shadow-[0_8px_28px_rgba(0,0,0,0.35)] hover:border-[#F5C563]/55 active:scale-[0.98] transition-all cursor-pointer text-left"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#E6A93C]/15 text-[#E6A93C] shrink-0">
-                  <Sparkles className="h-4.5 w-4.5" />
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-[#F5C563] to-[#CC8C24] text-[#050507] shrink-0">
+                  <BarChart3 className="h-4.5 w-4.5" />
                 </span>
                 <div className="min-w-0">
-                  <p className={`text-sm font-bold truncate ${headingText}`}>Message from Temple</p>
-                  <p className={`text-xs truncate ${secondaryText}`}>
-                    Reflection note &amp; holiday wishes
+                  <p className="text-sm font-bold truncate text-white">Command Center</p>
+                  <p className="text-xs truncate text-[#F5C563]/80">
+                    Users, stats &amp; app ratings
                   </p>
                 </div>
               </div>
-              <ChevronRight className={`h-4 w-4 shrink-0 ${secondaryText}`} />
+              <ChevronRight className="h-4 w-4 text-[#F5C563]/80 shrink-0" />
             </button>
           )}
 
-          {/* 4. Admin Pending Approvals Card (Admins Only) */}
           {effectiveIsAdmin && onOpenAdminApprovals && (
             <button
               type="button"
@@ -1037,7 +1039,29 @@ export function MenuView({
             </button>
           )}
 
-          {/* 5. My submissions Card */}
+          {/* 5. Rate My App Card */}
+          {onOpenRateApp && (
+            <button
+              type="button"
+              onClick={onOpenRateApp}
+              className={`w-full flex items-center justify-between gap-3 rounded-2xl p-3.5 active:scale-[0.98] transition-all cursor-pointer text-left ${cardSurface} ${cardHover}`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#E6A93C]/18 text-[#F5C563] shrink-0">
+                  <Star className="h-4.5 w-4.5 fill-[#F5C563]/80" />
+                </span>
+                <div className="min-w-0">
+                  <p className={`text-sm font-semibold truncate ${headingText}`}>Rate My App</p>
+                  <p className={`text-xs truncate ${secondaryText}`}>
+                    Score Temple Cinema &amp; share feedback
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className={`h-4 w-4 ${secondaryText} shrink-0`} />
+            </button>
+          )}
+
+          {/* 6. My submissions Card */}
           {user && onOpenMySubmissions && (
             <button
               type="button"

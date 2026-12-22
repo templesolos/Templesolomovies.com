@@ -10,6 +10,7 @@ export const HOME_CATEGORIES: HomeCategoryChip[] = [
   'Anime',
   'Nollywood',
   'K-Drama',
+  'AI Movies',
 ];
 
 export function filterMoviesByCategory(
@@ -57,12 +58,24 @@ export function filterMoviesByCategory(
         /\b(k-drama|kdrama|korean|seoul)\b/i.test(`${m.title} ${m.synopsis}`)
     );
   }
+  if (category === 'AI Movies') {
+    return movies.filter(
+      (m) =>
+        m.category === 'AI Movies' ||
+        m.genre === 'AI Movies' ||
+        (Array.isArray(m.genres) && m.genres.some((g) => g.toLowerCase() === 'ai movies')) ||
+        /\b(ai movie|ai cinema|ai film|ai-generated|generative|neural|synthetic)\b/i.test(
+          `${m.title} ${m.synopsis}`
+        )
+    );
+  }
   // 'Movies': default feature films (exclude explicit Series/Music/Anime/K-Drama tags)
   return movies.filter(
     (m) =>
       !m.category ||
       m.category === 'Movies' ||
-      m.category === 'Nollywood'
+      m.category === 'Nollywood' ||
+      m.category === 'AI Movies'
   );
 }
 
@@ -87,6 +100,7 @@ export const CategoryChipsBar = memo(function CategoryChipsBar({
     Anime: t('catAnime'),
     Nollywood: t('catNollywood'),
     'K-Drama': t('catKDrama'),
+    'AI Movies': t('catAIMovies'),
   };
 
   return (
@@ -98,7 +112,7 @@ export const CategoryChipsBar = memo(function CategoryChipsBar({
         <div
           role="tablist"
           aria-label="Home categories"
-          className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto no-scrollbar py-0.5"
+          className="studio-scroll-fade-x flex min-w-0 flex-1 items-center gap-2 overflow-x-auto no-scrollbar px-3 py-0.5 -mx-2"
         >
           {HOME_CATEGORIES.map((category) => {
             const active = selectedCategory === category;

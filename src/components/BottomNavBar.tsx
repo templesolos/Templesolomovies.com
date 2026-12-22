@@ -56,6 +56,10 @@ export const BottomNavBar = memo(function BottomNavBar({
       aria-label="Primary navigation"
       className="fixed bottom-0 left-0 right-0 z-40 border-t border-white/[0.09] bg-[#07070A]/94 backdrop-blur-md [transform:translateZ(0)] pb-[env(safe-area-inset-bottom)] touch-manipulation overflow-hidden shadow-[0_-12px_36px_rgba(0,0,0,0.65)]"
     >
+      <div
+        aria-hidden="true"
+        className="studio-hairline-gold pointer-events-none absolute inset-x-0 top-0 h-[1px]"
+      />
       <div className="grid grid-cols-5 items-center min-h-[60px] max-w-2xl mx-auto px-1">
         {tabs.map((tab) => {
           const Icon = tab.icon;

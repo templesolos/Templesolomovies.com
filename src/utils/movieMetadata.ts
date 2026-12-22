@@ -150,7 +150,15 @@ export function enrichMovie(movie: Movie): Movie {
     genres: genres.length > 0 ? genres : [movie.genre || 'Drama'],
     language,
     country,
-    category: movie.category || (episodes?.length ? 'Series' : movie.genre === 'Nollywood' ? 'Nollywood' : 'Movies'),
+    category:
+      movie.category ||
+      (episodes?.length
+        ? 'Series'
+        : movie.genre === 'Nollywood'
+          ? 'Nollywood'
+          : movie.genre === 'AI Movies'
+            ? 'AI Movies'
+            : 'Movies'),
     episodes,
     audioLanguages,
     subtitleLanguages,

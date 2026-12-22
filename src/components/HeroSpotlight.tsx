@@ -227,9 +227,10 @@ export const HeroSpotlight = memo(function HeroSpotlight({
       id="spotlight"
       aria-roledescription="carousel"
       aria-label="Featured releases carousel"
-      className="relative w-full max-w-full border-b border-white/[0.06] bg-[#050507] studio-stage-aura"
+      className="relative w-full max-w-full border-b border-white/[0.06] bg-[#050507] studio-stage-aura overflow-hidden"
     >
-      <div className="mx-auto max-w-[1440px] px-3 pt-4 pb-6 sm:px-6 lg:px-8">
+      <div aria-hidden="true" className="studio-grid-field pointer-events-none absolute inset-0" />
+      <div className="relative z-10 mx-auto max-w-[1440px] px-3 pt-4 pb-6 sm:px-6 lg:px-8">
         {currentMovie ? (
           <div
             onMouseEnter={() => {

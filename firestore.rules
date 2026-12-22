@@ -195,7 +195,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'reelId', 'userId', 'authorUid', 'authorName', 'authorUsername', 'authorAvatarUrl',
-          'videoUrl', 'storagePath', 'caption', 'title', 'thumbnailUrl', 'is_ad',
+          'videoUrl', 'storagePath', 'caption', 'title', 'thumbnailUrl', 'is_ad', 'isAiGenerated',
           'movieId', 'movieTitle', 'moviePosterUrl',
           'durationSec', 'fileSizeBytes', 'likesCount', 'commentsCount', 'viewsCount',
           'sharesCount', 'createdAt', 'updatedAt'
@@ -223,6 +223,7 @@ service cloud.firestore {
         && (!('title' in data) || (data.title is string && data.title.size() <= 120))
         && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() >= 1 && data.thumbnailUrl.size() <= 1000))
         && (!('is_ad' in data) || data.is_ad is bool)
+        && (!('isAiGenerated' in data) || data.isAiGenerated is bool)
         && (!('movieId' in data) || isValidId(data.movieId))
         && (!('movieTitle' in data) || (data.movieTitle is string && data.movieTitle.size() >= 1 && data.movieTitle.size() <= 140))
         && (!('moviePosterUrl' in data) || (data.moviePosterUrl is string && data.moviePosterUrl.size() >= 1 && data.moviePosterUrl.size() <= 1000))
@@ -1098,7 +1099,7 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (isOwner(existing().get('authorUid', existing().get('userId', ''))) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'caption', 'title', 'thumbnailUrl', 'movieId', 'movieTitle', 'moviePosterUrl', 'authorName', 'authorUsername', 'authorAvatarUrl', 'updatedAt'
+            'caption', 'title', 'thumbnailUrl', 'isAiGenerated', 'movieId', 'movieTitle', 'moviePosterUrl', 'authorName', 'authorUsername', 'authorAvatarUrl', 'updatedAt'
           ])) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
             && ((incoming().likesCount == existing().get('likesCount', 0) + 1
@@ -2956,6 +2957,62 @@ service cloud.firestore {
           || existing().receiverId == request.auth.uid
           || isAdmin()
         );
+    }
+
+    // Rate My App (strictly one non-PII document per signed-in user keyed by UID)
+    function isValidAppRating(data, ratingId) {
+      return data.keys().hasAll([
+          'ratingId', 'userId', 'userName', 'userAvatarUrl',
+          'stars', 'tags', 'comment', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ratingId', 'userId', 'userName', 'userAvatarUrl',
+          'stars', 'tags', 'comment', 'appVersion', 'createdAt', 'updatedAt'
+        ])
+        && data.ratingId is string
+        && data.ratingId == ratingId
+        && isValidId(ratingId)
+        && data.userId is string
+        && data.userId == ratingId
+        && isValidId(data.userId)
+        && data.userName is string
+        && data.userName.size() >= 1
+        && data.userName.size() <= 40
+        && data.userAvatarUrl is string
+        && data.userAvatarUrl.size() <= 1000
+        && data.stars is int
+        && data.stars >= 1
+        && data.stars <= 5
+        && data.tags is list
+        && data.tags.size() <= 6
+        && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() >= 1 && data.tags[0].size() <= 40))
+        && data.comment is string
+        && data.comment.size() <= 500
+        && (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 24))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /appRatings/{ratingId} {
+      allow get: if isSignedIn()
+        && isValidId(ratingId)
+        && (isOwner(ratingId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isOwner(ratingId)
+        && isValidId(ratingId)
+        && isValidAppRating(incoming(), ratingId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(ratingId)
+        && isValidId(ratingId)
+        && isValidAppRating(incoming(), ratingId)
+        && incoming().ratingId == existing().ratingId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn()
+        && isValidId(ratingId)
+        && (isOwner(ratingId) || isAdmin());
     }
   }
 }

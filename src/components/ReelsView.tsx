@@ -23,6 +23,7 @@ import {
   Search,
   Send,
   Share2,
+  Sparkles,
   ThumbsUp,
   Trash2,
   User as UserIcon,
@@ -163,70 +164,15 @@ export function ReelsView({
   const feedbackTimerRef = useRef<number | null>(null);
   const bufferingTimersRef = useRef<Map<string, number>>(new Map());
 
-  // Build real catalog-powered movie promo reels (only real movies with playable videos)
-  const catalogPromoReels = useMemo<ReelPost[]>(() => {
-    const playableMovies = movies
-      .filter(
-        (m) =>
-          m.videoUrl &&
-          m.videoUrl.trim().length > 0 &&
-          !/youtube\.com|youtu\.be|vimeo\.com/i.test(m.videoUrl) &&
-          m.mediaKind !== 'music'
-      )
-      .slice(0, 6);
-
-    return playableMovies.map((m) => {
-      const id = `promo_${m.id}`;
-      const baseLikes = Math.max(120, Math.round((m.downloads || 12) * 34 + (m.imdbRating || 7.5) * 380));
-      const baseComments = Math.max(18, Math.round((m.downloads || 8) * 6 + 42));
-      const baseShares = Math.max(24, Math.round((m.downloads || 10) * 9 + 64));
-      return {
-        reelId: id,
-        authorUid: `studio_${(m.director || m.uploader || 'temple').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'temple'}`,
-        authorName: m.director || m.uploader || 'Temple Cinema',
-        authorUsername: (m.uploader || m.director || 'templecinema')
-          .toLowerCase()
-          .replace(/[^a-z0-9_.]/g, '')
-          .slice(0, 20) || 'templecinema',
-        authorAvatarUrl: m.posterUrl || '/app-icon.jpg',
-        videoUrl: m.videoUrl,
-        storagePath: `catalog/${m.id}`,
-        caption:
-          m.synopsis?.trim() ||
-          `${m.title} (${m.year}) — ${m.genre} · ${m.quality}. Tap Watch full movie to stream or download in HD.`,
-        thumbnailUrl: m.posterUrl,
-        movieId: m.id,
-        movieTitle: m.title,
-        moviePosterUrl: m.posterUrl,
-        durationSec: 30,
-        fileSizeBytes: m.fileSizeBytes || 10_000_000,
-        likesCount: baseLikes + (promoLikeDeltas[id] || 0),
-        commentsCount: baseComments,
-        viewsCount: baseLikes * 4,
-        sharesCount: baseShares + (promoShareDeltas[id] || 0),
-        isAd: false,
-        isVerified: true,
-        isCatalogReel: true,
-        createdAtMs: m.createdAt ? new Date(m.createdAt).getTime() || Date.now() : Date.now(),
-        updatedAtMs: Date.now(),
-      };
-    });
-  }, [movies, promoLikeDeltas, promoShareDeltas]);
-
+  // Show only real creator-uploaded reels (never mix catalog movies into Reels)
   const visibleReels = useMemo(() => {
-    const userReels = reels
-      .filter((r) => !blockedUids.has(r.authorUid))
+    return reels
+      .filter((r) => !r.isCatalogReel && !blockedUids.has(r.authorUid))
       .map((r) => ({
         ...r,
         isVerified: r.isVerified ?? true,
       }));
-    const existingMovieIds = new Set(userReels.map((r) => r.movieId).filter(Boolean));
-    const supplementalPromos = catalogPromoReels.filter(
-      (p) => !blockedUids.has(p.authorUid) && (!p.movieId || !existingMovieIds.has(p.movieId) || userReels.length === 0)
-    );
-    // Keep user-uploaded Firestore reels first, followed by sponsored/featured movie reels
-    return [...userReels, ...supplementalPromos];
-  }, [reels, blockedUids, catalogPromoReels]);
+  }, [reels, blockedUids]);
 
   const safeActiveIndex =
     visibleReels.length === 0
@@ -1223,7 +1169,7 @@ export function ReelsView({
         </div>
       )}
 
-      {/* Main Scroll-Snap Vertical Feed (62dvh cards with 15-20% peek below) */}
+      {/* Main Full-Screen Up-Scroll Snap Feed (TikTok / Instagram Reels style) */}
       {loadingInitial && visibleReels.length === 0 ? (
         <div className="flex-1 flex flex-col items-center justify-center gap-3 text-xs text-zinc-400">
           <Loader2 className="h-7 w-7 animate-spin text-[#E5A93B]" />
@@ -1252,7 +1198,7 @@ export function ReelsView({
       ) : (
         <div
           ref={feedContainerRef}
-          className="flex-1 w-full overflow-y-scroll snap-y snap-proximity overscroll-y-contain no-scrollbar bg-black px-2 sm:px-4 pt-3 pb-28 space-y-4"
+          className="flex-1 w-full overflow-y-scroll snap-y snap-mandatory overscroll-y-contain no-scrollbar bg-black"
         >
           {visibleReels.map((reel, idx) => {
             const isLiked = likedReelIds.has(reel.reelId);
@@ -1287,7 +1233,7 @@ export function ReelsView({
                 }}
                 data-reel-id={reel.reelId}
                 data-reel-index={idx}
-                className="relative mx-auto h-[62dvh] min-h-[400px] max-h-[680px] w-full sm:max-w-[440px] snap-start shrink-0 rounded-2xl border border-zinc-800/80 flex items-center justify-center bg-zinc-950 overflow-hidden shadow-2xl"
+                className="relative mx-auto h-full w-full sm:max-w-[460px] snap-start snap-always shrink-0 flex items-center justify-center bg-black overflow-hidden sm:border-x sm:border-zinc-900"
               >
                 {/* 9:16 Portrait Video Stage */}
                 <div className="relative h-full w-full bg-zinc-950 overflow-hidden">
@@ -1468,10 +1414,10 @@ export function ReelsView({
                   )}
 
                   {/* Bottom Contrast Scrim for Overlays */}
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-60 bg-gradient-to-t from-black/95 via-black/50 to-transparent z-[6]" />
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/95 via-black/55 to-transparent z-[6]" />
 
-                  {/* Right-Side Action Column (52px buttons, 28px icons, >=12px gap) */}
-                  <div className="absolute right-2.5 bottom-4 z-10 flex flex-col items-center gap-3">
+                  {/* Right-Side Action Column (52px buttons, 28px icons, above fixed comment bar) */}
+                  <div className="absolute right-2.5 bottom-[max(4.75rem,calc(env(safe-area-inset-bottom)+4.25rem))] z-10 flex flex-col items-center gap-3">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1679,8 +1625,8 @@ export function ReelsView({
                     </div>
                   </div>
 
-                  {/* Bottom-Left Metadata Overlay */}
-                  <div className="absolute left-3.5 right-20 bottom-4 z-10 space-y-2">
+                  {/* Bottom-Left Metadata Overlay (above fixed comment input) */}
+                  <div className="absolute left-3.5 right-20 bottom-[max(4.75rem,calc(env(safe-area-inset-bottom)+4.25rem))] z-10 space-y-2">
                     {/* Avatar + Creator Name + @username + Verified Badge + Follow Button */}
                     <div className="flex items-center gap-2 flex-wrap">
                       <button
@@ -1788,6 +1734,14 @@ export function ReelsView({
                         <span>Ad</span>
                         <span aria-hidden="true" className="text-zinc-400">·</span>
                         <span className="text-zinc-300">Sponsored</span>
+                      </div>
+                    )}
+
+                    {/* Show AI Generated badge when creator disclosed AI generation */}
+                    {reel.isAiGenerated === true && (
+                      <div className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/45 bg-cyan-950/65 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 backdrop-blur-sm">
+                        <Sparkles className="h-3 w-3 text-cyan-300 shrink-0" aria-hidden="true" />
+                        <span>AI Generated</span>
                       </div>
                     )}
 

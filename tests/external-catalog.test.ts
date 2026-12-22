@@ -6,8 +6,10 @@ import {
   extractBestTmdbTrailerUrl,
   fetchExternalCatalog,
   fetchTmdbMovieDetails,
+  fetchTmdbTvDetails,
   mapArchiveGenre,
   mapTmdbMovieToMovie,
+  mapTmdbTvToMovie,
   mapTmdbUpcoming,
   searchExternalCatalog,
   selectBestArchiveMp4,
@@ -125,6 +127,28 @@ test('TMDB mappers build trailer-only Movie & UpcomingMovie objects and filter a
   assert.equal(upcoming.id, 'tmdb-upcoming-777');
   assert.equal(upcoming.sourceType, 'tmdb');
   assert.equal(upcoming.genre, 'Sci-Fi');
+
+  const kdrama = mapTmdbTvToMovie({
+    id: 901,
+    name: 'Seoul Nights',
+    overview: 'A sweeping Korean romance drama.',
+    poster_path: '/seoul.jpg',
+    backdrop_path: '/seoul_bg.jpg',
+    first_air_date: '2026-08-20',
+    vote_average: 8.7,
+    popularity: 120,
+    genre_ids: [18, 10759],
+    number_of_episodes: 16,
+    created_by: [{ name: 'Kim Writer' }],
+    videos: { results: [{ site: 'YouTube', type: 'Trailer', key: 'kdramaTr123', official: true }] },
+  });
+  assert.ok(kdrama);
+  assert.equal(kdrama.id, 'tmdb-kdrama-901');
+  assert.equal(kdrama.category, 'K-Drama');
+  assert.equal(kdrama.language, 'Korean');
+  assert.equal(kdrama.country, 'South Korea');
+  assert.equal(kdrama.duration, '16 eps');
+  assert.equal(kdrama.trailerUrl, 'https://www.youtube.com/watch?v=kdramaTr123');
 });
 
 test(
@@ -169,6 +193,7 @@ test(
       const catalog = await fetchExternalCatalog(true);
       assert.equal(catalog.tmdbConfigured, false);
       assert.deepEqual(catalog.tmdbTrending, []);
+      assert.deepEqual(catalog.tmdbKdramas, []);
       assert.deepEqual(catalog.tmdbUpcoming, []);
       assert.equal(catalog.archiveMovies.length, 1);
       assert.equal(catalog.archiveMovies[0].id, 'ia-nosferatu_1922');
@@ -229,6 +254,28 @@ test(
           { status: 200 }
         );
       }
+      if (url.includes('/discover/tv')) {
+        return new Response(
+          JSON.stringify({
+            results: [{ id: 902, name: 'Busan Hearts', genre_ids: [18], first_air_date: '2026-09-01', vote_average: 8.5 }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/tv/902')) {
+        return new Response(
+          JSON.stringify({
+            id: 902,
+            name: 'Busan Hearts',
+            overview: 'Korean drama series.',
+            number_of_episodes: 12,
+            vote_average: 8.5,
+            genres: [{ id: 18, name: 'Drama' }],
+            videos: { results: [{ site: 'YouTube', type: 'Trailer', key: 'busanTr99', official: true }] },
+          }),
+          { status: 200 }
+        );
+      }
       return new Response(JSON.stringify({}), { status: 404 });
     }) as typeof fetch;
 
@@ -237,6 +284,9 @@ test(
       assert.equal(catalog.tmdbConfigured, true);
       assert.equal(catalog.tmdbTrending.length, 1);
       assert.equal(catalog.tmdbTrending[0].trailerUrl, 'https://www.youtube.com/watch?v=abc123XYZ');
+      assert.equal(catalog.tmdbKdramas.length, 1);
+      assert.equal(catalog.tmdbKdramas[0].id, 'tmdb-kdrama-902');
+      assert.equal(catalog.tmdbKdramas[0].trailerUrl, 'https://www.youtube.com/watch?v=busanTr99');
       assert.equal(catalog.tmdbUpcoming.length, 1);
       assert.equal(catalog.tmdbUpcoming[0].id, 'tmdb-upcoming-202');
 
@@ -244,6 +294,11 @@ test(
       assert.ok(detail);
       assert.equal(detail.title, 'Detail Check');
       assert.equal(detail.director, 'Jane Director');
+
+      const tvDetail = await fetchTmdbTvDetails('tmdb-kdrama-902');
+      assert.ok(tvDetail);
+      assert.equal(tvDetail.title, 'Busan Hearts');
+      assert.equal(tvDetail.duration, '12 eps');
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -296,6 +351,7 @@ test(
       assert.equal(statusCode, 200);
       assert.equal(body.tmdbConfigured, false);
       assert.ok(Array.isArray(body.archiveMovies));
+      assert.ok(Array.isArray(body.tmdbKdramas));
 
       statusCode = 0;
       await handler({ method: 'GET', query: { action: 'tmdb', id: '550' } }, res);
@@ -305,3 +361,73 @@ test(
     }
   })
 );
+
+test(
+  'TMDB catalog preserves last-known-good items across transient failures and mergeExternalCatalog never wipes sections',
+  withEnv({ TMDB_API_KEY: 'tmdb_persist_key', TMDB_READ_ACCESS_TOKEN: undefined }, async () => {
+    const { mergeExternalCatalog } = await import('../src/services/externalCatalog.ts');
+    const prev = {
+      archiveMovies: [{ id: 'ia-1', title: 'Archive One' }] as never[],
+      tmdbTrending: [{ id: 'tmdb-1', title: 'Trending One' }] as never[],
+      tmdbKdramas: [{ id: 'tmdb-kdrama-1', title: 'Drama One' }] as never[],
+      tmdbUpcoming: [{ id: 'tmdb-upcoming-1', title: 'Upcoming One' }] as never[],
+      tmdbConfigured: true,
+    };
+    const merged = mergeExternalCatalog(prev, {
+      archiveMovies: [],
+      tmdbTrending: [],
+      tmdbKdramas: [],
+      tmdbUpcoming: [],
+      tmdbConfigured: true,
+    });
+    assert.equal(merged.archiveMovies.length, 1);
+    assert.equal(merged.tmdbTrending.length, 1);
+    assert.equal(merged.tmdbKdramas.length, 1);
+    assert.equal(merged.tmdbUpcoming.length, 1);
+
+    const originalFetch = globalThis.fetch;
+    try {
+      // First fetch succeeds and populates lastGoodCatalog
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.startsWith('https://archive.org/')) {
+          return new Response(JSON.stringify({ response: { docs: [] } }), { status: 200 });
+        }
+        if (url.includes('/trending/movie/week')) {
+          return new Response(
+            JSON.stringify({
+              results: [{ id: 801, title: 'Sticky Movie', genre_ids: [28], release_date: '2026-10-01', vote_average: 8.4 }],
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.includes('/discover/tv')) {
+          return new Response(
+            JSON.stringify({
+              results: [{ id: 802, name: 'Sticky KDrama', genre_ids: [18], first_air_date: '2026-10-02', vote_average: 8.6 }],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify({ results: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const good = await fetchExternalCatalog(true);
+      assert.equal(good.tmdbTrending.length, 1);
+      assert.equal(good.tmdbTrending[0].title, 'Sticky Movie');
+      assert.equal(good.tmdbKdramas.length, 1);
+
+      // Next fetch fails transiently across all TMDB endpoints
+      globalThis.fetch = (async () => new Response('Upstream error', { status: 503 })) as typeof fetch;
+      const afterFailure = await fetchExternalCatalog(true);
+      assert.equal(afterFailure.tmdbConfigured, true);
+      assert.equal(afterFailure.tmdbTrending.length, 1);
+      assert.equal(afterFailure.tmdbTrending[0].title, 'Sticky Movie');
+      assert.equal(afterFailure.tmdbKdramas.length, 1);
+      assert.equal(afterFailure.tmdbKdramas[0].title, 'Sticky KDrama');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  })
+);
+

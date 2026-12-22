@@ -33,6 +33,7 @@ export function ReelUploadModal({
   const [durationSec, setDurationSec] = useState<number>(0);
   const [title, setTitle] = useState('');
   const [caption, setCaption] = useState('');
+  const [isAiGenerated, setIsAiGenerated] = useState<boolean | null>(null);
   const [movieSearch, setMovieSearch] = useState('');
   const [selectedMovie, setSelectedMovie] = useState<Movie | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -127,6 +128,11 @@ export function ReelUploadModal({
   const runUpload = async () => {
     if (!user || !selectedFile || uploading) return;
 
+    if (isAiGenerated === null) {
+      setError('Please select whether this reel is AI-generated or not before publishing.');
+      return;
+    }
+
     if (selectedFile.size <= 0 || selectedFile.size > MAX_REEL_BYTES) {
       const msg = `Video size (${selectedFile.size.toLocaleString()} bytes) exceeds the 25 MB (26,214,400 bytes) limit.`;
       console.error('reel/file-too-large', msg);
@@ -153,6 +159,7 @@ export function ReelUploadModal({
         file: selectedFile,
         title: title.trim(),
         caption,
+        isAiGenerated,
         thumbnailBlob: thumbToUpload,
         durationSec,
         movie: selectedMovie,
@@ -175,6 +182,7 @@ export function ReelUploadModal({
       setPreviewUrl(null);
       setTitle('');
       setCaption('');
+      setIsAiGenerated(null);
       setSelectedMovie(null);
       setMovieSearch('');
       onClose();
@@ -351,6 +359,66 @@ export function ReelUploadModal({
             />
           </div>
 
+          <fieldset
+            className={`rounded-2xl border p-3.5 space-y-2.5 transition-colors ${
+              isAiGenerated === null
+                ? 'border-[#E6A93C]/45 bg-[#E6A93C]/[0.05]'
+                : 'border-white/[0.1] bg-[#0B0B10]'
+            }`}
+          >
+            <legend className="px-1 text-xs font-semibold text-[#FAFAFA]">
+              Content Tag: Is this reel AI-generated?{' '}
+              <span className="text-[#F5C563]" aria-hidden="true">*</span>
+            </legend>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={uploading}
+                aria-pressed={isAiGenerated === true}
+                onClick={() => {
+                  setIsAiGenerated(true);
+                  setError((prev) =>
+                    prev?.includes('AI-generated') ? null : prev
+                  );
+                }}
+                className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50 ${
+                  isAiGenerated === true
+                    ? 'border-cyan-400/80 bg-cyan-500/20 text-cyan-100 shadow-[0_0_0_1px_rgba(34,211,238,0.3)]'
+                    : 'border-white/[0.12] bg-[#121218] text-[#D4D4D8] hover:border-cyan-400/50 hover:text-[#FAFAFA]'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>AI-Generated</span>
+              </button>
+              <button
+                type="button"
+                disabled={uploading}
+                aria-pressed={isAiGenerated === false}
+                onClick={() => {
+                  setIsAiGenerated(false);
+                  setError((prev) =>
+                    prev?.includes('AI-generated') ? null : prev
+                  );
+                }}
+                className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50 ${
+                  isAiGenerated === false
+                    ? 'border-[#F5C563]/85 bg-[#E6A93C]/20 text-[#FDE68A] shadow-[0_0_0_1px_rgba(245,197,99,0.3)]'
+                    : 'border-white/[0.12] bg-[#121218] text-[#D4D4D8] hover:border-[#E6A93C]/50 hover:text-[#FAFAFA]'
+                }`}
+              >
+                <Video className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Not AI-Generated</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-[#A1A1AA]">
+              {isAiGenerated === null
+                ? 'Required: choose whether this reel contains AI-generated video or visuals.'
+                : isAiGenerated
+                  ? 'Tagged as AI-Generated. An AI badge will appear on this reel.'
+                  : 'Tagged as Not AI-Generated (filmed or edited without generative AI).'}
+            </p>
+          </fieldset>
+
           <div className="space-y-2">
             <label className="block text-xs font-medium text-[#D4D4D8]">
               Tag a Movie (optional)
@@ -470,7 +538,7 @@ export function ReelUploadModal({
             )}
             <button
               type="submit"
-              disabled={!selectedFile || uploading || validating}
+              disabled={!selectedFile || isAiGenerated === null || uploading || validating}
               className="studio-btn-gold min-h-[44px] inline-flex items-center gap-2 rounded-xl px-5 py-2 text-xs font-bold disabled:opacity-40 cursor-pointer"
             >
               <Upload className="h-4 w-4" aria-hidden="true" />

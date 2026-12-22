@@ -37,6 +37,7 @@ import {
   attachExternalCatalogRoutes,
   findCachedExternalMovieById,
 } from './server/externalCatalog.ts';
+import { attachFootballLiveRoutes } from './server/footballLive.ts';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import type {
   ArcadeGameId,
@@ -3552,6 +3553,7 @@ async function startServer() {
   });
 
   attachExternalCatalogRoutes(app);
+  attachFootballLiveRoutes(app);
 
   app.get('/api/movies', (req, res) => {
     maybeRefreshCatalogFromFirestoreRest();
@@ -6628,11 +6630,33 @@ with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED) as zf:
       server: {
         middlewareMode: true,
         allowedHosts: true,
-        hmr: { server, path: '/vite-hmr' },
+        hmr: isHmrDisabled ? false : { server, path: '/vite-hmr' },
         watch: isHmrDisabled ? null : {},
       },
       appType: 'spa',
     });
+    if (isHmrDisabled) {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (!transformed?.code) return next();
+          const safeCode = transformed.code
+            .replace(
+              'ws.send(JSON.stringify(data));',
+              'if (ws && ws.readyState === 1) ws.send(JSON.stringify(data));'
+            )
+            .replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* HMR disabled in preview environment */'
+            );
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.status(200).send(safeCode);
+        } catch {
+          next();
+        }
+      });
+    }
     app.use(vite.middlewares);
   } else {
     app.use('/assets', express.static(path.join(distDir, 'assets'), { maxAge: '30d', immutable: true }));
