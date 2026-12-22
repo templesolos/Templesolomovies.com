@@ -1,0 +1,14 @@
+.aistudio
+.git
+dev-dist
+dist
+node_modules
+storage
+tests
+netlify
+netlify.toml
+Dockerfile
+.dockerignore
+firestore.rules.test.ts
+security_spec.md
+README.md
