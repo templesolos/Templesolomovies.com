@@ -1,20 +1,19 @@
-import AgoraRTC, {
-  type ConnectionDisconnectedReason,
-  type ConnectionState,
-  type IAgoraRTCClient,
-  type IAgoraRTCRemoteUser,
-  type IMicrophoneAudioTrack,
-  type NetworkQuality,
-  type UID,
+import type {
+  ConnectionDisconnectedReason,
+  ConnectionState,
+  IAgoraRTCClient,
+  IAgoraRTCRemoteUser,
+  IMicrophoneAudioTrack,
+  NetworkQuality,
+  UID,
 } from 'agora-rtc-sdk-ng';
 import { getFreshIdToken } from '../lib/firebase';
 import { subscribeAgoraAudioAutoplayFailed } from '../utils/agoraAutoplay';
+import { loadAgoraRTC } from '../utils/loadAgoraRtc';
 import { isLowDataModeActive } from '../utils/lowDataMode';
 import { getGameServerUrl, resolveApiUrl } from './cloudinary';
 
-if (typeof window !== 'undefined') {
-  AgoraRTC.setLogLevel(3); // ERRORS only — keeps console clean during gameplay
-}
+// AgoraRTC log level is applied lazily inside loadAgoraRTC().
 
 export type VoiceGameType =
   | 'ludo'
@@ -405,6 +404,7 @@ export class VoiceChatManager {
     }
 
     try {
+      const AgoraRTC = await loadAgoraRTC();
       const encoderConfig = isLowDataModeActive() ? 'speech_low_quality' : 'speech_standard';
       const track = await AgoraRTC.createMicrophoneAudioTrack({
         AEC: true,
@@ -566,6 +566,7 @@ export class VoiceChatManager {
       this.myUid = tokenRes.uid;
 
       // 2. Create Agora RTC client & attach real-time event listeners
+      const AgoraRTC = await loadAgoraRTC();
       const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
       this.client = client;
       this.attachClientListeners(client, epoch);

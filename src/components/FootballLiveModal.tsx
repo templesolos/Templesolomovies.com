@@ -5,6 +5,7 @@ import {
   Calendar,
   CheckCircle2,
   ExternalLink,
+  Gamepad2,
   Loader2,
   Play,
   Radio,
@@ -24,6 +25,7 @@ import {
 interface FootballLiveModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onPlayHalftimeGame?: (match: FootballMatchItem | null) => void;
 }
 
 type MatchTab = 'live' | 'upcoming' | 'results';
@@ -72,9 +74,11 @@ function formatKickoffTime(iso: string): string {
 function MatchCard({
   match,
   mode,
+  onPlayHalftimeGame,
 }: {
   match: FootballMatchItem;
   mode: 'live' | 'upcoming' | 'results';
+  onPlayHalftimeGame?: (match: FootballMatchItem | null) => void;
 }) {
   const finished = mode === 'results' || isFinishedMatchStatus(match.statusShort);
   const statusLabel =
@@ -156,6 +160,16 @@ function MatchCard({
             <span>Watch Highlight</span>
             <ExternalLink className="h-3 w-3 opacity-80" aria-hidden="true" />
           </a>
+        ) : mode === 'live' && onPlayHalftimeGame ? (
+          <button
+            type="button"
+            onClick={() => onPlayHalftimeGame(match)}
+            aria-label={`Play a halftime game while tracking ${match.home.name} vs ${match.away.name}`}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#E6A93C]/45 bg-[#E6A93C]/12 px-2.5 py-1.5 text-[11px] font-bold text-[#F5C563] transition hover:border-[#F5C563] hover:bg-[#E6A93C]/20 cursor-pointer"
+          >
+            <Gamepad2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Halftime Game</span>
+          </button>
         ) : (
           <span className="shrink-0">{match.statusLong}</span>
         )}
@@ -164,7 +178,11 @@ function MatchCard({
   );
 }
 
-export function FootballLiveModal({ isOpen, onClose }: FootballLiveModalProps) {
+export function FootballLiveModal({
+  isOpen,
+  onClose,
+  onPlayHalftimeGame,
+}: FootballLiveModalProps) {
   const [activeTab, setActiveTab] = useState<MatchTab>('live');
   const [selectedLeague, setSelectedLeague] = useState<string>('All Leagues');
   const [data, setData] = useState<FootballLivePayload | null>(null);
@@ -416,10 +434,37 @@ export function FootballLiveModal({ isOpen, onClose }: FootballLiveModalProps) {
                 </p>
               </section>
             ) : (
-              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-                {filteredLive.map((match) => (
-                  <MatchCard key={match.id} match={match} mode="live" />
-                ))}
+              <div className="space-y-3.5">
+                {onPlayHalftimeGame && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E6A93C]/25 bg-[#0B0B10] px-4 py-3">
+                    <div className="min-w-0">
+                      <p className="font-display text-xs font-bold text-white sm:text-sm">
+                        Waiting for the next goal or halftime?
+                      </p>
+                      <p className="text-[11px] text-white/55">
+                        Play Whot, Ludo, Football or Chess — tap any live match to keep its score pinned.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onPlayHalftimeGame(filteredLive[0] || null)}
+                      className="studio-btn-gold inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer"
+                    >
+                      <Gamepad2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Play Halftime Game</span>
+                    </button>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+                  {filteredLive.map((match) => (
+                    <MatchCard
+                      key={match.id}
+                      match={match}
+                      mode="live"
+                      onPlayHalftimeGame={onPlayHalftimeGame}
+                    />
+                  ))}
+                </div>
               </div>
             )
           ) : activeTab === 'upcoming' ? (

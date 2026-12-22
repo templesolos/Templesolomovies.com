@@ -38,6 +38,7 @@ import {
   findCachedExternalMovieById,
 } from './server/externalCatalog.ts';
 import { attachFootballLiveRoutes } from './server/footballLive.ts';
+import { handleClientTelemetryRequest } from './server/telemetry.ts';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import type {
   ArcadeGameId,
@@ -3554,6 +3555,9 @@ async function startServer() {
 
   attachExternalCatalogRoutes(app);
   attachFootballLiveRoutes(app);
+  app.post('/api/client-error', (req, res) => {
+    handleClientTelemetryRequest(req, res);
+  });
 
   app.get('/api/movies', (req, res) => {
     maybeRefreshCatalogFromFirestoreRest();

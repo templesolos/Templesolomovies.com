@@ -56,7 +56,9 @@ import { formatTime } from '../utils/format';
 import { useLowDataMode } from '../utils/lowDataMode';
 import {
   cleanReelCaption,
+  describeVideoPlaybackError,
   getReelPosterUrl,
+  getReelVideoFallbackUrl,
   getReelVideoUrlForQuality,
   resolveEffectiveReelQuality,
   type ReelVideoQuality,
@@ -120,11 +122,13 @@ export function ReelsView({
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [muted, setMuted] = useState(true);
-  const [reelQuality, setReelQuality] = useState<ReelVideoQuality>('auto');
+  const [reelQuality, setReelQuality] = useState<ReelVideoQuality>('360p');
   const [pausedReelIds, setPausedReelIds] = useState<Set<string>>(() => new Set());
   const [readyVideoIds, setReadyVideoIds] = useState<Set<string>>(() => new Set());
   const [slowBufferingIds, setSlowBufferingIds] = useState<Set<string>>(() => new Set());
   const [failedVideoIds, setFailedVideoIds] = useState<Set<string>>(() => new Set());
+  const [failedVideoErrorMap, setFailedVideoErrorMap] = useState<Record<string, string>>({});
+  const [fallbackSrcMap, setFallbackSrcMap] = useState<Record<string, string>>({});
   const [retryVersionMap, setRetryVersionMap] = useState<Record<string, number>>({});
 
   const [likedReelIds, setLikedReelIds] = useState<Set<string>>(() => new Set());
@@ -253,7 +257,15 @@ export function ReelsView({
       (err) => {
         if (!active) return;
         console.error(err.code, err.message);
-        setFeedError(err.code !== 'unknown' ? `[${err.code}] ${err.message}` : err.message);
+        const isBrowserOffline =
+          typeof navigator !== 'undefined' && navigator.onLine === false;
+        setFeedError(
+          isBrowserOffline
+            ? 'No internet connection. Reels will reload automatically when you reconnect.'
+            : err.code !== 'unknown'
+              ? `[${err.code}] ${err.message}`
+              : err.message
+        );
         setLoadingInitial(false);
         initialLoadDoneRef.current = true;
       }
@@ -264,6 +276,18 @@ export function ReelsView({
       unsubscribe();
     };
   }, [feedRetryTick]);
+
+  // Automatically retry feed load when the device regains network connectivity
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => {
+      if (feedError) {
+        setFeedRetryTick((n) => n + 1);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [feedError]);
 
   // Snap to focused reel when focusReelId changes after mount
   const scrollToReelIndex = useCallback((idx: number, smooth = true) => {
@@ -1217,11 +1241,22 @@ export function ReelsView({
               reel.movieId ? movies.find((m) => m.id === reel.movieId) : undefined;
             const posterUrl = getReelPosterUrl(reel);
             const retryVer = retryVersionMap[reel.reelId] || 0;
-            const videoSrc = getReelVideoUrlForQuality(reel.videoUrl, reelQuality, isLowDataActive);
+            const preferredVideoSrc = getReelVideoUrlForQuality(
+              reel.videoUrl,
+              reelQuality,
+              isLowDataActive
+            );
+            const videoSrc = fallbackSrcMap[reel.reelId] || preferredVideoSrc;
             const effectiveQuality = resolveEffectiveReelQuality(reelQuality, isLowDataActive);
+            const activeQualityLabel =
+              fallbackSrcMap[reel.reelId] && effectiveQuality === '720p'
+                ? '360p'
+                : effectiveQuality;
             const isVideoReady = readyVideoIds.has(reel.reelId);
             const isSlowBuffering = slowBufferingIds.has(reel.reelId);
             const isVideoFailed = failedVideoIds.has(reel.reelId);
+            const videoFailureMessage =
+              failedVideoErrorMap[reel.reelId] || "Couldn't load video. Tap to retry.";
             const displayCaption = cleanReelCaption(reel.caption);
 
             return (
@@ -1257,7 +1292,7 @@ export function ReelsView({
 
                   {isNearActive ? (
                     <video
-                      key={`${reel.reelId}_v${retryVer}`}
+                      key={`${reel.reelId}_v${retryVer}_${effectiveQuality}_${fallbackSrcMap[reel.reelId] ? 'fb' : 'p'}`}
                       ref={(el) => {
                         if (el) videoRefs.current.set(reel.reelId, el);
                         else videoRefs.current.delete(reel.reelId);
@@ -1273,10 +1308,8 @@ export function ReelsView({
                           : isNextReel
                             ? isLowDataActive
                               ? 'none'
-                              : 'auto'
-                            : isLowDataActive
-                              ? 'none'
                               : 'metadata'
+                            : 'none'
                       }
                       onLoadStart={() => {
                         if (idx === safeActiveIndex) {
@@ -1302,8 +1335,59 @@ export function ReelsView({
                         markVideoBufferingEnd(reel.reelId);
                         setReadyVideoIds((prev) => new Set(prev).add(reel.reelId));
                       }}
-                      onError={() => {
+                      onPlaying={() => {
                         markVideoBufferingEnd(reel.reelId);
+                        setReadyVideoIds((prev) =>
+                          prev.has(reel.reelId) ? prev : new Set(prev).add(reel.reelId)
+                        );
+                        setFailedVideoIds((prev) => {
+                          if (!prev.has(reel.reelId)) return prev;
+                          const next = new Set(prev);
+                          next.delete(reel.reelId);
+                          return next;
+                        });
+                      }}
+                      onTimeUpdate={() => {
+                        if (!readyVideoIds.has(reel.reelId)) {
+                          markVideoBufferingEnd(reel.reelId);
+                          setReadyVideoIds((prev) =>
+                            prev.has(reel.reelId) ? prev : new Set(prev).add(reel.reelId)
+                          );
+                        }
+                      }}
+                      onError={(e) => {
+                        const mediaErr = e.currentTarget.error;
+                        console.error(
+                          '[Reels] video playback error',
+                          reel.reelId,
+                          mediaErr?.code,
+                          mediaErr?.message || 'unknown',
+                          videoSrc
+                        );
+                        if (!fallbackSrcMap[reel.reelId]) {
+                          const altSrc = getReelVideoFallbackUrl(reel.videoUrl, videoSrc);
+                          if (altSrc && altSrc !== videoSrc) {
+                            setReadyVideoIds((prev) => {
+                              if (!prev.has(reel.reelId)) return prev;
+                              const next = new Set(prev);
+                              next.delete(reel.reelId);
+                              return next;
+                            });
+                            setFallbackSrcMap((prev) => ({
+                              ...prev,
+                              [reel.reelId]: altSrc,
+                            }));
+                            if (effectiveQuality === '720p') {
+                              onNotify('Switched to 360p for smoother playback.');
+                            }
+                            return;
+                          }
+                        }
+                        markVideoBufferingEnd(reel.reelId);
+                        setFailedVideoErrorMap((prev) => ({
+                          ...prev,
+                          [reel.reelId]: describeVideoPlaybackError(mediaErr),
+                        }));
                         setFailedVideoIds((prev) => new Set(prev).add(reel.reelId));
                       }}
                       className={`h-full w-full object-cover transition-opacity duration-300 ${
@@ -1324,8 +1408,8 @@ export function ReelsView({
                   {/* Video Failure Retry State (52px button) */}
                   {isVideoFailed && (
                     <div className="absolute inset-0 z-15 flex flex-col items-center justify-center gap-3 bg-black/75 px-6 text-center">
-                      <p className="text-xs font-medium text-zinc-200">
-                        Couldn&apos;t load video. Tap to retry
+                      <p className="text-xs font-medium text-zinc-200 max-w-xs">
+                        {videoFailureMessage}
                       </p>
                       <button
                         type="button"
@@ -1334,6 +1418,18 @@ export function ReelsView({
                           setFailedVideoIds((prev) => {
                             const next = new Set(prev);
                             next.delete(reel.reelId);
+                            return next;
+                          });
+                          setFailedVideoErrorMap((prev) => {
+                            if (!(reel.reelId in prev)) return prev;
+                            const next = { ...prev };
+                            delete next[reel.reelId];
+                            return next;
+                          });
+                          setFallbackSrcMap((prev) => {
+                            if (!(reel.reelId in prev)) return prev;
+                            const next = { ...prev };
+                            delete next[reel.reelId];
                             return next;
                           });
                           setReadyVideoIds((prev) => {
@@ -1349,7 +1445,7 @@ export function ReelsView({
                         className="min-h-[52px] inline-flex items-center gap-2 rounded-xl bg-[#E5A93B] px-5 text-xs font-bold text-[#09090B] hover:bg-[#F0B84F] cursor-pointer shadow-lg"
                       >
                         <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                        <span>Couldn&apos;t load video. Tap to retry</span>
+                        <span>Tap to retry</span>
                       </button>
                     </div>
                   )}
@@ -1369,20 +1465,33 @@ export function ReelsView({
                     className="absolute inset-0 z-[5] cursor-pointer focus:outline-none"
                   />
 
-                  {/* Top-Right Quality Pill */}
+                  {/* Top-Right Quality Toggle (Auto 360p unless user picks 720p) */}
                   <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setReelQuality((prev) =>
-                          prev === 'auto' ? '360p' : prev === '360p' ? '720p' : 'auto'
+                        const nextQuality: ReelVideoQuality =
+                          effectiveQuality === '360p' ? '720p' : '360p';
+                        setReelQuality(nextQuality);
+                        setFallbackSrcMap({});
+                        setFailedVideoIds(new Set());
+                        setFailedVideoErrorMap({});
+                        setReadyVideoIds(new Set());
+                        setRetryVersionMap((prev) => ({
+                          ...prev,
+                          [reel.reelId]: (prev[reel.reelId] || 0) + 1,
+                        }));
+                        onNotify(
+                          nextQuality === '720p'
+                            ? 'Switched Reels to 720p HD.'
+                            : 'Switched Reels to 360p (fast load).'
                         );
                       }}
-                      aria-label={`Reel quality: ${reelQuality === 'auto' ? `Auto (${effectiveQuality})` : reelQuality}`}
+                      aria-label={`Reel quality: ${activeQualityLabel}. Tap to switch to ${activeQualityLabel === '360p' ? '720p' : '360p'}.`}
                       className="min-h-[48px] px-3 inline-flex items-center rounded-xl border border-white/20 bg-black/55 text-[11px] font-mono font-semibold text-white backdrop-blur-sm hover:border-[#E5A93B] cursor-pointer"
                     >
-                      {reelQuality === 'auto' ? `Auto · ${effectiveQuality}` : reelQuality}
+                      {activeQualityLabel === '720p' ? '720p HD' : '360p'}
                     </button>
                   </div>
 

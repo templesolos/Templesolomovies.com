@@ -43,7 +43,11 @@ import {
   inferUploadMimeType,
   uploadToCloudinaryUnsigned,
 } from './cloudinary';
-import { deriveCloudinaryPosterUrl } from '../utils/reelMedia';
+import {
+  applyUploaderReelQuality,
+  deriveCloudinaryPosterUrl,
+  type ReelVideoQuality,
+} from '../utils/reelMedia';
 import {
   extractMentionUsernames,
   generateUsernameSuggestions,
@@ -1235,6 +1239,7 @@ export async function uploadReelVideo(params: {
   onProgress?: (pct: number) => void;
   onStatus?: (statusText: string) => void;
   getAuthToken?: (forceRefresh?: boolean) => Promise<string | null>;
+  videoQuality?: ReelVideoQuality;
 }): Promise<ReelPost> {
   const {
     file,
@@ -1252,6 +1257,7 @@ export async function uploadReelVideo(params: {
     onProgress,
     onStatus,
     getAuthToken,
+    videoQuality = '360p',
   } = params;
 
   if (typeof isAiGenerated !== 'boolean') {
@@ -1449,7 +1455,7 @@ export async function uploadReelVideo(params: {
   const cleanAuthorName = authorName.trim().slice(0, 40) || 'Member';
   const cleanAvatarUrl = authorAvatarUrl.trim().slice(0, 1000);
   const cleanCaption = caption.trim().slice(0, 400);
-  const cleanVideoUrl = videoUrl.trim();
+  const cleanVideoUrl = applyUploaderReelQuality(videoUrl.trim(), videoQuality);
   const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 120) : '';
   const cleanUsername =
     typeof authorUsername === 'string' && authorUsername.trim().length >= 3

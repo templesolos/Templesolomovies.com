@@ -89,6 +89,12 @@ import {
   notifyAppNavigationTransition,
   setAppUpdateBlocker,
 } from './utils/appUpdater';
+import {
+  getInitialMainView,
+  parsePublicOrReelPath,
+  syncMainViewInUrl,
+  toMobileNavTab,
+} from './utils/appRouting';
 import { Header, type AppMainView } from './components/Header';
 import { HeroSpotlight } from './components/HeroSpotlight';
 import { CategoryChipsBar, filterMoviesByCategory } from './components/CategoryChipsBar';
@@ -105,6 +111,9 @@ import { MusicPlayerBar } from './components/MusicPlayerBar';
 import { MiniVideoPlayerBar, type MiniVideoPlayerSession } from './components/MiniVideoPlayerBar';
 import { TempleLogoIcon } from './components/TempleLogo';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { TonightOnTemplePulse } from './components/TonightOnTemplePulse';
+import { LiveScoreTicker } from './components/LiveScoreTicker';
+import type { FootballMatchItem } from './services/footballLive';
 import {
   loadMenuTheme,
   MENU_THEME_EVENT,
@@ -535,131 +544,6 @@ function getOrCreateGuestName(): string {
   return created;
 }
 
-function toMobileNavTab(view: AppMainView): MobileNavTab {
-  if (view === 'reels') return 'reels';
-  if (view === 'chat') return 'chat';
-  if (view === 'search') return 'search';
-  if (
-    view === 'menu' ||
-    view === 'gemini-ai' ||
-    view === 'downloads' ||
-    view === 'games' ||
-    view === 'enhancer' ||
-    view === 'lounge'
-  ) {
-    return 'menu';
-  }
-  return 'home';
-}
-
-function parsePublicOrReelPath(pathnameRaw?: string): {
-  publicHandle: string | null;
-  reelId: string | null;
-} {
-  if (typeof window === 'undefined' && !pathnameRaw) {
-    return { publicHandle: null, reelId: null };
-  }
-  const pathname = (pathnameRaw ?? window.location.pathname).replace(/\/+$/, '');
-  const atMatch = pathname.match(/^\/@([a-zA-Z0-9_.]{3,20})$/);
-  if (atMatch) {
-    return { publicHandle: atMatch[1].toLowerCase(), reelId: null };
-  }
-  const uMatch = pathname.match(/^\/u\/([a-zA-Z0-9_.]{3,20})$/i);
-  if (uMatch) {
-    return { publicHandle: uMatch[1].toLowerCase(), reelId: null };
-  }
-  const reelMatch = pathname.match(/^\/reel\/([^/]+)$/i);
-  if (reelMatch) {
-    try {
-      return { publicHandle: null, reelId: decodeURIComponent(reelMatch[1]) };
-    } catch {
-      return { publicHandle: null, reelId: reelMatch[1] };
-    }
-  }
-  return { publicHandle: null, reelId: null };
-}
-
-function getInitialMainView(): AppMainView {
-  if (typeof window === 'undefined') return 'home';
-  const params = new URLSearchParams(window.location.search);
-  const viewParam = params.get('view');
-  if (
-    viewParam === 'reels' ||
-    viewParam === 'chat' ||
-    viewParam === 'menu' ||
-    viewParam === 'gemini-ai' ||
-    viewParam === 'search' ||
-    viewParam === 'downloads' ||
-    viewParam === 'games' ||
-    viewParam === 'enhancer' ||
-    viewParam === 'lounge' ||
-    viewParam === 'terms' ||
-    viewParam === 'disclaimer' ||
-    viewParam === 'dmca'
-  ) {
-    return viewParam;
-  }
-  if (params.get('reel') || parsePublicOrReelPath().reelId) return 'reels';
-  const pathname = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-  if (pathname === '/reels') return 'reels';
-  if (pathname === '/chat') return 'chat';
-  if (pathname === '/menu') return 'menu';
-  if (pathname === '/gemini-ai') return 'gemini-ai';
-  if (pathname === '/search') return 'search';
-  if (pathname === '/downloads') return 'downloads';
-  if (pathname === '/games') return 'games';
-  if (pathname === '/enhancer') return 'enhancer';
-  if (pathname === '/lounge') return 'lounge';
-  if (pathname === '/terms' || pathname === '/terms-of-service') return 'terms';
-  if (pathname === '/disclaimer') return 'disclaimer';
-  if (pathname === '/dmca' || pathname === '/dmca-policy') return 'dmca';
-  return 'home';
-}
-
-function syncMainViewInUrl(view: AppMainView) {
-  if (typeof window === 'undefined') return;
-  try {
-    const url = new URL(window.location.href);
-    const parsedRoute = parsePublicOrReelPath(url.pathname);
-    if (parsedRoute.publicHandle || parsedRoute.reelId) {
-      url.pathname = '/';
-    }
-    const legalPaths = new Set(['/terms', '/terms-of-service', '/disclaimer', '/dmca', '/dmca-policy']);
-    const appPaths = new Set([
-      '/reels',
-      '/chat',
-      '/menu',
-      '/gemini-ai',
-      '/search',
-      '/downloads',
-      '/games',
-      '/enhancer',
-      '/lounge',
-    ]);
-    if (view === 'home') {
-      url.searchParams.delete('view');
-      url.searchParams.delete('reel');
-      if (appPaths.has(url.pathname.toLowerCase()) || legalPaths.has(url.pathname.toLowerCase())) {
-        url.pathname = '/';
-      }
-    } else if (view === 'terms' || view === 'disclaimer' || view === 'dmca') {
-      url.searchParams.delete('view');
-      url.pathname = `/${view}`;
-    } else {
-      if (legalPaths.has(url.pathname.toLowerCase())) {
-        url.pathname = '/';
-      }
-      if (view !== 'reels') {
-        url.searchParams.delete('reel');
-      }
-      url.searchParams.set('view', view);
-    }
-    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
-  } catch {
-    // Ignore history API errors
-  }
-}
-
 export default function App() {
   const {
     user,
@@ -809,6 +693,7 @@ export default function App() {
   batterySaverRef.current = batterySaver;
   const [isWatchPartyOpen, setIsWatchPartyOpen] = useState(false);
   const [isFootballLiveOpen, setIsFootballLiveOpen] = useState(false);
+  const [pinnedFootballMatch, setPinnedFootballMatch] = useState<FootballMatchItem | null>(null);
   const [partyState, setPartyState] = useState<WatchPartyState | null>(null);
   const [chessRoom, setChessRoom] = useState<ChessRoomState | null>(null);
   const [chessRooms, setChessRooms] = useState<ChessRoomSummary[]>([]);
@@ -4230,6 +4115,37 @@ export default function App() {
                   </section>
                 ) : (
                   <>
+                    {/* 2b. Tonight on Temple Live Hangout Pulse */}
+                    {homeCategory === 'All' && (
+                      <ErrorBoundary compact sectionName="Tonight on Temple">
+                        {(() => {
+                          const topEntry = categoryContinueWatching[0];
+                          const resumeMovie = topEntry
+                            ? movies.find((m) => m.id === topEntry.movieId) || null
+                            : null;
+                          const featured = resumeMovie || movies[0] || null;
+                          const pct =
+                            topEntry && topEntry.durationSeconds > 0
+                              ? (topEntry.progressSeconds / topEntry.durationSeconds) * 100
+                              : undefined;
+                          return (
+                            <TonightOnTemplePulse
+                              featuredMovie={featured}
+                              isResuming={Boolean(resumeMovie)}
+                              resumeProgressPct={pct}
+                              onOpenMovie={(m) =>
+                                resumeMovie && m.id === resumeMovie.id
+                                  ? handleResumeContinueWatching(m)
+                                  : handleOpenMovieDirect(m)
+                              }
+                              onOpenFootballLive={() => setIsFootballLiveOpen(true)}
+                              onOpenGamesHub={handleNavSelectGames}
+                            />
+                          );
+                        })()}
+                      </ErrorBoundary>
+                    )}
+
                     {/* 3. Continue Watching */}
                     <ContinueWatchingRow
                       movies={categoryFilteredMovies}
@@ -5269,7 +5185,8 @@ export default function App() {
         )}
 
         {isAdmin && isAdminStatsOpen && (
-          <AdminStatsModal
+          <ErrorBoundary sectionName="Admin Command Center">
+            <AdminStatsModal
             isOpen={isAdminStatsOpen}
             catalogBreakdown={{
               totalVisibleMovies: movies.length,
@@ -5294,6 +5211,7 @@ export default function App() {
             }}
             onNotify={showNotice}
           />
+          </ErrorBoundary>
         )}
 
         {user && isRateAppOpen && (
@@ -5345,7 +5263,8 @@ export default function App() {
         )}
 
         {selectedMovie && (
-          <MovieDetailModal
+          <ErrorBoundary sectionName="Movie Details">
+            <MovieDetailModal
             movie={selectedMovie}
             allMovies={movies}
             initialTrailerMode={selectedMovieInitialTrailer}
@@ -5415,6 +5334,7 @@ export default function App() {
             onUpdate={handleUpdateMovie}
             onDelete={handleDeleteMovie}
           />
+          </ErrorBoundary>
         )}
 
         {downloadPickerMovie && (
@@ -5633,12 +5553,29 @@ export default function App() {
         )}
 
       {isFootballLiveOpen && (
-        <Suspense fallback={null}>
-          <FootballLiveModal
-            isOpen={isFootballLiveOpen}
-            onClose={() => setIsFootballLiveOpen(false)}
+        <ErrorBoundary sectionName="Football Live">
+          <Suspense fallback={null}>
+            <FootballLiveModal
+              isOpen={isFootballLiveOpen}
+              onClose={() => setIsFootballLiveOpen(false)}
+              onPlayHalftimeGame={(match) => {
+                if (match) setPinnedFootballMatch(match);
+                setIsFootballLiveOpen(false);
+                handleNavSelectGames();
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+
+      {pinnedFootballMatch && !isFootballLiveOpen && !isFullScreenCall && (
+        <ErrorBoundary compact sectionName="Live Score Ticker">
+          <LiveScoreTicker
+            match={pinnedFootballMatch}
+            onOpenFootballLive={() => setIsFootballLiveOpen(true)}
+            onDismiss={() => setPinnedFootballMatch(null)}
           />
-        </Suspense>
+        </ErrorBoundary>
       )}
 
       {mainView === 'home' &&

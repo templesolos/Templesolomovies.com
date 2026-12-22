@@ -8,17 +8,18 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import AgoraRTC, {
-  type ConnectionDisconnectedReason,
-  type ConnectionState,
-  type IAgoraRTCClient,
-  type IAgoraRTCRemoteUser,
-  type ICameraVideoTrack,
-  type IMicrophoneAudioTrack,
-  type IRemoteAudioTrack,
-  type IRemoteVideoTrack,
-  type NetworkQuality,
+import type {
+  ConnectionDisconnectedReason,
+  ConnectionState,
+  IAgoraRTCClient,
+  IAgoraRTCRemoteUser,
+  ICameraVideoTrack,
+  IMicrophoneAudioTrack,
+  IRemoteAudioTrack,
+  IRemoteVideoTrack,
+  NetworkQuality,
 } from 'agora-rtc-sdk-ng';
+import { loadAgoraRTC } from '../utils/loadAgoraRtc';
 import {
   collection,
   doc,
@@ -67,9 +68,7 @@ import type {
   ServerWsEvent,
 } from '../types/cinema';
 
-if (typeof window !== 'undefined') {
-  AgoraRTC.setLogLevel(3); // ERRORS only
-}
+// AgoraRTC log level is applied lazily inside loadAgoraRTC() when a call begins.
 
 const RING_TIMEOUT_MS = 30_000; // Auto-mark missed after 30 seconds
 const CONNECT_TIMEOUT_MS = 20_000;
@@ -967,6 +966,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
       const tryCreateAgoraTracks = async (): Promise<boolean> => {
         try {
+          const AgoraRTC = await loadAgoraRTC();
           const lowData = isLowDataModeActive();
           const audioTrack = await AgoraRTC.createMicrophoneAudioTrack({
             AEC: true,
@@ -1275,6 +1275,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
             }
           }
 
+          const AgoraRTC = await loadAgoraRTC();
           const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
           agoraClientRef.current = client;
 
@@ -2725,6 +2726,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
     if (!nextOff && callStateRef.current) {
       try {
+        const AgoraRTC = await loadAgoraRTC();
         const lowData = isLowDataModeActive();
         const camTrack = await AgoraRTC.createCameraVideoTrack({
           facingMode,
@@ -2758,6 +2760,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       oldTrack.close();
       localVideoTrackRef.current = null;
 
+      const AgoraRTC = await loadAgoraRTC();
       const lowData = isLowDataModeActive();
       const newTrack = await AgoraRTC.createCameraVideoTrack({
         facingMode: nextFacing,

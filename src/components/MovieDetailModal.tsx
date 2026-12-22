@@ -41,12 +41,14 @@ import { isAudioMediaFile, moviesToTempleMusicTracks } from '../constants/musicG
 import { useLanguage } from '../contexts/LanguageContext';
 import { useMusicPlayer } from '../contexts/MusicPlayerContext';
 import {
+  getAdaptiveMovieHlsUrl,
   getOptimizedPosterUrl,
   getOptimizedVideoUrl,
   resolveApiUrl,
 } from '../services/cloudinary';
 import { resolveOfflineMovieUrl } from '../hooks/useDownloadManager';
 import { buildPublicShareUrl } from '../utils/appUpdater';
+import { attachAdaptiveHlsIfAvailable } from '../utils/hlsLoader';
 import type { MovieRatingSummary } from '../hooks/useMovieRatings';
 import type { SubmitReviewInput } from '../hooks/useMovieReviews';
 import type {
@@ -939,11 +941,45 @@ export function MovieDetailModal({
       : baseVideoUrl;
 
   const [corsBlockedUrl, setCorsBlockedUrl] = useState<string | null>(null);
+  const [hlsFailedUrl, setHlsFailedUrl] = useState<string | null>(null);
   const allowCorsBoost = Boolean(
     effectiveVideoUrl &&
       corsBlockedUrl !== effectiveVideoUrl &&
       isCorsSafeMediaUrl(effectiveVideoUrl)
   );
+  const adaptiveHlsUrl =
+    !isOfflineLocalBlob && !isTrailerMode && !isAudioTrack && videoQuality === 'auto'
+      ? getAdaptiveMovieHlsUrl(rawBaseVideoUrl)
+      : null;
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !adaptiveHlsUrl || !effectiveVideoUrl || hlsFailedUrl === adaptiveHlsUrl) {
+      return;
+    }
+    let cancelled = false;
+    let cleanup: (() => void) | null = null;
+    void attachAdaptiveHlsIfAvailable({
+      video,
+      hlsUrl: adaptiveHlsUrl,
+      fallbackMp4Url: effectiveVideoUrl,
+      onFallbackToMp4: () => {
+        if (!cancelled) {
+          setHlsFailedUrl(adaptiveHlsUrl);
+        }
+      },
+    }).then((attachment) => {
+      if (cancelled) {
+        attachment.destroy();
+      } else {
+        cleanup = attachment.destroy;
+      }
+    });
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+  }, [adaptiveHlsUrl, effectiveVideoUrl, hlsFailedUrl]);
 
   useEffect(() => {
     if (!movie) return;

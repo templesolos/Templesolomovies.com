@@ -15,7 +15,10 @@ import {
   clearAppShellCaches,
   markAppUpdateReady,
 } from './utils/appUpdater.ts';
+import { initClientTelemetry } from './utils/telemetry.ts';
 import './index.css';
+
+initClientTelemetry();
 
 (window as unknown as { gm_authFailure?: () => void }).gm_authFailure = () => {
   window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));

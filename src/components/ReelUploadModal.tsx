@@ -8,7 +8,11 @@ import {
   validateMp4ReelFile,
 } from '../services/socialService';
 import type { Movie, ReelPost } from '../types/cinema';
-import { extractVideoFirstFrameBlob, formatFilenameAsTitle } from '../utils/reelMedia';
+import {
+  extractVideoFirstFrameBlob,
+  formatFilenameAsTitle,
+  type ReelVideoQuality,
+} from '../utils/reelMedia';
 
 interface ReelUploadModalProps {
   isOpen: boolean;
@@ -34,6 +38,7 @@ export function ReelUploadModal({
   const [title, setTitle] = useState('');
   const [caption, setCaption] = useState('');
   const [isAiGenerated, setIsAiGenerated] = useState<boolean | null>(null);
+  const [uploadQuality, setUploadQuality] = useState<ReelVideoQuality>('360p');
   const [movieSearch, setMovieSearch] = useState('');
   const [selectedMovie, setSelectedMovie] = useState<Movie | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -171,6 +176,7 @@ export function ReelUploadModal({
         onProgress: setProgressPct,
         onStatus: setStatusText,
         getAuthToken: (force = false) => getIdToken(force),
+        videoQuality: uploadQuality,
       });
       onUploaded(created);
       onNotify('Reel published live!');
@@ -183,6 +189,7 @@ export function ReelUploadModal({
       setTitle('');
       setCaption('');
       setIsAiGenerated(null);
+      setUploadQuality('360p');
       setSelectedMovie(null);
       setMovieSearch('');
       onClose();
@@ -284,6 +291,11 @@ export function ReelUploadModal({
                   Change video
                 </button>
               </div>
+              {durationSec > 0 && (selectedFile.size * 8) / durationSec > 3_500_000 && (
+                <p className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                  High-bitrate clip ({(((selectedFile.size * 8) / durationSec) / 1_000_000).toFixed(1)} Mbps). Keeping <strong>360p (Recommended)</strong> ensures smooth loading for viewers on mobile data.
+                </p>
+              )}
             </div>
           ) : (
             <button
@@ -416,6 +428,51 @@ export function ReelUploadModal({
                 : isAiGenerated
                   ? 'Tagged as AI-Generated. An AI badge will appear on this reel.'
                   : 'Tagged as Not AI-Generated (filmed or edited without generative AI).'}
+            </p>
+          </fieldset>
+
+          <fieldset className="rounded-2xl border border-white/[0.1] bg-[#0B0B10] p-3.5 space-y-2.5">
+            <legend className="px-1 text-xs font-semibold text-[#FAFAFA]">
+              Playback Quality
+            </legend>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={uploading}
+                aria-pressed={uploadQuality === '360p'}
+                onClick={() => setUploadQuality('360p')}
+                className={`min-h-[44px] flex flex-col items-center justify-center rounded-xl border px-3 py-2 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50 ${
+                  uploadQuality === '360p'
+                    ? 'border-[#F5C563]/85 bg-[#E6A93C]/20 text-[#FDE68A] shadow-[0_0_0_1px_rgba(245,197,99,0.3)]'
+                    : 'border-white/[0.12] bg-[#121218] text-[#D4D4D8] hover:border-[#E6A93C]/50 hover:text-[#FAFAFA]'
+                }`}
+              >
+                <span>360p (Recommended)</span>
+                <span className="text-[10px] font-normal text-[#A1A1AA]">
+                  Fast load · Data saver
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={uploading}
+                aria-pressed={uploadQuality === 'original'}
+                onClick={() => setUploadQuality('original')}
+                className={`min-h-[44px] flex flex-col items-center justify-center rounded-xl border px-3 py-2 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50 ${
+                  uploadQuality === 'original'
+                    ? 'border-[#F5C563]/85 bg-[#E6A93C]/20 text-[#FDE68A] shadow-[0_0_0_1px_rgba(245,197,99,0.3)]'
+                    : 'border-white/[0.12] bg-[#121218] text-[#D4D4D8] hover:border-[#E6A93C]/50 hover:text-[#FAFAFA]'
+                }`}
+              >
+                <span>Original</span>
+                <span className="text-[10px] font-normal text-[#A1A1AA]">
+                  Full upload quality
+                </span>
+              </button>
+            </div>
+            <p className="text-[11px] text-[#A1A1AA]">
+              {uploadQuality === '360p'
+                ? 'Reels play automatically in 360p for fast loading; viewers can still switch to 720p HD anytime.'
+                : 'Keeps the full uploaded video source. Viewers still start in 360p and can switch to 720p HD.'}
             </p>
           </fieldset>
 

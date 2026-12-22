@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpRight,
+  Check,
   CircleDot,
   Coins,
   Crown,
@@ -12,10 +13,12 @@ import {
   Layers,
   Moon,
   Paintbrush,
+  Share2,
   Sparkles,
   Target,
   Trophy,
 } from 'lucide-react';
+import { buildPublicShareUrl } from '../utils/appUpdater';
 import { loadLocalGameSettings } from '../services/gameSettingsService';
 import {
   loadTempleWallet,
@@ -359,10 +362,58 @@ export function GamesHub({
     loadTempleWallet(defaultPlayerId)
   );
 
+  const [copiedInvite, setCopiedInvite] = useState(false);
+
   const selectGame = useCallback((game: ActiveGameTab) => {
     setActiveGame(game);
     setIntroGateGame(game);
-  }, []);
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('view', 'games');
+        url.searchParams.set('game', game);
+        if (initialRoute.game !== game) {
+          url.searchParams.delete('room');
+        }
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      } catch {
+        // Ignore history API errors
+      }
+    }
+  }, [initialRoute.game]);
+
+  const handleShareGameInvite = useCallback(async () => {
+    const shareParams: Record<string, string> = { view: 'games', game: activeGame };
+    if (initialRoute.game === activeGame && initialRoute.roomCode) {
+      shareParams.room = initialRoute.roomCode;
+    }
+    const shareUrl = buildPublicShareUrl(shareParams, '/');
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `Play ${activeGame.toUpperCase()} on Temple Cinema Arcade`,
+          text: 'Jump into our game room on Temple Cinema!',
+          url: shareUrl,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
+    let copied = false;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setCopiedInvite(true);
+      window.setTimeout(() => setCopiedInvite(false), 2200);
+    }
+  }, [activeGame, initialRoute.game, initialRoute.roomCode]);
 
   const refreshBests = useCallback(() => {
     setPersonalBests(readArcadePersonalBests(defaultPlayerId));
@@ -417,6 +468,25 @@ export function GamesHub({
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
               <TempleWalletBadge playerId={defaultPlayerId} />
+
+              <button
+                type="button"
+                onClick={() => void handleShareGameInvite()}
+                aria-label="Share 1-tap game invite link"
+                className="studio-glass min-h-[44px] inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-[#FAFAFA] hover:border-[#E6A93C]/60 hover:text-[#F5C563] transition-all cursor-pointer whitespace-nowrap"
+              >
+                {copiedInvite ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                    <span className="text-emerald-300">Invite Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="h-3.5 w-3.5 text-[#E6A93C]" aria-hidden="true" />
+                    <span>Invite Link</span>
+                  </>
+                )}
+              </button>
 
               <button
                 type="button"

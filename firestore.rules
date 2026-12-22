@@ -1075,7 +1075,7 @@ service cloud.firestore {
 
     // Reels feed
     match /reels/{reelId} {
-      allow get: if isSignedIn() && isValidId(reelId);
+      allow get: if isValidId(reelId);
       allow list: if true;
       allow create: if isSignedIn()
         && isValidId(reelId)

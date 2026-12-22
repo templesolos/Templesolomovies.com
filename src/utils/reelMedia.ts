@@ -1,11 +1,61 @@
 import type { ReelPost } from '../types/cinema';
 
-export type ReelVideoQuality = 'auto' | '360p' | '720p';
+export type ReelVideoQuality = '360p' | '720p' | 'original';
+
+export const REEL_360P_TRANSFORM = 'w_480,c_limit,q_auto:eco';
+export const REEL_720P_TRANSFORM = 'w_720,c_limit,q_auto:good';
+const KNOWN_REEL_TRANSFORMS = [
+  REEL_360P_TRANSFORM,
+  REEL_720P_TRANSFORM,
+];
 
 const VIDEO_EXT_REGEX = /\.(mp4|mov|webm|m4v|avi|mkv|3gp|ts|flv|wmv)(\?.*)?$/i;
 const CAMERA_FILENAME_PREFIX_REGEX =
   /^(vid|img|mvi|mov|dsc|dcim|screen[_\s-]?recording|whatsapp[_\s-]?(video|image)|inshot|capcut|trimmed|clip|output)[_\s-]?\d+/i;
 const UUID_REGEX = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
+
+function isCloudinaryVideoUrl(url?: string | null): url is string {
+  return Boolean(
+    url &&
+      typeof url === 'string' &&
+      url.includes('res.cloudinary.com') &&
+      url.includes('/video/upload/')
+  );
+}
+
+export function stripReelVideoTransform(url: string): string {
+  if (!isCloudinaryVideoUrl(url)) return url;
+  for (const transform of KNOWN_REEL_TRANSFORMS) {
+    const token = `/video/upload/${transform}/`;
+    if (url.includes(token)) {
+      return url.replace(token, '/video/upload/');
+    }
+  }
+  return url;
+}
+
+export function hasBaked360pReelTransform(url?: string | null): boolean {
+  return Boolean(
+    isCloudinaryVideoUrl(url) &&
+      url.includes(`/video/upload/${REEL_360P_TRANSFORM}/`)
+  );
+}
+
+export function applyUploaderReelQuality(
+  url: string,
+  quality: ReelVideoQuality
+): string {
+  if (!isCloudinaryVideoUrl(url)) return url;
+  const base = stripReelVideoTransform(url);
+  if (quality === '360p') {
+    return base.replace('/video/upload/', `/video/upload/${REEL_360P_TRANSFORM}/`);
+  }
+  if (quality === '720p') {
+    return base.replace('/video/upload/', `/video/upload/${REEL_720P_TRANSFORM}/`);
+  }
+  // 'original' preserves the exact video uploaded by the creator
+  return base;
+}
 
 function hasFilenameHashToken(text: string): boolean {
   const tokens = text.trim().split(/[\s_.-]+/).filter(Boolean);
@@ -55,11 +105,11 @@ export function formatFilenameAsTitle(filename: string): string {
 }
 
 export function deriveCloudinaryPosterUrl(videoUrl?: string | null): string | undefined {
-  if (!videoUrl || typeof videoUrl !== 'string') return undefined;
-  if (!videoUrl.includes('res.cloudinary.com') || !videoUrl.includes('/video/upload/')) {
+  if (!isCloudinaryVideoUrl(videoUrl)) {
     return undefined;
   }
-  const [baseWithQuery] = videoUrl.split('#');
+  const stripped = stripReelVideoTransform(videoUrl);
+  const [baseWithQuery] = stripped.split('#');
   const [cleanPath] = baseWithQuery.split('?');
   const jpgPath = cleanPath.replace(/\.(mp4|mov|webm|m4v|avi|mkv|3gp)(\?.*)?$/i, '.jpg');
   if (jpgPath === cleanPath && !jpgPath.endsWith('.jpg')) {
@@ -82,32 +132,67 @@ export function getReelPosterUrl(
 
 export function resolveEffectiveReelQuality(
   selectedQuality: ReelVideoQuality,
-  isLowDataActive: boolean
+  _isLowDataActive = false
 ): '360p' | '720p' {
-  if (selectedQuality === '360p') return '360p';
-  if (selectedQuality === '720p') return '720p';
-  return isLowDataActive ? '360p' : '720p';
+  // Always default to 360p automatically unless the viewer explicitly selects 720p
+  return selectedQuality === '720p' ? '720p' : '360p';
 }
 
 export function getReelVideoUrlForQuality(
   url: string,
   selectedQuality: ReelVideoQuality,
-  isLowDataActive: boolean
+  _isLowDataActive = false
 ): string {
-  if (!url || !url.includes('res.cloudinary.com') || !url.includes('/video/upload/')) {
+  if (!isCloudinaryVideoUrl(url)) {
     return url;
   }
-  const effective = resolveEffectiveReelQuality(selectedQuality, isLowDataActive);
+  const effective = resolveEffectiveReelQuality(selectedQuality);
+  const base = stripReelVideoTransform(url);
   const transform =
-    effective === '360p'
-      ? 'w_480,c_limit,q_auto:eco'
-      : 'w_720,c_limit,q_auto:good';
+    effective === '720p' ? REEL_720P_TRANSFORM : REEL_360P_TRANSFORM;
+  return base.replace('/video/upload/', `/video/upload/${transform}/`);
+}
 
-  // Insert right after /video/upload/ without stripping version segments (/v123456/) or f_mp4
-  if (url.includes(`/video/upload/${transform}/`)) {
-    return url;
+export function getReelVideoFallbackUrl(
+  storedUrl: string,
+  failedSrc: string
+): string | null {
+  if (!isCloudinaryVideoUrl(storedUrl)) return null;
+  const base = stripReelVideoTransform(storedUrl);
+  const url360 = base.replace('/video/upload/', `/video/upload/${REEL_360P_TRANSFORM}/`);
+  const url720 = base.replace('/video/upload/', `/video/upload/${REEL_720P_TRANSFORM}/`);
+  // If 720p fails, automatically step down to 360p
+  if (failedSrc === url720) {
+    return url360;
   }
-  return url.replace('/video/upload/', `/video/upload/${transform}/`);
+  // If 360p fails, try the untouched base stream
+  if (failedSrc === url360 && base !== url360) {
+    return base;
+  }
+  if (failedSrc === base && url360 !== base) {
+    return url360;
+  }
+  return null;
+}
+
+export function describeVideoPlaybackError(
+  mediaError?: { code?: number; message?: string } | null
+): string {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'You appear to be offline. Reconnect and tap retry.';
+  }
+  switch (mediaError?.code) {
+    case 1:
+      return 'Playback was interrupted. Tap to retry.';
+    case 2:
+      return 'Network hiccup while loading video. Tap to retry.';
+    case 3:
+      return 'This device had trouble decoding the video. Tap to retry.';
+    case 4:
+      return 'Video format could not be played. Tap to retry.';
+    default:
+      return "Couldn't load video. Tap to retry.";
+  }
 }
 
 export async function extractVideoFirstFrameBlob(file: File): Promise<Blob | null> {

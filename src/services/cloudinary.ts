@@ -1472,3 +1472,20 @@ export function getCloudinaryAutoPosterUrl(videoSecureUrl: string): string | nul
     .replace('/video/upload/', '/video/upload/so_1,w_540,q_auto,f_jpg/')
     .replace(/\.[^/.?#]+(\?.*)?$/i, '.jpg');
 }
+
+export function getAdaptiveMovieHlsUrl(url: string): string | null {
+  if (
+    !url ||
+    !url.includes('res.cloudinary.com') ||
+    !url.includes('/video/upload/')
+  ) {
+    return null;
+  }
+  const [baseWithQuery] = url.split('#');
+  const [cleanPath] = baseWithQuery.split('?');
+  if (/\.m3u8$/i.test(cleanPath)) return cleanPath;
+  const withProfile = cleanPath.includes('/sp_')
+    ? cleanPath
+    : cleanPath.replace('/video/upload/', '/video/upload/sp_auto/');
+  return withProfile.replace(/\.(mp4|mov|webm|m4v|avi|mkv|3gp)$/i, '.m3u8');
+}
