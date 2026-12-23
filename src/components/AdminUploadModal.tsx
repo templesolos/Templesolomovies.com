@@ -1999,7 +1999,7 @@ export function AdminUploadModal({
                     type="text"
                     value={director}
                     onChange={(e) => setDirector(e.target.value)}
-                    placeholder="e.g. Temple Solos"
+                    placeholder="e.g. Temple Solo"
                     className="min-h-[44px] w-full rounded-lg border border-[#27272A] bg-[#09090B] px-3 py-2 text-sm text-[#FAFAFA] placeholder:text-[#71717A] focus:border-[#E6A93C] focus:outline-none"
                   />
                 </div>

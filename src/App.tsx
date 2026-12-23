@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Battery,
   BatteryCharging,
@@ -6,7 +6,6 @@ import {
   BatteryLow,
   BatteryMedium,
   Download,
-  ExternalLink,
   MessageCircle,
   MessageSquare,
   Play,
@@ -33,8 +32,6 @@ import { CallOverlay } from './components/calls/CallOverlay';
 import { IncomingCallAlertBar } from './components/calls/IncomingCallAlertBar';
 import { voiceNotePlayer } from './utils/voiceNoteAudio';
 import {
-  TELEGRAM_CHANNEL_URL,
-  WHATSAPP_CHANNEL_URL,
   type ChatMessage,
   type ChatRoomId,
   type ChessRoomState,
@@ -67,11 +64,9 @@ import {
 } from './services/externalCatalog';
 import {
   buildAndSaveOfflineSearchIndex,
-  hydrateMoviesFromOfflineIndex,
   type SearchSortOrder,
 } from './utils/offlineSearchIndex';
 import {
-  resolveStaticPosterAsset,
   STATIC_SHOWCASE_MOVIES,
 } from './data/staticShowcaseCatalog';
 import {
@@ -109,7 +104,8 @@ import { MovieGrid, type CollectionFilter } from './components/MovieGrid';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { MusicPlayerBar } from './components/MusicPlayerBar';
 import { MiniVideoPlayerBar, type MiniVideoPlayerSession } from './components/MiniVideoPlayerBar';
-import { TempleLogoIcon } from './components/TempleLogo';
+import { SiteFooter } from './components/SiteFooter';
+import { FootballLiveModal } from './components/FootballLiveModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { TonightOnTemplePulse } from './components/TonightOnTemplePulse';
 import { LiveScoreTicker } from './components/LiveScoreTicker';
@@ -179,24 +175,25 @@ import type { AdminMovieUpdatePayload } from './components/AdminUploadModal';
 import type { ActiveMessengerPartner } from './components/messenger/MessagesShell';
 import type { UserWatchStats } from './components/MyStatsModal';
 
-function lazyWithRetry<T extends ComponentType<any>>(
-  importer: () => Promise<{ default: T }>
-) {
-  return lazy(async () => {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        return await importer();
-      } catch (err) {
-        lastError = err;
-        if (attempt < 2) {
-          await new Promise((resolve) => window.setTimeout(resolve, 250 * (attempt + 1)));
-        }
-      }
-    }
-    throw lastError;
-  });
-}
+import { lazyWithRetry } from './utils/lazyWithRetry';
+import { playIncomingMessageChime } from './utils/soundChime';
+import {
+  FIRESTORE_MIGRATED_KEY,
+  getOrCreateGuestId,
+  getOrCreateGuestName,
+  loadCachedMovies,
+  loadCustomEdits,
+  loadCustomMovies,
+  loadDeletedMovieIds,
+  mergeMoviesWithLocalPersistence,
+  normalizeMovieWithApiBase,
+  normalizeMoviesForStaticHost,
+  parseDurationMinutes,
+  saveCachedMovies,
+  saveCustomEdits,
+  saveCustomMovies,
+  saveDeletedMovieIds,
+} from './utils/appCatalogStorage';
 
 interface IncomingMessagePopup {
   id: string;
@@ -207,43 +204,6 @@ interface IncomingMessagePopup {
   previewText: string;
   isGroup: boolean;
   groupName?: string;
-}
-
-function playIncomingMessageChime() {
-  if (typeof window === 'undefined') return;
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => {});
-    }
-    const now = ctx.currentTime;
-    const notes = [
-      { freq: 880, start: 0, dur: 0.14 },
-      { freq: 1174.66, start: 0.11, dur: 0.22 },
-    ];
-    for (const note of notes) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(note.freq, now + note.start);
-      gain.gain.setValueAtTime(0.0001, now + note.start);
-      gain.gain.exponentialRampToValueAtTime(0.09, now + note.start + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + note.start);
-      osc.stop(now + note.start + note.dur + 0.02);
-    }
-    window.setTimeout(() => {
-      void ctx.close().catch(() => {});
-    }, 650);
-  } catch {
-    // Ignore Web Audio restrictions when autoplay is blocked
-  }
 }
 
 const ComingSoon = lazyWithRetry(() =>
@@ -369,180 +329,6 @@ const FloatingFootballButton = lazyWithRetry(() =>
     default: m.FloatingFootballButton,
   }))
 );
-const FootballLiveModal = lazyWithRetry(() =>
-  import('./components/FootballLiveModal').then((m) => ({
-    default: m.FootballLiveModal,
-  }))
-);
-
-const MOVIES_CACHE_KEY = 'tsm_cached_movies_v1';
-const CUSTOM_MOVIES_KEY = 'tsm_custom_movies_v1';
-const CUSTOM_EDITS_KEY = 'tsm_custom_movie_edits_v1';
-const DELETED_MOVIE_IDS_KEY = 'tsm_deleted_movie_ids_v1';
-
-function loadCustomMovies(): Movie[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(CUSTOM_MOVIES_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? (parsed as Movie[]).map(enrichMovie) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveCustomMovies(movies: Movie[]) {
-  if (typeof window === 'undefined') return;
-  const serialized = JSON.stringify(movies);
-  try {
-    window.localStorage.setItem(CUSTOM_MOVIES_KEY, serialized);
-  } catch {
-    // Reclaim non-essential cache space if localStorage quota was tight, then retry saving custom uploads
-    try {
-      window.localStorage.removeItem(MOVIES_CACHE_KEY);
-      window.localStorage.removeItem('tsm_offline_search_index_v1');
-      window.localStorage.setItem(CUSTOM_MOVIES_KEY, serialized);
-    } catch {
-      try {
-        window.localStorage.setItem(CUSTOM_MOVIES_KEY, JSON.stringify(movies.slice(0, 40)));
-      } catch {
-        // Ignore unrecoverable storage quota errors
-      }
-    }
-  }
-}
-
-function loadCustomEdits(): Record<string, Partial<Movie>> {
-  if (typeof window === 'undefined') return {};
-  try {
-    const raw = window.localStorage.getItem(CUSTOM_EDITS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, Partial<Movie>>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveCustomEdits(edits: Record<string, Partial<Movie>>) {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(CUSTOM_EDITS_KEY, JSON.stringify(edits));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-function loadDeletedMovieIds(): Set<string> {
-  if (typeof window === 'undefined') return new Set();
-  try {
-    const raw = window.localStorage.getItem(DELETED_MOVIE_IDS_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? new Set(parsed.filter((x): x is string => typeof x === 'string')) : new Set();
-  } catch {
-    return new Set();
-  }
-}
-
-function saveDeletedMovieIds(ids: Set<string>) {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(DELETED_MOVIE_IDS_KEY, JSON.stringify(Array.from(ids)));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-function mergeMoviesWithLocalPersistence(baseMovies: Movie[]): Movie[] {
-  const customMovies = loadCustomMovies();
-  const edits = loadCustomEdits();
-  const deletedIds = loadDeletedMovieIds();
-  const seen = new Set<string>();
-  const combined: Movie[] = [];
-
-  for (const item of [...customMovies, ...baseMovies]) {
-    if (!item || !item.id || deletedIds.has(item.id) || seen.has(item.id)) continue;
-    seen.add(item.id);
-    const patch = edits[item.id];
-    combined.push(enrichMovie(patch ? { ...item, ...patch } : item));
-  }
-
-  return combined;
-}
-
-const FIRESTORE_MIGRATED_KEY = 'tsm_migrated_to_firestore_v1';
-
-function normalizeMovieWithApiBase(movie: Movie): Movie {
-  return resolveMovieMediaWithVaultOrigin(movie);
-}
-
-function normalizeMoviesForStaticHost(list: Movie[]): Movie[] {
-  return list.map((movie) => ({
-    ...movie,
-    posterUrl: resolveStaticPosterAsset(movie.posterUrl),
-    backdropUrl: movie.backdropUrl ? resolveStaticPosterAsset(movie.backdropUrl) : undefined,
-  }));
-}
-
-function loadCachedMovies(): Movie[] {
-  if (typeof window === 'undefined') return STATIC_SHOWCASE_MOVIES;
-  try {
-    const raw = window.localStorage.getItem(MOVIES_CACHE_KEY);
-    const parsed = raw ? ((JSON.parse(raw) as unknown) as Movie[]) : null;
-    const offlineHydrated = hydrateMoviesFromOfflineIndex();
-    const base =
-      Array.isArray(parsed) && parsed.length > 0
-        ? parsed
-        : offlineHydrated.length > 0
-          ? offlineHydrated
-          : STATIC_SHOWCASE_MOVIES;
-    const safeBase = Array.isArray(base) && base.length > 0
-      ? base.map(enrichMovie)
-      : STATIC_SHOWCASE_MOVIES;
-    return mergeMoviesWithLocalPersistence(safeBase);
-  } catch {
-    return mergeMoviesWithLocalPersistence(STATIC_SHOWCASE_MOVIES);
-  }
-}
-
-function saveCachedMovies(movies: Movie[]) {
-  if (typeof window === 'undefined' || movies.length === 0) return;
-  try {
-    window.localStorage.setItem(MOVIES_CACHE_KEY, JSON.stringify(movies.slice(0, 60)));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-function parseDurationMinutes(duration: string | undefined): number {
-  if (!duration) return 105;
-  let total = 0;
-  const hMatch = duration.match(/(\d+)\s*h/i);
-  const mMatch = duration.match(/(\d+)\s*m/i);
-  if (hMatch) total += Number(hMatch[1]) * 60;
-  if (mMatch) total += Number(mMatch[1]);
-  return total > 0 ? total : 105;
-}
-
-function getOrCreateGuestId(): string {
-  const key = 'tsm_user_id';
-  const existing = localStorage.getItem(key);
-  if (existing) return existing;
-  const created = `user-${Math.random().toString(36).slice(2, 10)}`;
-  localStorage.setItem(key, created);
-  return created;
-}
-
-function getOrCreateGuestName(): string {
-  const key = 'tsm_username';
-  const existing = localStorage.getItem(key);
-  if (existing) return existing;
-  const created = `Viewer${Math.floor(100 + Math.random() * 899)}`;
-  localStorage.setItem(key, created);
-  return created;
-}
 
 export default function App() {
   const {
@@ -4858,275 +4644,37 @@ export default function App() {
       </main>
 
       {mainView !== 'reels' && mainView !== 'menu' && mainView !== 'gemini-ai' && mainView !== 'chat' && (
-      <footer
-        className={`relative overflow-hidden border-t border-white/[0.08] bg-[#050507] ${
-          currentTrack && !isMiniDismissed
-            ? 'pb-[calc(9.5rem+env(safe-area-inset-bottom))] lg:pb-20'
-            : 'pb-[calc(5rem+env(safe-area-inset-bottom))] lg:pb-0'
-        }`}
-      >
-        <div
-          aria-hidden="true"
-          className="studio-hairline-gold pointer-events-none absolute inset-x-0 top-0 h-[1px]"
+        <SiteFooter
+          mainView={mainView}
+          hasMiniPlayer={Boolean(currentTrack && !isMiniDismissed)}
+          isAdmin={isAdmin}
+          wishesLabel={
+            newMonthEdition.isDecember
+              ? 'December Wishes'
+              : `${newMonthEdition.monthName} Wishes`
+          }
+          batteryPercent={batteryPercent}
+          batteryTooltip={batteryTooltip}
+          batteryColorClass={batteryColorClass}
+          isBatteryPulseActive={isBatteryPulseActive}
+          BatteryStatusIcon={BatteryStatusIcon}
+          onNavigateToView={navigateToView}
+          onOpenFootballLive={() => setIsFootballLiveOpen(true)}
+          onScrollToChat={scrollToChat}
+          onOpenSettings={() => setIsSettingsOpen(true)}
+          onOpenWatchParty={() => setIsWatchPartyOpen(true)}
+          onOpenWishes={() => setIsNewMonthModalOpen(true)}
+          onOpenRateApp={() => {
+            if (!user) {
+              handleRequireSocialAuth();
+              return;
+            }
+            setIsRateAppOpen(true);
+          }}
+          onOpenAdminStats={() => setIsAdminStatsOpen(true)}
+          onOpenUpload={handleOpenUpload}
+          t={t}
         />
-        <div
-          aria-hidden="true"
-          className="studio-grid-field pointer-events-none absolute inset-0 opacity-65"
-        />
-        <div className="relative z-10 mx-auto flex max-w-[1440px] flex-col gap-4 px-4 py-7 sm:px-6 lg:px-8 text-xs text-[#71717A]">
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 text-[#A1A1AA]">
-              <TempleLogoIcon className="h-7 w-7 shrink-0" />
-              <span className="font-medium text-[#E6A93C]">TEMPLE CINEMA</span>
-              <span aria-hidden="true">·</span>
-              <span>templesolosmovies.com</span>
-              <button
-                type="button"
-                onClick={() => setIsSettingsOpen(true)}
-                title={batteryTooltip}
-                aria-label={batteryTooltip}
-                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-1 transition-colors hover:bg-[#18181B] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E6A93C] ${batteryColorClass}`}
-              >
-                <BatteryStatusIcon
-                  className={`h-4 w-4 shrink-0 ${isBatteryPulseActive ? 'animate-pulse' : ''}`}
-                  aria-hidden="true"
-                />
-                {batteryPercent !== null && (
-                  <span className="font-mono text-[11px] tabular-nums">{batteryPercent}%</span>
-                )}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-center sm:justify-end gap-x-5 gap-y-2">
-              <button
-                type="button"
-                onClick={() => navigateToView('home', 'spotlight')}
-                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-              >
-                {t('footerSpotlight')}
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateToView('search', 'search-page')}
-                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-              >
-                {t('navSearch')}
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateToView('games', 'games-section')}
-                className="hover:text-[#E5A93B] transition-colors cursor-pointer"
-              >
-                Games
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateToView('enhancer', 'image-enhancer')}
-                className="hover:text-[#E5A93B] transition-colors cursor-pointer"
-              >
-                Enhance HD
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateToView('lounge', 'chess-game')}
-                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-              >
-                {t('navChess')}
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateToView('lounge', 'ai-studio')}
-                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-              >
-                {t('navStudio')}
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateToView('lounge', 'stage-3d')}
-                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-              >
-                {t('navStage3d')}
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateToView('lounge', 'cinema-map')}
-                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-              >
-                {t('navMap')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsWatchPartyOpen(true)}
-                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-              >
-                {t('navWatchParty')}
-              </button>
-              <button
-                type="button"
-                onClick={scrollToChat}
-                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-              >
-                {t('footerChatLounge')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsSettingsOpen(true)}
-                className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-              >
-                {t('settingsTitle')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsNewMonthModalOpen(true)}
-                className="text-[#F5C563] hover:text-[#FAFAFA] transition-colors cursor-pointer"
-              >
-                {newMonthEdition.isDecember
-                  ? 'December Wishes'
-                  : `${newMonthEdition.monthName} Wishes`}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!user) {
-                    handleRequireSocialAuth();
-                    return;
-                  }
-                  setIsRateAppOpen(true);
-                }}
-                className="text-[#E6A93C] hover:text-[#F5C563] transition-colors cursor-pointer"
-              >
-                Rate My App
-              </button>
-              <PWAInstallButton variant="footer" />
-              {isAdmin && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setIsAdminStatsOpen(true)}
-                    className="text-[#F5C563] hover:text-[#FAFAFA] transition-colors cursor-pointer"
-                  >
-                    Command Center
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleOpenUpload}
-                    className="hover:text-[#FAFAFA] transition-colors cursor-pointer"
-                  >
-                    {t('uploadMovie')}
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-
-          <section
-            aria-label="Official Channels"
-            className="studio-card flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl px-4 py-3.5"
-          >
-            <div className="space-y-0.5 text-center sm:text-left">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#E6A93C]">
-                Official Community Channels
-              </p>
-              <p className="text-xs text-[#A1A1AA]">
-                Follow instant movie drops, Temple Music releases & watch party alerts.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2.5">
-              <a
-                href={WHATSAPP_CHANNEL_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-950/30 px-3.5 py-2 text-xs font-medium text-emerald-200 transition-colors hover:border-emerald-400/60 hover:bg-emerald-950/50 hover:text-emerald-100"
-              >
-                <MessageCircle className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
-                <span>{t('joinWhatsappChannel')}</span>
-                <ExternalLink className="h-3 w-3 text-emerald-400/80 shrink-0" aria-hidden="true" />
-              </a>
-
-              <a
-                href={TELEGRAM_CHANNEL_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-sky-500/35 bg-sky-950/30 px-3.5 py-2 text-xs font-medium text-sky-200 transition-colors hover:border-sky-400/60 hover:bg-sky-950/50 hover:text-sky-100"
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="currentColor"
-                  className="h-4 w-4 text-sky-400 shrink-0"
-                  aria-hidden="true"
-                >
-                  <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 0 0-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.74-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .38z" />
-                </svg>
-                <span>Join Telegram Channel</span>
-                <span className="hidden sm:inline font-mono text-[11px] text-sky-300/90">
-                  (@templesolosmovies)
-                </span>
-                <ExternalLink className="h-3 w-3 text-sky-400/80 shrink-0" aria-hidden="true" />
-              </a>
-            </div>
-          </section>
-
-          <div className="flex flex-wrap items-center justify-center sm:justify-between gap-3 border-t border-[#27272A]/80 pt-4 text-xs text-[#A1A1AA]">
-            <nav aria-label="Legal policies" className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
-              <a
-                href="/terms"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigateToView('terms');
-                }}
-                aria-current={mainView === 'terms' ? 'page' : undefined}
-                className={`py-1 transition-colors ${
-                  mainView === 'terms'
-                    ? 'text-[#E6A93C] font-medium'
-                    : 'hover:text-[#FAFAFA]'
-                }`}
-              >
-                Terms of Service
-              </a>
-              <a
-                href="/disclaimer"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigateToView('disclaimer');
-                }}
-                aria-current={mainView === 'disclaimer' ? 'page' : undefined}
-                className={`py-1 transition-colors ${
-                  mainView === 'disclaimer'
-                    ? 'text-[#E6A93C] font-medium'
-                    : 'hover:text-[#FAFAFA]'
-                }`}
-              >
-                Disclaimer
-              </a>
-              <a
-                href="/dmca"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigateToView('dmca');
-                }}
-                aria-current={mainView === 'dmca' ? 'page' : undefined}
-                className={`py-1 transition-colors ${
-                  mainView === 'dmca'
-                    ? 'text-[#E6A93C] font-medium'
-                    : 'hover:text-[#FAFAFA]'
-                }`}
-              >
-                DMCA Policy
-              </a>
-            </nav>
-            <span className="text-[11px] text-[#71717A]">
-              Legal contact:{' '}
-              <a
-                href="mailto:templecinema.legal@gmail.com"
-                className="text-[#A1A1AA] hover:text-[#E6A93C] transition-colors"
-              >
-                templecinema.legal@gmail.com
-              </a>
-            </span>
-          </div>
-        </div>
-      </footer>
       )}
 
       <ErrorBoundary sectionName="Cinema Dialogs" compact>

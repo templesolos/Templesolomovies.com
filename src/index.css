@@ -348,6 +348,46 @@
     );
   }
 
+  .footer-gold-crest-line {
+    background-image: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(184, 123, 30, 0.25) 14%,
+      rgba(230, 169, 60, 0.85) 36%,
+      #fff1c4 50%,
+      rgba(230, 169, 60, 0.85) 64%,
+      rgba(184, 123, 30, 0.25) 86%,
+      transparent 100%
+    );
+  }
+
+  .footer-gold-crest-bloom {
+    background-image: linear-gradient(
+      180deg,
+      rgba(248, 212, 124, 0.24) 0%,
+      rgba(230, 169, 60, 0.08) 40%,
+      transparent 100%
+    );
+    mask-image: linear-gradient(90deg, transparent 5%, #000 35%, #000 65%, transparent 95%);
+    -webkit-mask-image: linear-gradient(90deg, transparent 5%, #000 35%, #000 65%, transparent 95%);
+  }
+
+  .footer-spotlight-aura {
+    background-image: radial-gradient(
+      ellipse 56% 72% at 50% 0%,
+      rgba(230, 169, 60, 0.16) 0%,
+      rgba(201, 137, 31, 0.055) 45%,
+      transparent 78%
+    );
+  }
+
+  .footer-gold-text {
+    background-image: linear-gradient(135deg, #fff1c4 0%, #f8d47c 38%, #e6a93c 72%, #c9891f 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
   .studio-scroll-fade-x {
     mask-image: linear-gradient(
       90deg,

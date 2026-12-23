@@ -63,6 +63,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       );
     }
 
+    const isChunkFetchError =
+      /failed to fetch dynamically imported module|loading chunk|error loading dynamically imported module/i.test(
+        this.state.errorMessage
+      );
+
     return (
       <div className="min-h-[260px] w-full flex items-center justify-center p-6 bg-[#09090B] text-[#FAFAFA]">
         <div className="max-w-md w-full rounded-2xl border border-[#E5A93B]/40 bg-[#111114] p-6 text-center space-y-4">
@@ -74,7 +79,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               {sectionName ? `${sectionName} could not load` : 'Something went wrong'}
             </h2>
             <p className="text-xs text-[#A1A1AA] mt-1 break-words">
-              {this.state.errorMessage || 'A temporary error interrupted this view.'}
+              {isChunkFetchError
+                ? 'A connection hiccup or fresh app update interrupted this module. Tap Reload App to get the latest version.'
+                : this.state.errorMessage || 'A temporary error interrupted this view.'}
             </p>
           </div>
           <div className="flex items-center justify-center gap-2.5">

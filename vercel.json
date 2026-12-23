@@ -78,7 +78,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|icons/|manifest\\.|sw\\.js|sw-music-notifications\\.js|firebase-messaging-sw\\.js|workbox-|version\\.json|offline\\.html|ringtone\\.wav|favicon|robots\\.txt|icon-|pwa-|apple-touch-icon|app-icon|screenshot-).*)",
+      "source": "/((?!api/|assets/|icons/|manifest\\.|sw\\.js|sw-music-notifications\\.js|firebase-messaging-sw\\.js|workbox-|version\\.json|offline\\.html|ringtone\\.wav|favicon|robots\\.txt|sitemap\\.xml|icon-|pwa-|apple-touch-icon|app-icon|screenshot-).*)",
       "destination": "/index.html"
     }
   ]
